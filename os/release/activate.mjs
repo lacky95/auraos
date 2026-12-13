@@ -60,6 +60,7 @@ import { writeJsonDurable } from './durable.mjs';
 // has no os/infra: there the D94 infraCheck is unavailable and refuses (fail closed); release-ctl.sh never calls it.
 let infraDigest = null;
 try { ({ infraDigest } = await import('../infra/propagate.mjs')); } catch (e) { if (e?.code !== 'ERR_MODULE_NOT_FOUND') throw e; }
+import { FloorError, effectiveFloor, floorRefusal, treeFloor } from './floor.mjs';
 import { LockError, acquireLock, lockStatus } from './lock.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, assertJobId, assertReleaseId, layout,
@@ -240,8 +241,17 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
     }
     if (record.channel === 'signed' && !record.meta?.signed) blockers.push({ code: 'unsigned', message: `release ${id} claims the signed channel but carries no signature` });
     const cur = ptr?.current ? readRelease(dataRoot, ptr.current) : null;
-    if (meta?.minFrom && cur?.version && compareSemver(cur.version, meta.minFrom) < 0) {
-      blockers.push({ code: 'min-from', message: `release ${record.version} updates only from ${meta.minFrom} or later (running ${cur.version}); update to an intermediate release first` });
+    // The supported upgrade floor (owner D9 D #2): the signed meta's and the verified tree's, one check (floor.mjs).
+    // A rollback to an older release is not an upgrade: the floor guards only forward moves.
+    const forward = !cur?.version || !record.version || compareSemver(record.version, cur.version) >= 0;
+    if (forward) {
+      try {
+        const floor = floorRefusal({ from: cur?.version ?? null, to: record.version, minFrom: effectiveFloor(meta?.minFrom ?? null, treeFloor(layout(dataRoot).release(id))) });
+        if (floor) blockers.push({ code: floor.code, message: floor.message, from: floor.from, minFrom: floor.minFrom });
+      } catch (e) {
+        if (!(e instanceof FloorError)) throw e;
+        blockers.push({ code: e.code, message: `release ${id}: ${e.message}` });
+      }
     }
     // D94 infraDigest (option (a)): the release was built with the config that is stored now.
     const infra = infraCheck(dataRoot, record);

@@ -59,7 +59,10 @@ services:
     ports:
       # D117.6 (RQ4, owner option 1): the bind address is a deployment decision, recorded in the checkout's
       # gitignored .env (os/developer-env.sh; install.sh --developer writes it). Missing: the start is refused.
-      - "${AURA_BIND:?the checkout's .env records no AURA_BIND (D117.6): os/developer-env.sh record|write --dir .}:3000:3000"
+      # Empty (B4, owner option a: only `developer-env.sh record` from a legacy shell whose 3000/tcp had an empty
+      # HostIp, with AURA_BIND_LEGACY=all-families; developer-env.sh check refuses it otherwise): port 3000 on both
+      # address families, exactly as the legacy shell published it.
+      - "${AURA_BIND?the checkout's .env records no AURA_BIND (D117.6): os/developer-env.sh record|write --dir .}:3000:3000"
     volumes:
       # SELinux (labelling Docker, e.g. Fedora's moby-engine): `:z` gives AuraOS's own checkout the shared
       # container_file_t label, so the shell (and the sibling containers that bind parts of it read-only through

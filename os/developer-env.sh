@@ -4,7 +4,12 @@
 # by os/release-ctl.sh). docker-compose.yml requires both (${VAR:?}): a missing value refuses the start,
 # it never falls back to all interfaces or to PRoot.
 #   AURA_BIND        the address the shell's port 3000 is published on: 127.0.0.1 (this host only),
-#                    0.0.0.0 (all interfaces) or one IPv4 address
+#                    0.0.0.0 (all interfaces) or one IPv4 address. One exception (owner B4 option a, 2026-12-13,
+#                    D117.6 amended for this migration case only): `record --legacy-families` (only the D121
+#                    migration, os/release/migrate-d121.mjs, passes it) from a legacy shell whose only binding
+#                    of 3000/tcp had an empty HostIp (both address families) records AURA_BIND= (empty) together
+#                    with AURA_BIND_LEGACY=all-families; compose then publishes 3000:3000 on both families, exactly
+#                    as before, never wider. `write` never records it; an empty AURA_BIND without that marker is refused.
 #   AURA_PROOT_HOST  true|false: the PRoot runtime on this host. true: the shell runs with SYS_PTRACE and
 #                    seccomp unconfined (weakened). false: COMPOSE_FILE adds docker-compose.no-proot.yml
 #                    (Docker's default seccomp profile and capabilities), so a plain `docker compose up` keeps it.
@@ -13,7 +18,8 @@
 #   write  --dir DIR --bind ADDR --proot true|false   a fresh install (install.sh --developer). A value already
 #                                                     recorded is never changed here: an explicit change is an
 #                                                     edit of .env, then a recreate.
-#   record --dir DIR [--container NAME]               an install from before D117.6: records what its running shell
+#   record --dir DIR [--container NAME] [--legacy-families]
+#                                                     an install from before D117.6: records what its running shell
 #                                                     has (docker inspect: the published address of 3000/tcp and
 #                                                     AURA_USE_PROOT) before the first compose up of a
 #                                                     docker-compose.yml that needs them. Nothing to do when both
@@ -33,13 +39,14 @@ usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 64; }
 
 [ $# -ge 1 ] || usage
 CMD=$1; shift
-DIR= BIND= PROOT= CONTAINER=${AURA_SHELL_CONTAINER:-}
+DIR= BIND= PROOT= CONTAINER=${AURA_SHELL_CONTAINER:-} LEGACY_FAMILIES=
 while [ $# -gt 0 ]; do
   case $1 in
     --dir) DIR=${2:?}; shift ;;
     --bind) BIND=${2:?}; shift ;;
     --proot) PROOT=${2:?}; shift ;;
     --container) CONTAINER=${2:?}; shift ;;
+    --legacy-families) LEGACY_FAMILIES=1; shift; continue ;;
     *) usage ;;
   esac
   shift
@@ -66,21 +73,29 @@ valid_bind() {
   printf '%s' "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || return 1
   for o in $(printf '%s' "$1" | tr . ' '); do [ "$o" -le 255 ] || return 1; done
 }
+# B4 (owner option a): the empty legacy bind, recorded only by `record` (both keys present, AURA_BIND empty).
+LEGACY_ALL=all-families
+has_key() { [ -f "$ENV" ] && grep -q "^$1=" "$ENV"; }
+legacy_all() { has_key AURA_BIND && [ -z "$(get AURA_BIND)" ] && [ "$(get AURA_BIND_LEGACY)" = "$LEGACY_ALL" ]; }
+# The recorded bind: an address, "-" for the legacy all-families bind, empty when nothing is recorded.
+recorded_bind() { if legacy_all; then echo -; else get AURA_BIND; fi; }
 valid_proot() { [ "$1" = true ] || [ "$1" = false ]; }
 # The last assignment of a key in .env (compose reads the same), empty when there is none.
 get() { [ -f "$ENV" ] && sed -n "s/^$1=//p" "$ENV" | tail -1 || true; }
 put() { printf '%s=%s\n' "$1" "$2" >> "$ENV"; }
 stamp() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 describe() {
-  printf 'port %s, PRoot %s' "$([ "$1" = 0.0.0.0 ] && echo 'all interfaces (0.0.0.0)' || echo "$1")" \
+  printf 'port %s, PRoot %s' "$(case $1 in 0.0.0.0) echo 'all interfaces (0.0.0.0)' ;; -) echo 'all interfaces, IPv4 and IPv6 (empty legacy HostIp, kept as before)' ;; *) echo "$1" ;; esac)" \
     "$([ "$2" = true ] && echo 'on (weakened: SYS_PTRACE, seccomp unconfined)' || echo off)"
 }
 
 # Both recorded, valid, and PRoot off really drops the PRoot privileges (COMPOSE_FILE names the overlay).
 check() {
-  b=$(get AURA_BIND); p=$(get AURA_PROOT_HOST)
+  b=$(recorded_bind); p=$(get AURA_PROOT_HOST); m=$(get AURA_BIND_LEGACY)
+  # The legacy marker belongs only to an empty AURA_BIND; with an address, or any other value, it is inconsistent.
+  [ -z "$m" ] || [ "$b" = - ] || { echo "developer-env: AURA_BIND_LEGACY=$m in $ENV does not go with AURA_BIND=$(get AURA_BIND) (only an empty AURA_BIND recorded from a legacy empty HostIp carries AURA_BIND_LEGACY=$LEGACY_ALL)" >&2; return 1; }
   [ -n "$b" ] && [ -n "$p" ] || { echo "developer-env: $ENV does not record AURA_BIND and AURA_PROOT_HOST (D117.6/D117.7)" >&2; return 1; }
-  valid_bind "$b" || { echo "developer-env: AURA_BIND=$b in $ENV is not an IPv4 address" >&2; return 1; }
+  [ "$b" = - ] || valid_bind "$b" || { echo "developer-env: AURA_BIND=$b in $ENV is not an IPv4 address" >&2; return 1; }
   valid_proot "$p" || { echo "developer-env: AURA_PROOT_HOST=$p in $ENV is not true or false" >&2; return 1; }
   if [ "$p" = false ]; then
     case ":$(get COMPOSE_FILE):" in *:docker-compose.no-proot.yml:*) ;; *)
@@ -91,14 +106,20 @@ check() {
 }
 
 # Records the values that are missing; a recorded value that differs is refused, never overwritten.
-record_values() { # bind proot source
-  b=$(get AURA_BIND); p=$(get AURA_PROOT_HOST)
+record_values() { # bind ("-" = the legacy all-families bind) proot source
+  b=$(recorded_bind); p=$(get AURA_PROOT_HOST)
+  # An AURA_BIND key that is present but empty without the legacy marker (or a stray marker): never a default, never widened.
+  if [ -z "$b" ] && { has_key AURA_BIND || [ -n "$(get AURA_BIND_LEGACY)" ]; }; then
+    die 1 "$ENV records an empty AURA_BIND or AURA_BIND_LEGACY without the other (D117.6): fix .env explicitly (an IPv4 address in AURA_BIND), then recreate"
+  fi
   [ -z "$b" ] || [ "$b" = "$1" ] || die 1 "$ENV already records AURA_BIND=$b (not $1): change it explicitly in .env, then recreate"
   [ -z "$p" ] || [ "$p" = "$2" ] || die 1 "$ENV already records AURA_PROOT_HOST=$p (not $2): change it explicitly in .env, then recreate"
   if [ -n "$b" ] && [ -n "$p" ]; then check; echo "developer-env: already recorded: $(describe "$b" "$p")"; return 0; fi
   [ -f "$ENV" ] || { (umask 022; : > "$ENV"); }
   printf '# %s %s: %s (D117.6/D117.7, os/developer-env.sh)\n' "$(stamp)" "$3" "$(describe "$1" "$2")" >> "$ENV"
-  [ -n "$b" ] || put AURA_BIND "$1"
+  if [ -z "$b" ]; then
+    if [ "$1" = - ]; then put AURA_BIND ''; put AURA_BIND_LEGACY "$LEGACY_ALL"; else put AURA_BIND "$1"; fi
+  fi
   [ -n "$p" ] || put AURA_PROOT_HOST "$2"
   if [ "$2" = false ] && [ -z "$(get COMPOSE_FILE)" ]; then
     # COMPOSE_FILE replaces compose's automatic docker-compose.override.yml: one in use is named here too.
@@ -138,17 +159,22 @@ case $CMD in
     valid_proot "$PROOT" || die 1 "--proot must be true or false"
     record_values "$BIND" "$PROOT" "install" ;;
   record)
-    if [ -n "$(get AURA_BIND)" ] && [ -n "$(get AURA_PROOT_HOST)" ]; then record_values "$(get AURA_BIND)" "$(get AURA_PROOT_HOST)" "-"; exit 0; fi
+    if [ -n "$(recorded_bind)" ] && [ -n "$(get AURA_PROOT_HOST)" ]; then record_values "$(recorded_bind)" "$(get AURA_PROOT_HOST)" "-"; exit 0; fi
     CONTAINER=$(shell_container) || exit 1
     docker container inspect "$CONTAINER" >/dev/null 2>&1 \
       || die 1 "no container $CONTAINER to read the current settings from: record them explicitly (os/developer-env.sh write --dir $DIR --bind <address> --proot true|false)"
-    # The configured bindings of 3000/tcp (HostIp empty = all interfaces). Exactly one IPv4 address on host port 3000.
-    binds=$(docker container inspect -f '{{range $k, $v := .HostConfig.PortBindings}}{{range $v}}{{$k}}|{{.HostIp}}|{{.HostPort}}{{"\n"}}{{end}}{{end}}' "$CONTAINER" \
-      | awk -F'|' '$1 == "3000/tcp" { ip = ($2 == "" ? "0.0.0.0" : $2); if (ip !~ /:/) print ip "|" $3 }' | sort -u)
+    # The configured bindings of 3000/tcp. Exactly one IPv4 address on host port 3000; an IPv6 binding next to it is
+    # not carried over (narrower, as before). B4 (owner option a): when the ONLY binding of 3000/tcp has an empty HostIp
+    # (Docker publishes it on both families), it is recorded as the empty legacy bind ("-"): both families, as before.
+    raw=$(docker container inspect -f '{{range $k, $v := .HostConfig.PortBindings}}{{range $v}}{{$k}}|{{.HostIp}}|{{.HostPort}}{{"\n"}}{{end}}{{end}}' "$CONTAINER" \
+      | awk -F'|' '$1 == "3000/tcp" { print $2 "|" $3 }' | sort -u)
+    if [ -n "$LEGACY_FAMILIES" ] && [ "$raw" = "|3000" ]; then binds="-|3000"
+    else binds=$(printf '%s\n' "$raw" | awk -F'|' 'NF == 2 { ip = ($1 == "" ? "0.0.0.0" : $1); if (ip !~ /:/) print ip "|" $2 }' | sort -u)
+    fi
     [ "$(printf '%s\n' "$binds" | grep -c .)" = 1 ] && [ "${binds#*|}" = 3000 ] \
       || die 1 "cannot tell the port binding of $CONTAINER (3000/tcp: $(printf '%s' "$binds" | tr '\n' ' ')): record it explicitly with write"
     bind=${binds%|*}
-    valid_bind "$bind" || die 1 "the port binding of $CONTAINER is not an IPv4 address ($bind): record it explicitly with write"
+    [ "$bind" = - ] || valid_bind "$bind" || die 1 "the port binding of $CONTAINER is not an IPv4 address ($bind): record it explicitly with write"
     # Only AURA_USE_PROOT is read from the container's environment (no other value is printed or kept).
     up=$(docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CONTAINER" | sed -n 's/^AURA_USE_PROOT=//p' | tail -1)
     [ "$up" = true ] && proot=true || proot=false

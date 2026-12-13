@@ -19,6 +19,9 @@ release runs**, with the one dependency-free verifier `os/release-verify.mjs`.
 node tools/release/cut.mjs 0.1.0-alpha.1 --key-id 0123456789abcdef \
      [--security --severity high --advisory AURA-2026-001] [--supersedes 0.0.49] [--min-from 0.0.40] [--notes-file notes.md]
 #    → ../auraos-release-v0.1.0-alpha.1/release-meta.json (outside the checkout)
+#    The supported upgrade floor is also data in the tree (os/release/upgrade-floor.json, owner D9 D #2): every upgrade
+#    path (Normal activation, the Developer-mode updater, the D121 switch) refuses a source below the higher of the
+#    two with code min-from (os/release/floor.mjs); there is no override.
 
 # 2. On the maintainer machine (copy the metadata file there; the key never moves):
 node tools/release/sign.mjs --key ~/keys/auraos-release.pem --meta release-meta.json

@@ -11,8 +11,8 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  DEV_STEPS, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
-  scopedVolumeName,
+  DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, composeFilesOf, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
+  scopedVolumeName, helperName,
   holderContainerGone,
 } from '../../../os/release/migrate-d121.mjs';
 
@@ -20,6 +20,8 @@ const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
 const SCOPE = '1ed9012b';
 const IMG = `sha256:${'a'.repeat(64)}`;
 const DEVIMG = `sha256:${'d'.repeat(64)}`;
+const BASE0 = `sha256:${'b'.repeat(64)}`; // aura-base before the window (the legacy checkout's build)
+const BASE1 = `sha256:${'c'.repeat(64)}`; // aura-base the window's build makes
 const C0 = '0'.repeat(40); // the checkout's HEAD (the legacy revision)
 const C1 = '1'.repeat(40); // the release's commit (a fast-forward of C0)
 const hex = (s) => createHash('sha256').update(s).digest('hex');
@@ -71,8 +73,11 @@ function fakeDocker() {
       return ok();
     }
     if (a0 === 'volume' && a1 === 'rm') { st.volumes.delete(args[2]); return ok(); }
-    if (a0 === 'tag') { st.images.get(args[1]).add(args[2]); return ok(); }
-    if (a0 === 'rmi') { for (const t of st.images.values()) t.delete(args.at(-1)); return ok(); }
+    // Docker 29 (containerd image store), as probed on vm6: a plain tag moves and the old image stays dangling; rmi of the
+    // last tag deletes the image; `image prune` deletes every untagged image.
+    if (a0 === 'tag') { const src = [...st.images.keys()].find((id) => id === args[1] || st.images.get(id).has(args[1])); if (!src) return no('No such image'); for (const t of st.images.values()) t.delete(args[2]); st.images.get(src).add(args[2]); return ok(); }
+    if (a0 === 'rmi') { for (const [id, t] of st.images) if (t.delete(args.at(-1)) && !t.size) st.images.delete(id); return ok(); }
+    if (a0 === 'image' && a1 === 'prune') { for (const [id, t] of st.images) if (!t.size) st.images.delete(id); return ok(); }
     if (a0 === 'network' && a1 === 'inspect') { const n = st.networks.get(args.at(-1)); return n ? ok(args.includes('-f') ? (n['aura.system-id'] ?? '') : '[]') : no(); }
     if (a0 === 'network' && a1 === 'create') { const l = {}; for (let i = 2; i < args.length - 1; i++) if (args[i] === '--label') { const [k, v] = args[++i].split('='); l[k] = v; } st.networks.set(args.at(-1), l); return ok(); }
     if (a0 === 'network' && a1 === 'rm') { st.networks.delete(args.at(-1)); return ok(); }
@@ -83,7 +88,13 @@ function fakeDocker() {
     if (a0 === 'compose') {
       const project = args[args.indexOf('-p') + 1];
       const env = Object.fromEntries(readFileSync(args[args.indexOf('--env-file') + 1], 'utf8').trim().split('\n').map((l) => l.split('=')));
-      if (args.includes('build')) { st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`])); return ok(); }
+      if (args.includes('build')) {
+        st.images.set(DEVIMG, new Set([...(st.images.get(DEVIMG) ?? []), `aura-${env.AURA_SCOPE}-shell:dev`]));
+        // The build re-points the shared tag; containerd's image store DROPS the old image when that was its only tag.
+        for (const [id, t] of st.images) if (t.delete('aura-base') && !t.size) st.images.delete(id);
+        st.images.set(BASE1, new Set([...(st.images.get(BASE1) ?? []), 'aura-base']));
+        return ok();
+      }
       env.AURA_APP_DATA_VOLUME ??= `aura-${env.AURA_SCOPE}-app-data`; // the Developer compose derives it from the scope
       if (args.includes('--project-directory')) {
         // The Developer compose file owns its networks (and refuses an existing one it did not create).
@@ -133,7 +144,7 @@ function fakeDocker() {
     if (a0 === 'status') return ok(g.dirty ? ' M package.json\n' : '');
     if (a0 === 'cat-file') return g.has.has(args[2].replace('^{commit}', '')) ? ok() : no();
     if (a0 === 'merge-base') return (args[2] === C0 && args[3] === C1) || args[2] === args[3] ? ok() : no('');
-    if (a0 === 'show') return ok(COMPOSE);
+    if (a0 === 'show') return ok(args[1] === 'HEAD:package.json' ? (g.pkg ?? '{"name":"aura","version":"0.0.72"}') : COMPOSE);
     if (a0 === 'merge' || a0 === 'checkout' || a0 === 'reset') { if (g.dirty) return no('local changes'); g.head = args.at(-1); if (a0 === 'checkout') g.ref = null; return ok(); }
     throw new Error(`fake git: unhandled ${args.join(' ')}`);
   };
@@ -196,7 +207,8 @@ function setup(f, inv = inventory()) {
 function endState(f) {
   const cs = [...f.st.containers.values()].map((x) => `${x.id.startsWith('n') ? x.id.slice(0, 2) : x.id}:${x.name.replace(/x\d+$/, 'x')}:${x.running ? 'up' : 'down'}:${x.labels['aura.app'] ?? ''}`).sort();
   const vs = [...f.st.volumes.entries()].map(([n, v]) => `${n}:${[...v.files.keys()].filter((p) => !p.startsWith(MIGRATION_DIR)).sort().join(',')}`).sort();
-  const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].sort().join(',')}`);
+  // The Q6 keep-tag carries the job id (one per job): compared as the role, not the id.
+  const is = [...f.st.images.entries()].map(([id, t]) => `${id.slice(7, 10)}:${[...t].map((x) => x.replace(/:prewindow-d121-[0-9a-f]{12}$/, ':prewindow-<job>')).sort().join(',')}`);
   const ns = [...f.st.networks.keys()].sort();
   return { cs, vs, is, ns };
 }
@@ -252,6 +264,50 @@ test('D121 O11 run: quiesce → copy+verify → retag → project → first boot
   assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
   assert.ok(f.st.log.slice(-(f.st.calls - calls)).every((l) => !/^(stop|start|rm|rename|compose|tag|volume create)/.test(l)), 'a finished job resumed changes nothing');
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 manifest version: a journal whose copy another build\'s manifest verified refuses to resume and to report (never a mixed comparison); R-a still works', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  const j0 = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.equal(j0.state, 'applied');
+  assert.ok(j0.steps.find((s) => s.id === 'copy-volumes').post.volumes.every((v) => v.manifest === MANIFEST_VERSION), 'the copy records its manifest version');
+  // What a trains/r4-c7 build leaves: copy-volumes verified by manifest v1 (no field), a later step unfinished.
+  const file = join(dir, MIGRATION_DIR, `${made.id}.json`);
+  const jf = JSON.parse(readFileSync(file, 'utf8'));
+  for (const v of jf.steps.find((s) => s.id === 'copy-volumes').post.volumes) delete v.manifest;
+  jf.state = 'running'; jf.steps.at(-1).state = 'applying';
+  writeFileSync(file, JSON.stringify(jf));
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), (e) => e.code === 'manifest-version' && e.exit === 3 && /manifest v1, this build measures v2/.test(e.message));
+  await assert.rejects(report(dir, { id: made.id, ops: f.ops }), (e) => e.code === 'manifest-version');
+  const rb = await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+  assert.equal(rb.state, 'rolled-back');
+  assert.equal(f.st.containers.get('shell0').running, true, 'R-a restores the legacy installation');
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 helpers: one deterministic name per step; an exited one of ours is removed, a running or foreign one refuses (never removed)', async () => {
+  const own = { 'aura.system-id': SID, 'aura.kind': 'helper', 'aura.logical': 'migration-d121-copy', 'aura.managed-by': 'auraos' };
+  const name = helperName({ scope: SCOPE }, 'copy');
+  assert.equal(name, `aura-${SCOPE}-migrate-copy`);
+  let f = legacy(); let r = setup(f);
+  f.c('leftover', name, { running: false, labels: own });
+  assert.equal((await run(r.dir, { id: r.made.id, planDigest: r.made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+  assert.ok(!f.st.containers.has('leftover'), 'a killed job\'s helper went before the copy (no name clash)');
+  // Outside the lock (report): an exited helper of ours is removed by name, a running one refuses.
+  const man = helperName({ scope: SCOPE }, 'manifest');
+  f.c('exited', man, { running: false, labels: { ...own, 'aura.logical': 'migration-d121-manifest' } });
+  await report(r.dir, { id: r.made.id, ops: f.ops });
+  assert.ok(!f.st.containers.has('exited') && f.st.log.includes(`rm -f ${man}`), 'the exited helper removed by its name');
+  f.c('busy', man, { running: true, labels: { ...own, 'aura.logical': 'migration-d121-manifest' } });
+  await assert.rejects(report(r.dir, { id: r.made.id, ops: f.ops }), /is still running/);
+  assert.ok(f.st.containers.get('busy').running, 'a running helper is not removed outside the lock');
+  rmSync(r.dir, { recursive: true, force: true });
+  f = legacy(); r = setup(f);
+  f.c('alien', name, { running: false, labels: {} });
+  await assert.rejects(run(r.dir, { id: r.made.id, planDigest: r.made.planDigest, ops: f.ops, ...opts }), /not this installation's migration helper/);
+  assert.ok(f.st.containers.has('alien'), 'a foreign container is never removed');
+  rmSync(r.dir, { recursive: true, force: true });
 });
 
 test('D121 O11 quiesce shell-first (PLAN O11-Q): the respawn record the recreate uses holds EVERY claimed workload that ran, even one the kernel dropped', async () => {
@@ -435,7 +491,10 @@ function legacyDev() {
   const co = mkdtempSync(join(tmpdir(), 'd121-co-'));
   writeFileSync(join(co, '.env'), 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', { mode: 0o640 });
   f.c('shell0', 'aura-shell', {
-    labels: { 'com.docker.compose.project': 'auraos-test', 'com.docker.compose.project.working_dir': co, 'com.docker.compose.service': 'aura-os' },
+    labels: {
+      'com.docker.compose.project': 'auraos-test', 'com.docker.compose.project.working_dir': co, 'com.docker.compose.service': 'aura-os',
+      'com.docker.compose.project.config_files': `${co}/docker-compose.yml,${co}/docker-compose.override.yml`,
+    },
     mounts: [
       { Type: 'bind', Source: co, Destination: '/workspace' },
       { Type: 'volume', Name: 'auraos-test_aura-node-modules', Destination: '/workspace/node_modules' },
@@ -447,6 +506,7 @@ function legacyDev() {
   f.c('other', 'unrelated');
   f.vol('auraos-test_aura-app-data', { 'aura/system.json': `{"systemId":"${SID}"}`, 'kv/dump.rdb': 'rdb' });
   f.vol('auraos-test_aura-node-modules', { 'node_modules/a/index.js': 'a' });
+  f.st.images.set(BASE0, new Set(['aura-base']));
   f.co = co;
   return f;
 }
@@ -478,7 +538,7 @@ test('D121 O11 Developer layout: plan from the shell\'s compose labels and mount
   const { made } = await setupDev(f);
   const p = made.plan;
   assert.equal(p.layout, 'developer');
-  assert.deepEqual(p.legacy, { project: 'auraos-test', dataVolume: 'auraos-test_aura-app-data', current: null, shell: { id: 'shell0', name: 'aura-shell' }, checkout: f.co, commit: C0, ref: 'refs/heads/main' });
+  assert.deepEqual(p.legacy, { project: 'auraos-test', dataVolume: 'auraos-test_aura-app-data', current: null, shell: { id: 'shell0', name: 'aura-shell' }, checkout: f.co, commit: C0, ref: 'refs/heads/main', composeFiles: ['docker-compose.yml', 'docker-compose.override.yml'] });
   assert.deepEqual(p.volumes, [{ from: 'auraos-test_aura-app-data', to: `aura-${SCOPE}-app-data` }, { from: 'auraos-test_aura-node-modules', to: `aura-${SCOPE}-node-modules` }]);
   assert.equal(p.target.commit, C1);
   assert.equal(p.target.shellImage, `aura-${SCOPE}-shell:dev`);
@@ -514,8 +574,9 @@ test('D121 O11 Developer layout run: quiesce → checkout (ff, as the owner) →
   assert.ok(order >= 0);
   const env = readFileSync(join(f.co, '.env'), 'utf8');
   assert.equal(env, `AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\nAURA_SYSTEM_ID=${SID}\nAURA_SCOPE=${SCOPE}\nCOMPOSE_PROJECT_NAME=aura-${SCOPE}\n`);
-  assert.ok(f.st.log.some((l) => /^compose -p aura-1ed9012b --project-directory \S+ --env-file \S+\/\.env -f \S+\/docker-compose\.yml build aura-base aura-os$/.test(l)));
-  assert.ok(f.st.log.some((l) => /--project-directory .* up -d --no-build aura-os$/.test(l)));
+  assert.ok(f.st.log.some((l) => /^compose -p aura-1ed9012b --project-directory \S+ --env-file \S+\/\.env -f \S+\/docker-compose\.yml -f \S+\/docker-compose\.override\.yml build aura-base aura-os$/.test(l)));
+  // B3: the new project starts from the legacy shell's compose files, in order (the host override is kept).
+  assert.ok(f.st.log.some((l) => /--project-directory \S+ --env-file \S+ -f \S+\/docker-compose\.yml -f \S+\/docker-compose\.override\.yml up -d --no-build aura-os$/.test(l)));
   assert.ok(f.st.log.some((l) => /^exec new\S* cat \/data\/aura\/boot\/status\.json$/.test(l)), 'health from the new kernel\'s boot status');
   assert.ok(f.st.images.get(DEVIMG).has(`aura-${SCOPE}-shell:dev`));
   assert.deepEqual(new Map([...f.st.volumes.get('auraos-test_aura-app-data').files]), before, 'legacy data volume untouched');
@@ -564,9 +625,81 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
     assert.deepEqual([got.head, got.ref], [C0, 'refs/heads/main'], `R-a after ${DEV_STEPS[k - 1]}: the checkout is back (branch kept)`);
     assert.equal(norm(got).env, 'AURA_BIND=0.0.0.0\nAURA_PROOT_HOST=1\n', `R-a after ${DEV_STEPS[k - 1]}: the .env exactly as before`);
     assert.equal([...(f.st.images.get(DEVIMG) ?? [])].length, 0, `R-a after ${DEV_STEPS[k - 1]}: the scoped dev tag removed`);
+    // Q6: R-a points the shared aura-base tag back at the pre-window image (no manual retag).
+    assert.ok(f.st.images.get(BASE0).has('aura-base') && !f.st.images.get(BASE1)?.has('aura-base'), `R-a after ${DEV_STEPS[k - 1]}: aura-base is the pre-window image`);
     assert.equal(f.st.containers.get('shell0').running, true);
     rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
   }
+});
+
+test('D121 B3/Q6 Developer layout: compose files kept in order (refused when unknown or outside the checkout); R-a restores aura-base, fails closed when it is gone', async () => {
+  const co = '/srv/auraos';
+  const L = (v) => ({ 'com.docker.compose.project.config_files': v });
+  assert.deepEqual(composeFilesOf(L(`${co}/docker-compose.yml,${co}/docker-compose.override.yml`), co), ['docker-compose.yml', 'docker-compose.override.yml']);
+  assert.deepEqual(composeFilesOf(L(`${co}/docker-compose.yml`), co), ['docker-compose.yml']);
+  for (const bad of [undefined, '', `/etc/x.yml,${co}/docker-compose.yml`, `${co}/docker-compose.yml,/etc/override.yml`, `${co}/docker-compose.yml,${co}/../x.yml`,
+    `${co}/docker-compose.override.yml`, `${co}/docker-compose.yml,${co}/docker-compose.yml`, `${co}/docker-compose.yml,${co}/a b.yml`]) {
+    assert.equal(composeFilesOf(L(bad), co), null, String(bad));
+  }
+  // The plan refuses (nothing changed) when the legacy shell's files are not known.
+  const f = legacyDev();
+  f.st.containers.get('shell0').labels['com.docker.compose.project.config_files'] = '/etc/evil.yml';
+  await assert.rejects(setupDev(f), (e) => e.code === 'compose-files');
+  assert.equal(f.st.containers.get('shell0').running, true);
+  rmSync(f.co, { recursive: true, force: true });
+  // Q6 fail closed: the pre-window aura-base image AND its keep-tag are gone → R-a does not claim success, stops at the
+  // build step (resumable) and names the operator's way back.
+  const g = legacyDev();
+  const { dir, made } = await setupDev(g);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: g.ops, ...opts });
+  const keep = `aura-base:prewindow-${made.id}`;
+  assert.ok(g.st.images.get(BASE1).has('aura-base'));
+  assert.ok(g.st.images.get(BASE0).has(keep), 'the pre-window image survives the build under its keep-tag');
+  g.st.images.delete(BASE0);
+  await assert.rejects(rollback(dir, { id: made.id, ops: g.ops, ...opts }), (e) => /pre-window aura-base image b{12} is gone \(no aura-base:prewindow-d121-[0-9a-f]{12}\): R-a stopped at the build step/.test(e.message)
+    && e.message.includes(`legacy commit ${C0.slice(0, 12)}`) && e.message.includes(`docker tag aura-base ${keep}`) && e.message.includes(`migrate-d121 rollback ${made.id}`));
+  const stuck = JSON.parse(readFileSync(join(dir, MIGRATION_DIR, `${made.id}.json`), 'utf8'));
+  assert.equal(stuck.state, 'rolling-back');
+  assert.equal(stuck.steps.find((x) => x.id === 'build').state, 'reverting', 'the next rollback resumes at the build step');
+  // The operator follows the message: a rebuild of the legacy base under the keep-tag; R-a then finishes from it.
+  const REBUILT = `sha256:${'e'.repeat(64)}`;
+  g.st.images.set(REBUILT, new Set([keep]));
+  assert.equal((await rollback(dir, { id: made.id, ops: g.ops, ...opts })).state, 'rolled-back', 'once the keep-tag is back, R-a finishes');
+  assert.ok(g.st.images.get(REBUILT).has('aura-base'));
+  assert.equal([...g.st.images.values()].some((t) => t.has(keep)), false, 'R-a removed the keep-tag');
+  assert.equal(g.st.containers.get('shell0').running, true);
+  rmSync(dir, { recursive: true, force: true }); rmSync(g.co, { recursive: true, force: true });
+});
+
+test('D121 Q6 Developer layout: the build drops the untagged pre-window aura-base (containerd store); the keep-tag survives build + prune; R-a restores and removes it; acceptance removes it', async () => {
+  // Without the keep-tag (the regression of vm6 20261213-102256-vm6): the fake's build drops BASE0 exactly like Docker 29.
+  const f = legacyDev();
+  const { dir, made } = await setupDev(f);
+  const keep = `aura-base:prewindow-${made.id}`;
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  const iKeep = f.st.log.indexOf(`tag ${BASE0} ${keep}`); const iBuild = f.st.log.findIndex((l) => / build aura-base aura-os$/.test(l));
+  assert.ok(iKeep >= 0 && iKeep < iBuild, 'the keep-tag is set before the build re-points aura-base');
+  assert.ok(f.st.images.get(BASE1).has('aura-base'));
+  // A dangling-image prune in the window (deploy.sh / disk relief: `docker image prune -f`) keeps a tagged image.
+  await f.ops.docker(['image', 'prune', '-f']);
+  assert.deepEqual([...f.st.images.get(BASE0)], [keep], 'the pre-window image is still there, only under its keep-tag');
+  assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+  assert.deepEqual([...f.st.images.get(BASE0)], ['aura-base'], 'R-a: aura-base is the pre-window image, the keep-tag is gone');
+  rmSync(dir, { recursive: true, force: true }); rmSync(f.co, { recursive: true, force: true });
+
+  // Acceptance: finalize (only with the kernel's record) removes the keep-tag; the window is closed, nothing else changes.
+  const a = legacyDev();
+  const sa = await setupDev(a);
+  const keepA = `aura-base:prewindow-${sa.made.id}`;
+  await run(sa.dir, { id: sa.made.id, planDigest: sa.made.planDigest, ops: a.ops, ...opts });
+  assert.ok(a.st.images.get(BASE0).has(keepA));
+  const rep = await report(sa.dir, { id: sa.made.id, ops: a.ops });
+  a.st.volumes.get(`aura-${SCOPE}-app-data`).files.set(`${MIGRATION_DIR}/${sa.made.id}.accepted.json`, JSON.stringify({ journalId: sa.made.id, planDigest: sa.made.planDigest, reportDigest: rep.reportDigest, acceptedAt: 'now' }));
+  assert.equal((await finalize(sa.dir, { id: sa.made.id, ops: a.ops })).state, 'finalized');
+  assert.equal([...a.st.images.values()].some((t) => t.has(keepA)), false, 'acceptance removed the keep-tag');
+  assert.ok(a.st.images.get(BASE1).has('aura-base'), 'aura-base stays the accepted build');
+  assert.equal((await finalize(sa.dir, { id: sa.made.id, ops: a.ops })).state, 'finalized', 'a repeated finalize is a no-op');
+  rmSync(sa.dir, { recursive: true, force: true }); rmSync(a.co, { recursive: true, force: true });
 });
 
 test('D121 O11 Developer layout R-a: networks the new kernel made at its first boot (new systemId) are removed; others stay', async () => {
@@ -733,7 +866,7 @@ test('D121 O11 Developer layout: a pre-D117.6 checkout gets AURA_BIND/AURA_PROOT
   mkdirSync(join(f.co, 'os'), { recursive: true }); writeFileSync(join(f.co, 'os', 'developer-env.sh'), '# stand-in\n');
   const { dir, made } = await setupDev(f);
   assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
-  assert.ok(f.st.log.includes(`sh record --dir ${f.co} --container shell0`), 'record from the legacy shell, by id');
+  assert.ok(f.st.log.includes(`sh record --dir ${f.co} --container shell0 --legacy-families`), 'record from the legacy shell, by id');
   const iRec = f.st.log.findIndex((l) => l.startsWith('sh record')); const iBuild = f.st.log.findIndex((l) => / build aura-base aura-os$/.test(l));
   assert.ok(iRec >= 0 && iRec < iBuild, 'recorded before the build/up that needs them');
   assert.match(readFileSync(join(f.co, '.env'), 'utf8'), /^X=1\nAURA_SYSTEM_ID=.*\nAURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\n$/s);
@@ -846,4 +979,56 @@ test('Redis→Valkey recovery container: only the quarantine dir, pinned image, 
   assert.throws(() => quarantineMount(mounts, '/data'), /not below/);
   assert.throws(() => quarantineMount(mounts, '/data/../etc/x'), /on no mount/);
   assert.throws(() => quarantineMount(mounts, '/data/kv.redis-x,readonly=false'), /comma/);
+});
+
+// Owner D9 D #2 = C (option A): the D121 switch refuses a source below the target's supported upgrade floor, at plan
+// time (before anything moves), with the shared check (os/release/floor.mjs) and code min-from; no bypass.
+const floorCtx = (f, extra) => ({
+  release: 'r2', releaseRecord: { version: '0.1.0-alpha.2', images: { shell: 'aura-shell:r2', base: 'aura-base:r2' } }, legacyCurrent: 'r1',
+  composeEnv: { COMPOSE_PROJECT_NAME: 'aura', AURA_APP_DATA_VOLUME: 'aura_aura-app-data' }, composeFile: COMPOSE, imageId: IMG,
+  inspect: (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0], ...extra,
+});
+
+test('D121 upgrade floor (Normal layout plan): below the floor or an unreadable source refuses; at and above it plan', () => {
+  const f = legacy();
+  for (const [fromVersion, ok] of [['0.0.69', false], ['0.0.62', false], [null, false], ['0.0.70', true], ['0.0.72', true]]) {
+    const run1 = () => planFrom(inventory(), floorCtx(f, { fromVersion, minFrom: '0.0.70' }));
+    if (ok) assert.ok(run1().planDigest, `${fromVersion} plans`);
+    else {
+      assert.throws(run1, (e) => e.code === 'min-from' && e.exit === 3 && /updates only from AuraOS 0\.0\.70 or later/.test(e.message) && /Nothing was changed/.test(e.message), `${fromVersion} refused`);
+      if (fromVersion) assert.throws(run1, new RegExp(`runs AuraOS ${fromVersion.replace(/\./g, '\\.')}`));
+    }
+  }
+  assert.ok(planFrom(inventory(), floorCtx(f, { fromVersion: '0.0.1', minFrom: null })).planDigest, 'a target without a floor: nothing to enforce');
+});
+
+test('D121 upgrade floor (Developer layout): the checkout HEAD\'s package.json is the source version; below the floor refuses', async () => {
+  const f = legacyDev();
+  const ins = (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0];
+  const plan = async () => {
+    const developer = { ...developerSource(ins('shell0')), ...await checkoutFacts(f.ops, f.co, C1) };
+    return planFrom(inventoryDev(), {
+      release: 'r2', releaseRecord: { version: '0.1.0-alpha.2', commit: C1, images: { shell: 'aura-shell:r2' } }, legacyCurrent: null,
+      composeEnv: {}, imageId: IMG, inspect: ins, minFrom: '0.0.70', developer, fromVersion: developer.version,
+    });
+  };
+  assert.equal((await checkoutFacts(f.ops, f.co, C1)).version, '0.0.72');
+  assert.ok((await plan()).planDigest, '0.0.72 (live) plans');
+  f.st.git.pkg = '{"name":"aura","version":"0.0.66"}';
+  await assert.rejects(plan(), (e) => e.code === 'min-from' && /runs AuraOS 0\.0\.66/.test(e.message));
+  f.st.git.pkg = '{"name":"aura"}';
+  await assert.rejects(plan(), (e) => e.code === 'min-from' && /cannot be read/.test(e.message));
+  f.st.git.pkg = '{"name":"aura","version":"0.0.70"}';
+  assert.ok((await plan()).planDigest, 'at the floor: plans');
+});
+
+test('D121 upgrade floor (CLI plan): the target release tree\'s floor file applies; an invalid one refuses (exit 3, JSON)', async () => {
+  const F = await import(new URL('../../../os/release/floor.mjs', import.meta.url).href);
+  const dir = mkdtempSync(join(tmpdir(), 'd121-floor-'));
+  mkdirSync(join(dir, 'os/release'), { recursive: true });
+  writeFileSync(join(dir, F.FLOOR_FILE), JSON.stringify({ minFrom: '0.0.70' }));
+  assert.equal(F.treeFloor(dir), '0.0.70');
+  writeFileSync(join(dir, F.FLOOR_FILE), '{"minFrom":"latest"}');
+  assert.throws(() => F.treeFloor(dir), (e) => e.code === 'invalid-floor');
+  assert.equal(F.treeFloor(join(dir, 'nothing')), null);
 });

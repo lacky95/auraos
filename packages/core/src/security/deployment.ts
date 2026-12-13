@@ -62,7 +62,9 @@ export function bindClass(bind: string | undefined): 'loopback' | 'address' | 'a
 export function deploymentProbeValues(f: DeploymentFacts): Record<string, SecurityOptionValue> {
   const out: Record<string, SecurityOptionValue> = {};
   const rec = f.recorded;
-  out[DEPLOY_PORT_BINDING] = bindClass(rec?.['AURA_BIND']);
+  // B4 (owner option a): an empty AURA_BIND recorded from a legacy empty HostIp (os/developer-env.sh record, marker
+  // AURA_BIND_LEGACY=all-families) publishes on both families: all interfaces, never shown as unknown.
+  out[DEPLOY_PORT_BINDING] = rec?.['AURA_BIND'] === '' && rec?.['AURA_BIND_LEGACY'] === 'all-families' ? 'all-interfaces' : bindClass(rec?.['AURA_BIND']);
   const proot = rec?.['AURA_PROOT_HOST'] ?? f.shellProot;
   // PRoot on means the shell runs with SYS_PTRACE and seccomp unconfined (D75); unknown counts as relaxed.
   out[DEPLOY_SHELL_HARDENING] = proot === 'false' ? 'hardened' : 'proot-relaxed';
