@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MANIFEST_SCRIPT } from '../../../os/release/migrate-d121.mjs';
+import { MANIFEST_SCRIPT, copyScript } from '../../../os/release/migrate-d121.mjs';
 import { run as runProc } from '../../../os/release/proc.mjs';
 import { MANIFEST_SCRIPT_V1 } from './fixtures/d121-manifest-v1.mjs';
 import { scaleRun } from './fixtures/d121-scale-run.mjs';
@@ -44,6 +44,33 @@ test('D121 helpers: the progress watchdog ends a silent command and keeps one th
   assert.match(busy.out, /done/);
   const capped = await runProc('sh', ['-c', 'while :; do echo d121-progress; sleep 0.1; done'], { idleTimeoutMs: 700, timeoutMs: 600 });
   assert.match(capped.out, /timed out after/);
+});
+
+test('D121 copy helper script (real tar): ".." symlinks are created as symlinks (no placeholder list), hardlinks stay linked, an earlier copy is emptied, progress reaches the watchdog', { skip: spawnSync('tar', ['--help'], { encoding: 'utf8' }).stdout?.includes('--acls') ? false : 'no GNU tar with --acls' }, () => {
+  const root = mkdtempSync(join(tmpdir(), 'd121-copy-'));
+  try {
+    const from = join(root, 'from'), to = join(root, 'to');
+    mkdirSync(join(from, 'store'), { recursive: true }); mkdirSync(to);
+    const n = 3000;
+    for (let i = 0; i < n; i++) writeFileSync(join(from, 'store', `${i}.js`), `module.exports = ${i};\n`);
+    for (let k = 0; k < 30; k++) {
+      const d = join(from, `node_modules/.pnpm/p${k}/node_modules/p${k}`); mkdirSync(d, { recursive: true });
+      for (let j = 0; j < 100; j++) linkSync(join(from, 'store', `${k * 100 + j}.js`), join(d, `f${j}.js`));
+      symlinkSync(`../../p${(k + 1) % 30}/node_modules/p${(k + 1) % 30}`, join(d, 'dep'));
+    }
+    for (const d of ['old0', 'old1/deep']) mkdirSync(join(to, d), { recursive: true }); // an earlier copy's leftovers
+    writeFileSync(join(to, 'old0', 'x'), 'stale');
+    const script = copyScript('src').replaceAll('/from', from).replaceAll('/to', to).replace('--checkpoint=2000', '--checkpoint=10'); // a small tree: a line every 100 KB
+    const r = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /d121-progress \d+/, 'tar checkpoints are on the helper\'s output');
+    assert.equal(spawnSync('ls', [to], { encoding: 'utf8' }).stdout.includes('old0'), false, 'the earlier copy is gone');
+    const dep = join(to, 'node_modules/.pnpm/p3/node_modules/p3/dep');
+    assert.ok(lstatSync(dep).isSymbolicLink(), 'a ".." symlink is a symlink at once');
+    assert.equal(readlinkSync(dep), '../../p4/node_modules/p4');
+    assert.equal(lstatSync(join(to, 'node_modules/.pnpm/p3/node_modules/p3/f7.js')).ino, lstatSync(join(to, 'store/307.js')).ino, 'hardlinks stay one inode');
+    assert.equal(lstatSync(join(to, 'store/307.js')).nlink, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('D121 copy manifest: the streaming manifest lists the same lines as v1 and reaches the same verdicts', () => {

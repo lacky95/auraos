@@ -316,6 +316,31 @@ const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const excludes = VOLATILE.map((p) => `--exclude=${sq(`./${p}`)}`).join(' ');
 
 /**
+ * The copy helper's script (/from read-only → /to). Every long part reports progress to the watchdog: emptying the
+ * target (a resumed job's earlier copy: millions of entries) counts deleted entries, tar prints a checkpoint every
+ * 2000 records (20 MB of archive; a header-only hardlink/symlink member with its xattr header is ~1.5 KB, so ≤ ~14k
+ * entries between lines). du is one linear walk (vm6: 1.9M entries in 18 s).
+ * The extracting tar runs with --absolute-names (-P). Without it GNU tar (1.34, the release image) extracts every
+ * symlink whose target contains ".." (all of pnpm's node_modules links) as a placeholder in a linked list and scans
+ * that whole list for every hard link it creates: O(hard links × symlinks). The 9.36M-entry vm6 run (7M hard links,
+ * 0.8M symlinks) went silent for 30 min inside the extraction after 2.2 h; at 1.9M entries the extracting tar ran
+ * CPU-bound (163 s CPU vs 10 s for the creating one) with checkpoint gaps growing to 12 s, and with -P copied all of
+ * it in 67 s, the longest gap 0.9 s (vm6, 2026-12-13).
+ * The placeholders guard against an archive that plants a symlink and then writes through it; this archive is the
+ * create side of the same pipe, which never follows a symlink and names every member ./<path> with no ".." and no
+ * leading "/", so no member can lie beneath a symlink member. Whatever the stream held could only reach this
+ * throwaway helper (no network, the source read-only), and the copy is verified against the source's manifest.
+ */
+const TAR_FLAGS = "--numeric-owner --xattrs --xattrs-include='*' --acls --sparse";
+export const copyScript = (from) => `set -e; tar --help | grep -q -- --acls || { echo 'tar has no --acls/--xattrs' >&2; exit 2; }
+find /to -mindepth 1 -delete -print | awk 'NR % 100000 == 0 { print "${PROGRESS} emptied " NR; fflush() }' >&2
+[ -z "$(find /to -mindepth 1 -print -quit)" ] || { echo "could not empty the copy target" >&2; exit 2; }
+need=$(du -sB1 /from | cut -f1); avail=$(df -PB1 /to | awk 'NR==2 {print $4}')
+[ "$avail" -ge $((need / 100 * ${DISK_FACTOR_PCT})) ] || { echo "not enough disk for ${from}: $need bytes need ${DISK_FACTOR_PCT} % headroom, $avail free" >&2; exit 28; }
+cd /from && tar ${TAR_FLAGS} ${excludes} --checkpoint=2000 --checkpoint-action=echo='${PROGRESS} %u' -cpf - . | (cd /to && tar ${TAR_FLAGS} --absolute-names -xpf -)
+sync`;
+
+/**
  * The verification manifest of a mounted volume (node in the helper): one line per entry (path, type, mode,
  * uid, gid, size, mtime ms, link target, hardlink group, sha256) plus the xattr/ACL dump (`getfattr`); the
  * digest of both. Unix sockets are runtime endpoints, not data: tar cannot copy them and their server recreates them
@@ -551,15 +576,9 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
             must(await ops.docker(['volume', 'create', ...Object.entries(labels).flatMap(([k, x]) => ['--label', `${k}=${x}`]), v.to]), `creating ${v.to}`);
           }
           // Idempotent: the target is emptied, then the whole source copied again (the source is quiesced).
-          const tarFlags = '--numeric-owner --xattrs --xattrs-include=\'*\' --acls --sparse';
           must(await helper(ops, plan, 'copy', [
             { type: 'volume', source: v.from, target: '/from', readonly: true }, { type: 'volume', source: v.to, target: '/to' },
-          ], `set -e; tar --help | grep -q -- --acls || { echo 'tar has no --acls/--xattrs' >&2; exit 2; }
-find /to -mindepth 1 -delete
-need=$(du -sB1 /from | cut -f1); avail=$(df -PB1 /to | awk 'NR==2 {print $4}')
-[ "$avail" -ge $((need / 100 * ${DISK_FACTOR_PCT})) ] || { echo "not enough disk for ${v.from}: $need bytes need ${DISK_FACTOR_PCT} % headroom, $avail free" >&2; exit 28; }
-cd /from && tar ${tarFlags} ${excludes} --checkpoint=20000 --checkpoint-action=echo='${PROGRESS} %u' -cpf - . | (cd /to && tar ${tarFlags} -xpf -)
-sync`, { capAdd: COPY_CAPS, long: true }), `copying ${v.from} → ${v.to}`);
+          ], copyScript(v.from), { capAdd: COPY_CAPS, long: true }), `copying ${v.from} → ${v.to}`);
           const a = await manifestOf(ops, plan, v.from, 'manifest');
           const b = await manifestOf(ops, plan, v.to, 'manifest');
           if (a.digest !== b.digest || a.entries !== b.entries) {
