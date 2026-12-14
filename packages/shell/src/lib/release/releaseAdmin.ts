@@ -65,6 +65,8 @@ export interface ActivationModule {
   };
   sameBinding(a: unknown, b: unknown): boolean;
   rollbackTarget(dataRoot: string): { from: string; to: string };
+  /** After an automatic after-writes rollback (release-entry.sh's guard): its activation snapshot, restored in place (Q35). */
+  afterWritesRestore?(dataRoot: string): { from: string; to: string; snapshot: string; createdAt: string; jobId: string; restoreOnly: true } | null;
   rollbackSecurity(dataRoot: string, o: { from: string; to: string; confirmInsecure?: string }): {
     allowed: boolean; needsConfirmation: boolean; critical: boolean; advisories: string[]; reason: string | null;
   };
@@ -282,11 +284,35 @@ export async function postActivate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: 
 
 // ── rollback ────────────────────────────────────────────────────────────────
 
+/** `aura release rollback --restore-data` after an automatic after-writes rollback: the data restore alone (fresh, Q35). */
+async function restoreAfterWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, r: { from: string; snapshot: string; createdAt: string; jobId: string }): Promise<Response> {
+  const actor = await deps.ownerAction(ctx, {
+    action: 'admin.change', level: 'fresh',
+    payload: { op: 'release.rollback', from: r.from, to: r.from, restoreData: true, snapshot: r.snapshot, confirmInsecure: null },
+    title: `Restore the data snapshot from ${r.createdAt}`,
+    details: [
+      `${r.from} already runs again (automatic rollback ${r.jobId}, data kept). This restores the data snapshot taken before the update: every change since ${r.createdAt} is lost (kept aside in the snapshot directory).`,
+    ],
+    highRisk: [{ item: `Data since ${r.createdAt} is lost`, why: 'you chose to restore the data snapshot (Q35)', added: true }],
+  });
+  if (actor instanceof Response) return actor;
+  const res = await deps.plannedRestart({ mode: 'rollback', restoreData: true });
+  await deps.audit(actor, RELEASE_AUDIT.rollback, {
+    target: 'system', outcome: res.ok ? 'ok' : 'failed',
+    detail: { from: r.from, to: r.from, restoreData: true, snapshot: r.snapshot, afterWrites: r.jobId, ...(res.ok ? {} : { reason: res.error }) },
+  });
+  return res.ok ? json({ ok: true, job: res.job, from: r.from, to: r.from, restoreData: true }, 202) : json({ ok: false, error: 'rollback-refused', message: res.error }, 409);
+}
+
 export async function postRollback(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { restoreData?: unknown; confirmInsecure?: unknown }): Promise<Response> {
   const dev = developer(deps); if (dev) return dev;
   const t = trusted(deps); if (t instanceof Response) return t;
   const act = await deps.activation();
   let target: { from: string; to: string };
+  // After an automatic rollback after writes (the release already went back, data kept), the owner's remaining choice
+  // is the data restore of that activation's snapshot, in place (Q35): never a snapshot across two updates.
+  const restoreOnly = body.restoreData === true ? act.afterWritesRestore?.(deps.dataDir) ?? null : null;
+  if (restoreOnly) return restoreAfterWrites(ctx, deps, restoreOnly);
   try { target = act.rollbackTarget(deps.dataDir); } catch (e) {
     const code = (e as { code?: string }).code ?? 'no-previous';
     const message = code === 'no-release' ? 'This install does not run from a release.'
@@ -434,7 +460,19 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps): Promise<void> {
   if (job && (job.mode === 'release' || job.mode === 'rollback') && job.finishedAt && !job.reported) {
     const file = join(deps.dataDir, 'aura', 'update', `${job.id}.json`);
     const failed = job.phase !== 'done';
-    if (job.phase === 'rolled-back') {
+    const aw = job as typeof job & { afterWrites?: boolean; held?: boolean; dataRestoreOffer?: { snapshot: string; createdAt: string; command: string } | null };
+    if (aw.afterWrites) {
+      // release-entry.sh's crash-loop guard after writes were accepted (owner 2026-12-14): the release only, data kept.
+      const offer = aw.dataRestoreOffer ? ` To restore the data snapshot from ${aw.dataRestoreOffer.createdAt} (changes since then are lost): ${aw.dataRestoreOffer.command}.` : '';
+      await deps.audit(null, job.phase === 'rolled-back' ? RELEASE_AUDIT.rolledBack : RELEASE_AUDIT.activationFailed, {
+        target: 'system', outcome: 'failed',
+        detail: { jobId: job.id, from: job.fromRelease, to: job.toRelease, reason: job.error ?? null, automatic: true, afterWrites: true, held: aw.held === true, snapshot: job.snapshot ?? null },
+      });
+      await deps.notify(job.phase === 'rolled-back' ? 'Release rolled back, data kept' : 'Release held: owner recovery needed',
+        job.phase === 'rolled-back'
+          ? `${job.fromRelease} kept crashing after it accepted changes, so AuraOS went back to ${job.toRelease}. Your data was kept.${offer}`
+          : `${job.fromRelease} kept crashing after it accepted changes and could not safely go back to ${job.toRelease} (${job.error ?? 'see the update log'}); it was recovered from the host.${offer}`);
+    } else if (job.phase === 'rolled-back') {
       await deps.audit(null, RELEASE_AUDIT.rolledBack, { target: 'system', outcome: 'failed', detail: { jobId: job.id, from: job.fromRelease, to: job.toRelease, reason: job.error ?? null, automatic: true } });
       await deps.notify('Release update rolled back', `${job.toRelease} did not become healthy (${job.error ?? 'see the update log'}). ${job.fromRelease} and its data are back.`);
     } else if (failed) {

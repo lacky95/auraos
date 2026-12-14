@@ -89,6 +89,7 @@ import * as infraPropagation from '../infra/propagate.mjs';
 import { checkResolver } from '../infra/config.mjs';
 import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 import { isMainModule } from '../main-module.mjs';
+import { diskShortfall } from './activate.mjs';
 
 export { gc, listReleases, readPointer, removeTree, run };
 
@@ -519,6 +520,11 @@ export async function build(o) {
       }
     } else if (!lock.owned()) refuse('activation-busy', 'the caller\'s activation lock is not held');
     done('lock', lock.brokeStale ? `took over a stale lock of ${lock.brokeStale.jobId ?? 'an unknown job'}` : `held by ${lock.jobId}`);
+    // Plan §U step 1 (§7.2 disk-full): free disk ≥ 2× the current release, before anything is fetched or staged.
+    // The first install has no current release to measure.
+    const cur = o.firstInstall ? null : readPointer(o.dataRoot)?.current;
+    const short = cur && existsSync(L.release(cur)) ? (o.diskShortfall ?? diskShortfall)(o.dataRoot, cur) : null;
+    if (short) refuse(short.code, `${short.message}: nothing was built`);
 
     // 2. source: the bare mirror under /data, never /workspace
     begin('source');
