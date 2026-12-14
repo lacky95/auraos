@@ -919,7 +919,9 @@ export async function build(o) {
       lockfileHash: inputs.lockfileHash,
       inputs,
       infraDigest: infra.digest,
-      auraContract: readVersionConst(staging, 'packages/core/src/contract/appContract.ts', 'AURA_CONTRACT'),
+      // AURA_CONTRACT lives in contract/types.ts (since Phase 6 G); appContract.ts held it in older revisions.
+      auraContract: readVersionConst(staging, 'packages/core/src/contract/types.ts', 'AURA_CONTRACT')
+        ?? readVersionConst(staging, 'packages/core/src/contract/appContract.ts', 'AURA_CONTRACT'),
       ari: readVersionConst(staging, 'packages/core/src/runtimes/ari.ts', 'ARI_VERSION'),
       builtAt: new Date().toISOString(),
       builderJob: jobId,

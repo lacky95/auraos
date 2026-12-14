@@ -123,7 +123,7 @@ export function auraSource(key, { version = '0.1.0', extra } = {}) {
   write(dir, 'os/boot.sh', '#!/bin/sh\n');
   write(dir, 'os/toolchain-path.sh', '#!/bin/sh\n');
   write(dir, 'packages/core/package.json', '{"name":"@aura/core"}\n');
-  write(dir, 'packages/core/src/contract/appContract.ts', 'export const AURA_CONTRACT = 1;\n');
+  write(dir, 'packages/core/src/contract/types.ts', 'export const AURA_CONTRACT = 1;\n');
   write(dir, 'packages/core/src/runtimes/ari.ts', 'export const ARI_VERSION = 1;\n');
   write(dir, 'packages/shell/package.json', '{"name":"@aura/shell"}\n');
   write(dir, 'apps/com.example.app/app.manifest.json', '{"id":"com.example.app"}\n');

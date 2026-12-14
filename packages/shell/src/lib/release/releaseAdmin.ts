@@ -454,9 +454,34 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
  * once (`reported`), and a hold with no job behind it is announced as
  * abandoned: the owner chooses "roll back (restores data) or accept".
  */
-export async function reportReleaseJobs(deps: ReleaseAdminDeps): Promise<void> {
+export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?: number; maxPolls?: number } = {}): Promise<void> {
+  // The release script finishes a job only AFTER the release it starts is healthy (an automatic rollback before
+  // writes: `say rolled-back` follows wait_healthy), i.e. after this boot hook ran: such a job is still in flight
+  // here, so it is reported once it settles (bounded poll, detached), not at the next boot.
+  if ((await reportFinishedJob(deps)) === 'in-flight') {
+    const pollMs = opts.pollMs ?? 5000, maxPolls = opts.maxPolls ?? 240;
+    let n = 0;
+    const tick = (): void => {
+      const t = setTimeout(() => {
+        void reportFinishedJob(deps).then((r) => { if (r === 'in-flight' && ++n < maxPolls) tick(); }, () => {});
+      }, pollMs);
+      (t as { unref?: () => void }).unref?.();
+    };
+    tick();
+  }
+  const act = await deps.activation().catch(() => null);
+  const held = heldState(deps, act ? act.readWritesHeld(deps.dataDir) : null);
+  if (held?.abandoned) {
+    await deps.notify('A release activation was interrupted',
+      `AuraOS runs ${held.marker.to ?? 'the new release'} with changes held: the activation stopped before it was checked. In Settings → About, roll back (restores the release and data from before the switch) or accept it.`);
+  }
+}
+
+/** Audits and announces the latest release job once it finished; `in-flight` while its release script still runs. */
+async function reportFinishedJob(deps: ReleaseAdminDeps): Promise<'reported' | 'in-flight' | 'none'> {
   const updater = deps.updater();
   const job = updater.readJob();
+  if (job && (job.mode === 'release' || job.mode === 'rollback') && !job.finishedAt && !['done', 'failed', 'rolled-back'].includes(job.phase)) return 'in-flight';
   if (job && (job.mode === 'release' || job.mode === 'rollback') && job.finishedAt && !job.reported) {
     const file = join(deps.dataDir, 'aura', 'update', `${job.id}.json`);
     const failed = job.phase !== 'done';
@@ -483,13 +508,9 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps): Promise<void> {
       const stored = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
       writeFileSync(file, JSON.stringify({ ...stored, reported: new Date().toISOString() }, null, 2));
     } catch { /* best effort */ }
+    return 'reported';
   }
-  const act = await deps.activation().catch(() => null);
-  const held = heldState(deps, act ? act.readWritesHeld(deps.dataDir) : null);
-  if (held?.abandoned) {
-    await deps.notify('A release activation was interrupted',
-      `AuraOS runs ${held.marker.to ?? 'the new release'} with changes held: the activation stopped before it was checked. In Settings → About, roll back (restores the release and data from before the switch) or accept it.`);
-  }
+  return 'none';
 }
 
 // ── the 7b seam: ReleaseActivator ───────────────────────────────────────────
