@@ -1,0 +1,5 @@
+{
+  "about": "What this revision persists (owner approval 2026-12-14: an automatic rollback after writes only on proven backward compatibility). The builder copies `persistedFormat` and `migrations` into release.json; os/release/activate.mjs afterWritesCompat lets the crash-loop guard start the previous release on the data only when both releases declare the same persistedFormat and the newer declares no migration the older lacks; a release without the declaration is held for the owner. Bump `persistedFormat` with every change to what AuraOS persists (KV keys or values, files under the data root) that the previous release cannot read; list each data migration as { id, paths } (paths under the data root, taken into the activation snapshot). `migrations: []` is the explicit declaration of none.",
+  "persistedFormat": 1,
+  "migrations": []
+}

@@ -672,12 +672,29 @@ export const STABLE_AFTER_S = 120;
 /** The updater's job directory (core SelfUpdater jobsDir): the guard's decision is a job there. */
 export const UPDATE_JOBS_DIR = 'aura/update';
 
+/** The source file a revision declares its persisted data format in (the builder copies it into release.json). */
+export const PERSISTED_FORMAT_FILE = 'os/release/persisted-format.json';
+
 /**
- * Can release `to` (the previous one) run on the data release `from` wrote after it accepted writes? Only what the
- * existing markers prove: the same shell image (Valkey, Node and the base, so the KV files are read by the same
- * Valkey), no data migration `from` declares that `to` lacks (release.json migrations[]), no newer app contract or
- * ARI major (records written under it), and the same Valkey version where both are recorded (the snapshot, the
- * boot status). An unknown marker is not proof: `{ compatible: false }` with the reasons.
+ * The persisted-format declaration `{ persistedFormat, migrations }` of a release record or of the source file:
+ * `persistedFormat` a positive integer (bumped by every change to what AuraOS persists: KV keys/values, files under
+ * the data root), `migrations` an explicit array (`[]` = this revision declares no data migration). Null when either
+ * is missing or malformed: absent is not "none".
+ */
+export function persistedFormatOf(x) {
+  const v = x?.persistedFormat;
+  if (!Number.isSafeInteger(v) || v < 1 || !Array.isArray(x?.migrations)) return null;
+  if (!x.migrations.every((m) => typeof m?.id === 'string' && m.id && Array.isArray(m.paths))) return null;
+  return { persistedFormat: v, migrations: x.migrations.map((m) => ({ id: m.id, paths: [...m.paths] })) };
+}
+
+/**
+ * Can release `to` (the previous one) run on the data release `from` wrote after it accepted writes? Only on positive
+ * evidence (owner 2026-12-14: verify backward compatibility, else fail closed): both records declare their persisted
+ * format explicitly (persistedFormat + migrations[], persistedFormatOf) and the format is the same, `from` declares no
+ * data migration `to` lacks, the same shell image (Valkey, Node and the base), the app contract and ARI recorded in
+ * both and not newer in `from`, and the Valkey version recorded at the switch snapshot equal to the one that runs now.
+ * A missing, unknown or unrecorded marker is not proof: `{ compatible: false }` with the reasons.
  */
 export function afterWritesCompat(dataRoot, { from, to, snapshotRecord = null }) {
   const reasons = [];
@@ -686,17 +703,24 @@ export function afterWritesCompat(dataRoot, { from, to, snapshotRecord = null })
   if (!a) return { compatible: false, reasons: [`the previous release ${to} is not on disk or incomplete`] };
   if (!b) return { compatible: false, reasons: [`the release ${from} has no record: what it wrote cannot be judged`] };
   if (!a.images?.shell || a.images.shell !== b.images?.shell) reasons.push(`the shell image changes (${b.images?.shell ?? '?'} → ${a.images?.shell ?? '?'}): its Valkey and runtime are not proven to read data ${from} wrote`);
-  const known = new Set((a.migrations ?? []).map((m) => m.id));
-  const newer = (b.migrations ?? []).map((m) => m.id).filter((id) => !known.has(id));
-  if (newer.length) reasons.push(`${from} declares data migrations ${newer.join(', ')} that ${to} does not know`);
+  const fb = persistedFormatOf(b), fa = persistedFormatOf(a);
+  if (!fb) reasons.push(`${from} does not declare its persisted format (persistedFormat, migrations[]): what it wrote is unknown`);
+  if (!fa) reasons.push(`${to} does not declare its persisted format (persistedFormat, migrations[]): what it reads is unknown`);
+  if (fb && fa) {
+    if (fb.persistedFormat !== fa.persistedFormat) reasons.push(`${from} persists format ${fb.persistedFormat}, ${to} format ${fa.persistedFormat}`);
+    const known = new Set(fa.migrations.map((m) => m.id));
+    const newer = fb.migrations.map((m) => m.id).filter((id) => !known.has(id));
+    if (newer.length) reasons.push(`${from} declares data migrations ${newer.join(', ')} that ${to} does not know`);
+  }
   for (const k of ['auraContract', 'ari']) {
     const x = b[k], y = a[k];
-    if (x === null || x === undefined) continue;
-    if (typeof y !== 'number' || x > y) reasons.push(`${from} implements ${k} ${x}, ${to} ${y ?? 'none'}: records written under it may not be readable`);
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) reasons.push(`${k} is not recorded in both releases (${from} ${x ?? 'none'}, ${to} ${y ?? 'none'})`);
+    else if (x > y) reasons.push(`${from} implements ${k} ${x}, ${to} ${y}: records written under it may not be readable`);
   }
   const st = readJson(join(dataRoot, BOOT_STATUS));
   const vNow = st?.kv?.version ?? null, vThen = snapshotRecord?.valkeyVersion ?? null;
-  if (vNow && vThen && vNow !== vThen) reasons.push(`Valkey ${vNow} wrote the data; ${to} ran Valkey ${vThen}`);
+  if (!vNow || !vThen) reasons.push(`the Valkey version is not recorded ${!snapshotRecord ? `(no snapshot of the switch to ${from})` : !vThen ? 'at the switch snapshot' : 'in the boot status'}`);
+  else if (vNow !== vThen) reasons.push(`Valkey ${vNow} wrote the data; ${to} ran Valkey ${vThen}`);
   return { compatible: reasons.length === 0, reasons };
 }
 

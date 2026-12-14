@@ -89,7 +89,7 @@ import * as infraPropagation from '../infra/propagate.mjs';
 import { checkResolver } from '../infra/config.mjs';
 import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 import { isMainModule } from '../main-module.mjs';
-import { diskShortfall } from './activate.mjs';
+import { PERSISTED_FORMAT_FILE, diskShortfall, persistedFormatOf } from './activate.mjs';
 
 export { gc, listReleases, readPointer, removeTree, run };
 
@@ -925,7 +925,11 @@ export async function build(o) {
       builderJob: jobId,
       // git-tree-shaped sha256 of the finalized tree without release.json and .complete (diagnose/release recomputes it).
       treeDigest: `sha256:${gitTreeOfDir(staging, { algo: 'sha256', skip: [RELEASE_RECORD, COMPLETE_MARKER] })}`,
+      // The explicit persisted-format declaration (persistedFormat, migrations[]) of the staged revision; a revision
+      // without a valid one records none, and the crash-loop guard then holds instead of rolling back (absent ≠ none).
+      ...(persistedFormatOf(readJson(join(staging, PERSISTED_FORMAT_FILE))) ?? {}),
     };
+    if (!record.persistedFormat) log(`manifest: ${PERSISTED_FORMAT_FILE} missing or invalid: no persisted-format declaration (an automatic rollback after writes will be held)`);
     writeJsonDurable(join(staging, RELEASE_RECORD), record);
     done('manifest', `${id} (${provenance})`);
 

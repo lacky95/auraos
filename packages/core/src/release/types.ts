@@ -158,6 +158,12 @@ export interface ReleaseManifest {
   builderJob: string;
   /** `sha256:` git-tree-shaped digest of the finalized tree without release.json and .complete. */
   treeDigest: string;
+  /**
+   * The explicit persisted-format declaration (os/release/persisted-format.json, copied by the builder): the data
+   * format generation this release reads and writes, and its data migrations (`[]` = none). Absent in older releases:
+   * the after-writes crash-loop guard then holds instead of rolling back (activate.mjs afterWritesCompat).
+   */
+  persistedFormat?: number;
   migrations?: ReleaseMigration[];
 }
 

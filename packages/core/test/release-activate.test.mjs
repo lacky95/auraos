@@ -399,9 +399,14 @@ const IMG = { shell: 'aura-shell:same', base: 'aura-base:x', target: 'release' }
 const T0 = Date.parse('2026-12-14T10:00:00.000Z');
 const at = (s) => new Date(T0 + s * 1000);
 /** A → B activated and accepted (snapshot of the switch, writes held, then accepted); then a write on B. */
+// Positive compatibility evidence: the same shell image, the explicit persisted-format declaration, the Valkey version
+// recorded by the boot status at the switch snapshot.
+const PF = { persistedFormat: 1, migrations: [] };
+const VK = '8.1.0';
 function accepted({ a = {}, b = {} } = {}) {
-  const env = install({ a: { record: { images: IMG, ...a } }, b: { record: { images: IMG, ...b } } });
+  const env = install({ a: { record: { images: IMG, ...PF, ...a } }, b: { record: { images: IMG, ...PF, ...b } } });
   const { data } = env;
+  write(data, 'aura/boot/status.json', JSON.stringify({ kv: { version: VK } }));
   const snap = A.snapshot(data, { from: env.a.id, to: env.b.id, jobId: JOB2 });
   A.switchTo(data, { to: env.b.id, jobId: JOB2, snapshot: snap.id });
   A.releaseHold(data); // accepting writes
@@ -462,7 +467,7 @@ test('after writes: a stable boot or a clean kernel stop is no crash; the guard 
   assert.equal(guard(data, 200).action, 'boot');
   guard(data, 205); guard(data, 210);
   // a clean stop (D77) after the last boot: the count starts again
-  write(data, 'aura/boot/status.json', JSON.stringify({ startedAt: at(210).toISOString(), stoppedAt: at(215).toISOString() }));
+  write(data, 'aura/boot/status.json', JSON.stringify({ startedAt: at(210).toISOString(), stoppedAt: at(215).toISOString(), kv: { version: VK } }));
   assert.equal(guard(data, 220).crashes, 0);
   // writes held (an activation before accepting writes: the updater's / the owner's): never this guard's
   A.holdWrites(data, { jobId: JOB2, from: 'x', to: b.id });
@@ -502,6 +507,53 @@ test('after writes: data not proven readable by the previous release fails close
   writeFileSync(sj, JSON.stringify({ ...JSON.parse(readFileSync(sj, 'utf8')), valkeyVersion: '8.1.0' }));
   for (let i = 0; i <= A.CRASH_LOOP_BOOTS; i++) guard(data, i);
   assert.equal(guard(data, 9).action, 'hold');
+});
+
+test('after writes: compatibility needs positive evidence; missing or unknown markers are held, an explicit "no format change" rolls back', () => {
+  const held = (name, env, re) => {
+    for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(env.data, i);
+    const r = guard(env.data, 10);
+    assert.equal(r.action, 'hold', name);
+    assert.match(r.reason, re, name);
+    assert.equal(A.readPointer(env.data).current, env.b.id, `${name}: nothing switched`);
+    assert.equal(jobOf(env.data, r.jobId).compatibility.compatible, false, name);
+  };
+  // an undeclared migration field: absent is not "none" (either side)
+  held('no migrations[] in the new release', accepted({ b: { migrations: undefined } }), /does not declare its persisted format/);
+  held('no migrations[] in the previous release', accepted({ a: { migrations: undefined } }), /does not declare its persisted format/);
+  held('no persistedFormat', accepted({ b: { persistedFormat: undefined } }), /does not declare its persisted format/);
+  held('a malformed migration entry', accepted({ b: { migrations: [{ paths: ['kv'] }] } }), /does not declare its persisted format/);
+  // an unknown data-format version
+  held('a newer persisted format', accepted({ b: { persistedFormat: 2 } }), /persists format 2/);
+  held('a non-integer persisted format', accepted({ b: { persistedFormat: '1' } }), /does not declare its persisted format/);
+  // contract/ARI not recorded
+  held('no app contract recorded', accepted({ b: { auraContract: null } }), /auraContract is not recorded/);
+  // an unknown store version: Valkey not recorded at the snapshot, or not now
+  const noSnapVk = accepted();
+  const snapDir = readdirSync(noSnapVk.L.snapshots)[0];
+  const sj = join(noSnapVk.L.snapshots, snapDir, 'snapshot.json');
+  writeFileSync(sj, JSON.stringify({ ...JSON.parse(readFileSync(sj, 'utf8')), valkeyVersion: null }));
+  held('Valkey not recorded at the snapshot', noSnapVk, /Valkey version is not recorded at the switch snapshot/);
+  const noNowVk = accepted();
+  write(noNowVk.data, 'aura/boot/status.json', JSON.stringify({}));
+  held('Valkey not recorded now', noNowVk, /Valkey version is not recorded in the boot status/);
+  const noSnap = accepted();
+  rmSync(noSnap.L.snapshots, { recursive: true, force: true });
+  held('no snapshot of the switch', noSnap, /no snapshot of the switch/);
+  // an explicit "no format change" (same persistedFormat, migrations [] / known) + the same versions: rolled back
+  const ok = accepted({ a: { migrations: [{ id: 'm0', paths: ['kv'] }] }, b: { migrations: [{ id: 'm0', paths: ['kv'] }] } });
+  for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(ok.data, i);
+  const r = guard(ok.data, 10);
+  assert.equal(r.action, 'rolled-back');
+  assert.equal(jobOf(ok.data, r.jobId).compatibility.compatible, true);
+  assert.deepEqual(A.persistedFormatOf({ persistedFormat: 1, migrations: [] }), { persistedFormat: 1, migrations: [] });
+  assert.equal(A.persistedFormatOf({ persistedFormat: 1 }), null, 'absent is not none');
+});
+
+test('after writes: the source tree declares its persisted format, so a normal build records it', () => {
+  const decl = A.persistedFormatOf(JSON.parse(readFileSync(join(ROOT, A.PERSISTED_FORMAT_FILE), 'utf8')));
+  assert.ok(decl, `${A.PERSISTED_FORMAT_FILE} is a valid declaration`);
+  assert.match(readFileSync(join(ROOT, 'os/release/builder.mjs'), 'utf8'), /persistedFormatOf\(readJson\(join\(staging, PERSISTED_FORMAT_FILE\)\)\)/);
 });
 
 test('after writes: a missing or tampered previous release, or one a signed security update supersedes, is held for the owner', () => {
