@@ -706,6 +706,7 @@ function switchSnapshot(dataRoot, { current, previous, jobId }) {
 }
 
 function writeGuardJob(dataRoot, job) {
+  mkdirSync(join(dataRoot, UPDATE_JOBS_DIR), { recursive: true });
   writeJsonDurable(join(dataRoot, UPDATE_JOBS_DIR, `${job.id}.json`), job);
   return job;
 }
@@ -755,6 +756,7 @@ export function bootGuard(dataRoot, { now = new Date(), threshold = CRASH_LOOP_B
   const last = r.boots[r.boots.length - 1];
   if (last && st?.stoppedAt && st.stoppedAt >= last) r.boots = [];
   r.boots = [...r.boots, nowIso(now)].slice(-(threshold + 1));
+  mkdirSync(dirname(file), { recursive: true });
   writeJsonDurable(file, r);
   const crashes = r.boots.length - 1;
   if (crashes < threshold) return { action: 'boot', release: ptr.current, crashes };
