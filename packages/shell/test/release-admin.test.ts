@@ -5,13 +5,13 @@
 //   node tools/run-tests.mjs --only=shell
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import { isHeldWrite, resetWriteGate, writeGate, RELEASE_VERIFYING } from '../src/lib/release/writeGate.ts';
 import {
-  postAcceptWrites, postActivate, postConvert, postRollback, releaseActivator, getStatus,
+  postAcceptWrites, postActivate, postConvert, postRollback, releaseActivator, getStatus, reportReleaseJobs,
   type ActivationModule, type ReleaseAdminDeps,
 } from '../src/lib/release/releaseAdmin.ts';
 import type { AdminRequest, OwnerActor } from '../src/lib/approvals/admin.ts';
@@ -270,4 +270,24 @@ test('Developer -> Normal: the updater\'s source check (HEAD == main) runs BEFOR
   assert.equal(moved.status, 409);
   assert.match(((await moved.json()) as { message: string }).message, /moved while the switch was prepared/);
   assert.equal(dev.asked.length, 0);
+});
+
+test('boot report: a job still in flight at boot (the automatic rollback finishes after A is healthy) is audited once it settles', async () => {
+  const f = fake(owner);
+  mkdirSync(join(f.data, 'aura/update'), { recursive: true });
+  let job: Record<string, unknown> = { id: JOB, mode: 'release', phase: 'rolling-back', fromRelease: AID, toRelease: BID, log: [], steps: [] };
+  const file = join(f.data, 'aura/update', `${JOB}.json`);
+  writeFileSync(file, JSON.stringify(job));
+  f.deps.updater = () => ({ readJob: () => job }) as never;
+  await reportReleaseJobs(f.deps, { pollMs: 10, maxPolls: 50 });
+  assert.deepEqual(f.audits, [], 'nothing reported while the release script still runs');
+  job = { ...job, phase: 'rolled-back', finishedAt: new Date().toISOString(), error: 'not healthy after 300s' };
+  writeFileSync(file, JSON.stringify(job));
+  const audits: Fake['audits'] = f.audits; // read after the poll settles (not narrowed by the empty check above)
+  for (let i = 0; i < 100 && !audits.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(audits.map((a) => a.action), ['release.rolled-back']);
+  job = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  assert.ok(job.reported, 'marked reported: announced once');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(audits.length, 1, 'the poll stops after the report');
 });

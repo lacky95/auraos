@@ -12,6 +12,8 @@
 #   status                     the pointer, the releases on disk, the activation lock
 #   rollback [--force-insecure]  switch back to the previous release, then restart the shell
 #   use <id> [--force-insecure]  switch to a kept, complete release, then restart the shell
+#   retry                      clear the crash-loop guard's hold of the current release (release-entry.sh,
+#                              after writes were accepted) and restart the shell on it: the owner's choice
 #   env [<id>]                 (re)write aura/release/compose.env for a release (default: current)
 #   up                         start the shell of the current release (compose up of its own
 #                              docker-compose.release.yml with compose.env, plus the install's
@@ -77,7 +79,7 @@ fi
 exec node --input-type=module - "$@" <<'NODE'
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { COMPLETE_MARKER, RELEASE_RECORD, assertReleaseId, layout, newJobId } from '/os/release/layout.mjs';
@@ -288,6 +290,16 @@ switch (cmd) {
     switchTo(ptr.previous, 'rollback');
     break;
   }
+  case 'retry': {
+    // The owner's recovery choice after the crash-loop guard held (release-entry.sh): start the current release again.
+    // rollback / use change the pointer, which ends a hold by itself.
+    const ptr = readJson(L.pointer);
+    if (!ptr?.current) die(1, 'no release pointer: nothing is installed');
+    rmSync(join(DATA, 'aura', 'boot', 'release-boots.json'), { force: true });
+    console.log(`release-ctl: retry: the crash-loop guard of ${ptr.current} was reset; restarting the shell`);
+    restart(ptr.current, writeEnv(ptr.current));
+    break;
+  }
   case 'use':
     if (!args[0]) die(64, 'usage: release-ctl.sh use <id> [--force-insecure]');
     switchTo(args[0], 'use');
@@ -309,6 +321,6 @@ switch (cmd) {
     break;
   }
   default:
-    die(64, `unknown command ${cmd ?? ''}: status | rollback | use <id> | env [<id>] | up`);
+    die(64, `unknown command ${cmd ?? ''}: status | rollback | use <id> | retry | env [<id>] | up`);
 }
 NODE

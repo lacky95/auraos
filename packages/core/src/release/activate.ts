@@ -85,3 +85,20 @@ export function latestSnapshotInto(dataDir: string, release: string, jobId?: str
   }
   return null;
 }
+
+/**
+ * After an automatic after-writes rollback (os/release/activate.mjs `bootGuard`, run by release-entry.sh): the
+ * snapshot of that activation, which the owner may restore in place on `current` (Q35), or null. Only when the
+ * newest release job is that rollback INTO `current`, nothing was switched since (no previous) and the snapshot was
+ * taken from `current`: the same rule as activate.mjs `afterWritesRestore`.
+ */
+export function afterWritesRestoreSnapshot(dataDir: string, current: string, previous: string | null | undefined): string | null {
+  if (previous) return null;
+  const jobs = join(dataDir, 'aura', 'update');
+  let last: string | undefined;
+  try { last = readdirSync(jobs).filter((n) => n.endsWith('.json')).sort().pop(); } catch { return null; }
+  const job = last ? readJson<{ afterWrites?: boolean; toRelease?: string; snapshot?: string | null }>(join(jobs, last)) : null;
+  if (!job?.afterWrites || job.toRelease !== current || !job.snapshot) return null;
+  const snap = readJson<{ id?: string; fromRelease?: string }>(join(layout(dataDir).snapshots, job.snapshot, 'snapshot.json'));
+  return snap?.id === job.snapshot && snap.fromRelease === current ? job.snapshot : null;
+}

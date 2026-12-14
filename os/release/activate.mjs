@@ -45,6 +45,8 @@
 //   activate.mjs revert   --data D --job J
 //   activate.mjs restore  --data D --snapshot S
 //   activate.mjs release-hold --data D
+//   activate.mjs boot-guard --data D [--threshold N]   release-entry.sh, each boot: the after-writes crash-loop guard
+//   activate.mjs boot-stable --data D                  release-entry.sh's timer: this boot stayed up
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -63,7 +65,7 @@ try { ({ infraDigest } = await import('../infra/propagate.mjs')); } catch (e) { 
 import { FloorError, effectiveFloor, floorRefusal, treeFloor } from './floor.mjs';
 import { LockError, acquireLock, lockStatus } from './lock.mjs';
 import {
-  COMPLETE_MARKER, RELEASE_RECORD, assertJobId, assertReleaseId, layout,
+  COMPLETE_MARKER, RELEASE_RECORD, assertJobId, assertReleaseId, layout, newJobId,
 } from './layout.mjs';
 import { isMainModule } from '../main-module.mjs';
 
@@ -209,6 +211,16 @@ function freeBytes(dir) {
 }
 
 /**
+ * Plan §U step 1: free disk on the data volume ≥ 2× the current release (the next build and the snapshot). The one
+ * rule for the activation preflight and the builder (a build refuses before it stages anything, §7.2 disk-full).
+ * `{ code: 'disk', message }`, or null (enough, or nothing to measure).
+ */
+export function diskShortfall(dataRoot, currentId, { free = freeBytes(layout(dataRoot).root), need = 2 * treeBytes(layout(dataRoot).release(currentId)) } = {}) {
+  if (free === null || !(need > 0) || free >= need) return null;
+  return { code: 'disk', message: `not enough free disk on the data volume: ${Math.round(free / 2 ** 20)} MiB free, ${Math.round(need / 2 ** 20)} MiB needed (2× the current release)` };
+}
+
+/**
  * The activation preflight: lock free, no held state, the target verifies,
  * the channel rule (no silent downgrade: a `signed` install never activates
  * an unsigned release; switching the channel is its own decision), free disk
@@ -262,9 +274,8 @@ export function preflight(dataRoot, { id, trustedTree, channel = 'signed', trust
     else if (!security.allowed) blockers.push({ code: 'downgrade-insecure', message: security.reason, advisories: security.advisories });
     if (cur && record.composition !== cur.composition) warnings.push({ code: 'composition', message: `the composition changes: ${cur.composition} → ${record.composition}` });
     if (measureDisk && cur) {
-      const need = 2 * treeBytes(L.release(cur.id));
-      const free = freeBytes(L.root);
-      if (free !== null && need > 0 && free < need) blockers.push({ code: 'disk', message: `not enough free disk on the data volume: ${Math.round(free / 2 ** 20)} MiB free, ${Math.round(need / 2 ** 20)} MiB needed (2× the current release)` });
+      const short = diskShortfall(dataRoot, cur.id);
+      if (short) blockers.push(short);
     }
   }
   return { blockers, warnings, record, meta, security, binding: record ? bindingOf(record) : null };
@@ -638,6 +649,203 @@ export function takeLock(dataRoot, { jobId, by = 'system.release.activate' }) {
   }
 }
 
+// ── after accepting writes: the crash-loop guard (owner approval 2026-12-14; Q35, D7, D80) ──
+//
+// Before writes are accepted the detached updater rolls back release AND data. After that point nothing watched a
+// release that crash-loops: release-entry.sh (every boot of the Normal layout, before node starts) asks `boot-guard`.
+// A boot of the current release counts until it stays up STABLE_AFTER_S (release-entry.sh then calls `boot-stable`)
+// or ends with a clean kernel stop (status.json stoppedAt, D77); CRASH_LOOP_BOOTS such boots in a row are a crash
+// loop. Then, and only for an activation that accepted writes (no writes-held marker, no release job running), the
+// SOFTWARE release goes back to the previous one with the data kept, when the persisted state is provably readable by
+// it (afterWritesCompat); otherwise the boot holds (fail closed: neither release runs on the data) until the owner
+// recovers through the host path (release-ctl.sh rollback | use | retry). Either way one job in aura/update records it
+// (the boot report audits and notifies it) and offers the activation's snapshot as the owner's data-restore choice
+// (`aura release rollback --restore-data`, Q35). Idempotent: the record is keyed by the pointer, so a decision is
+// taken once per activation and a held decision is repeated, never re-taken.
+
+/** The boot record of the current release (release-entry.sh's guard): `{ v, key, release, jobId, boots[], held }`. */
+export const BOOT_RECORD = 'aura/boot/release-boots.json';
+/** Unstable boots in a row of an accepted release before the guard acts. */
+export const CRASH_LOOP_BOOTS = 3;
+/** A boot that stays up this long is stable (release-entry.sh's timer). */
+export const STABLE_AFTER_S = 120;
+/** The updater's job directory (core SelfUpdater jobsDir): the guard's decision is a job there. */
+export const UPDATE_JOBS_DIR = 'aura/update';
+
+/** The source file a revision declares its persisted data format in (the builder copies it into release.json). */
+export const PERSISTED_FORMAT_FILE = 'os/release/persisted-format.json';
+
+/**
+ * The persisted-format declaration `{ persistedFormat, migrations }` of a release record or of the source file:
+ * `persistedFormat` a positive integer (bumped by every change to what AuraOS persists: KV keys/values, files under
+ * the data root), `migrations` an explicit array (`[]` = this revision declares no data migration). Null when either
+ * is missing or malformed: absent is not "none".
+ */
+export function persistedFormatOf(x) {
+  const v = x?.persistedFormat;
+  if (!Number.isSafeInteger(v) || v < 1 || !Array.isArray(x?.migrations)) return null;
+  if (!x.migrations.every((m) => typeof m?.id === 'string' && m.id && Array.isArray(m.paths))) return null;
+  return { persistedFormat: v, migrations: x.migrations.map((m) => ({ id: m.id, paths: [...m.paths] })) };
+}
+
+/**
+ * Can release `to` (the previous one) run on the data release `from` wrote after it accepted writes? Only on positive
+ * evidence (owner 2026-12-14: verify backward compatibility, else fail closed): both records declare their persisted
+ * format explicitly (persistedFormat + migrations[], persistedFormatOf) and the format is the same, `from` declares no
+ * data migration `to` lacks, the same shell image (Valkey, Node and the base), the app contract and ARI recorded in
+ * both and not newer in `from`, and the Valkey version recorded at the switch snapshot equal to the one that runs now.
+ * A missing, unknown or unrecorded marker is not proof: `{ compatible: false }` with the reasons.
+ */
+export function afterWritesCompat(dataRoot, { from, to, snapshotRecord = null }) {
+  const reasons = [];
+  const b = readRelease(dataRoot, from);
+  const a = readRelease(dataRoot, to);
+  if (!a) return { compatible: false, reasons: [`the previous release ${to} is not on disk or incomplete`] };
+  if (!b) return { compatible: false, reasons: [`the release ${from} has no record: what it wrote cannot be judged`] };
+  if (!a.images?.shell || a.images.shell !== b.images?.shell) reasons.push(`the shell image changes (${b.images?.shell ?? '?'} → ${a.images?.shell ?? '?'}): its Valkey and runtime are not proven to read data ${from} wrote`);
+  const fb = persistedFormatOf(b), fa = persistedFormatOf(a);
+  if (!fb) reasons.push(`${from} does not declare its persisted format (persistedFormat, migrations[]): what it wrote is unknown`);
+  if (!fa) reasons.push(`${to} does not declare its persisted format (persistedFormat, migrations[]): what it reads is unknown`);
+  if (fb && fa) {
+    if (fb.persistedFormat !== fa.persistedFormat) reasons.push(`${from} persists format ${fb.persistedFormat}, ${to} format ${fa.persistedFormat}`);
+    const known = new Set(fa.migrations.map((m) => m.id));
+    const newer = fb.migrations.map((m) => m.id).filter((id) => !known.has(id));
+    if (newer.length) reasons.push(`${from} declares data migrations ${newer.join(', ')} that ${to} does not know`);
+  }
+  for (const k of ['auraContract', 'ari']) {
+    const x = b[k], y = a[k];
+    if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) reasons.push(`${k} is not recorded in both releases (${from} ${x ?? 'none'}, ${to} ${y ?? 'none'})`);
+    else if (x > y) reasons.push(`${from} implements ${k} ${x}, ${to} ${y}: records written under it may not be readable`);
+  }
+  const st = readJson(join(dataRoot, BOOT_STATUS));
+  const vNow = st?.kv?.version ?? null, vThen = snapshotRecord?.valkeyVersion ?? null;
+  if (!vNow || !vThen) reasons.push(`the Valkey version is not recorded ${!snapshotRecord ? `(no snapshot of the switch to ${from})` : !vThen ? 'at the switch snapshot' : 'in the boot status'}`);
+  else if (vNow !== vThen) reasons.push(`Valkey ${vNow} wrote the data; ${to} ran Valkey ${vThen}`);
+  return { compatible: reasons.length === 0, reasons };
+}
+
+/** The activation snapshot of the switch INTO `current` (taken from `previous`, by the pointer's job): the restore offer. */
+function switchSnapshot(dataRoot, { current, previous, jobId }) {
+  return listSnapshots(dataRoot).find((s) => s.toRelease === current && s.fromRelease === previous && (!jobId || s.jobId === jobId)) ?? null;
+}
+
+function writeGuardJob(dataRoot, job) {
+  mkdirSync(join(dataRoot, UPDATE_JOBS_DIR), { recursive: true });
+  writeJsonDurable(join(dataRoot, UPDATE_JOBS_DIR, `${job.id}.json`), job);
+  return job;
+}
+
+/** The release-script checklist keys a guard job fills (core RELEASE_STEPS order; the rest is skipped). */
+const GUARD_STEPS = ['action', 'drain', 'build', 'mounts', 'verify', 'stop', 'snapshot', 'switch', 'restore', 'start', 'health', 'accept', 'rollback', 'complete'];
+
+function guardJob({ id, from, to, snap, now, rolledBack, reason, compat }) {
+  const at = nowIso(now);
+  const offer = snap ? { snapshot: snap.id, createdAt: snap.createdAt, command: 'aura release rollback --restore-data', note: `restoring the data snapshot from ${snap.createdAt} loses every change since then (Q35): the owner's choice` } : null;
+  const steps = GUARD_STEPS.map((key) => ({ key, status: 'skipped', at }));
+  const set = (key, status, detail) => Object.assign(steps.find((s) => s.key === key), { status, detail });
+  set('action', 'done', `automatic rollback after a crash loop: ${from} → ${to}, data kept`);
+  set('verify', rolledBack ? 'done' : 'failed', rolledBack ? `${to} re-verified; the data is readable by it` : reason);
+  set('switch', rolledBack ? 'done' : 'skipped', rolledBack ? `${from} → ${to}` : 'held: nothing switched');
+  set('restore', 'skipped', offer ? `data kept; the owner may restore snapshot ${offer.snapshot}` : 'data kept; no snapshot of the switch to restore');
+  set('rollback', rolledBack ? 'done' : 'failed', rolledBack ? `${to} runs with the data ${from} wrote` : 'held for the owner');
+  set('complete', 'failed', rolledBack ? `rolled back — ${from} crash-looped after accepting writes; ${to} runs, the data was kept` : `held — ${from} crash-loops and ${to} cannot safely run on its data`);
+  return {
+    id, phase: rolledBack ? 'rolled-back' : 'failed', startedAt: at, finishedAt: at, mode: 'rollback', branch: '', dryRun: false,
+    automatic: true, afterWrites: true, held: !rolledBack, fromRelease: from, toRelease: to,
+    snapshot: snap?.id ?? null, restoreData: false, dataRestoreOffer: offer, compatibility: compat,
+    error: rolledBack ? `${from} crash-looped after accepting writes` : reason,
+    steps,
+    log: [rolledBack
+      ? `rolled-back: ${from} crash-looped after accepting writes; ${to} runs with the data kept${offer ? ` (data restore offered: snapshot ${offer.snapshot}, ${offer.command})` : ''}`
+      : `held: ${from} crash-loops after accepting writes; not rolled back: ${reason}. Owner recovery: release-ctl.sh rollback | use <id> | retry (host), then ${offer ? `optionally ${offer.command}` : 'no data restore is possible'}`],
+  };
+}
+
+/**
+ * release-entry.sh's guard, once per boot attempt of the current release (before node). Returns
+ * `{ action: 'boot' | 'rolled-back' | 'hold', release, ... }`: `boot` the current release, `rolled-back` boot the
+ * pointer's new current (the previous release), `hold` start nothing.
+ */
+export function bootGuard(dataRoot, { now = new Date(), threshold = CRASH_LOOP_BOOTS } = {}) {
+  const L = layout(dataRoot);
+  const ptr = readPointer(dataRoot);
+  if (!ptr?.current) return { action: 'boot', release: null };
+  const file = join(dataRoot, BOOT_RECORD);
+  const key = `${ptr.current}@${ptr.jobId ?? ''}`;
+  let r = readJson(file);
+  if (!r || r.v !== 1 || r.key !== key) r = { v: 1, key, release: ptr.current, jobId: ptr.jobId ?? null, boots: [], held: null };
+  if (r.held) return { action: 'hold', release: ptr.current, jobId: r.held.jobId, reason: r.held.reason };
+  // A clean kernel stop after the last counted boot (D77: docker stop, a planned restart) is no crash.
+  const st = readJson(join(dataRoot, BOOT_STATUS));
+  const last = r.boots[r.boots.length - 1];
+  if (last && st?.stoppedAt && st.stoppedAt >= last) r.boots = [];
+  r.boots = [...r.boots, nowIso(now)].slice(-(threshold + 1));
+  mkdirSync(dirname(file), { recursive: true });
+  writeJsonDurable(file, r);
+  const crashes = r.boots.length - 1;
+  if (crashes < threshold) return { action: 'boot', release: ptr.current, crashes };
+  // Not this guard's: an activation that never accepted writes (the updater, or the owner's held choice), a running job.
+  if (readWritesHeld(dataRoot)) return { action: 'boot', release: ptr.current, crashes, note: 'writes are held: the activation decides' };
+  const lk = lockStatus(L.lock, { now: now.getTime() });
+  if (lk.held && !lk.stale) return { action: 'boot', release: ptr.current, crashes, note: 'a release job holds the lock' };
+  if (!ptr.previous) return { action: 'boot', release: ptr.current, crashes, note: 'no previous release to go back to' };
+  const from = ptr.current, to = ptr.previous;
+  const id = newJobId(now);
+  const snap = switchSnapshot(dataRoot, { current: from, previous: to, jobId: ptr.jobId });
+  const hold = (reason, compat = null) => {
+    const job = writeGuardJob(dataRoot, guardJob({ id, from, to, snap, now, rolledBack: false, reason, compat }));
+    r.held = { jobId: job.id, reason, at: nowIso(now) };
+    writeJsonDurable(file, r);
+    return { action: 'hold', release: from, jobId: job.id, reason, crashes };
+  };
+  try { verifyRelease(dataRoot, to, { trustedTree: L.release(from) }); } catch (e) {
+    if (!(e instanceof ActivateError) && !(e instanceof ReleaseVerifyError)) throw e;
+    return hold(`the previous release ${to} cannot be run: ${e.message}`);
+  }
+  // An automatic rollback never confirms a security advisory (5b answer 1): going back past one is the owner's.
+  const sec = rollbackSecurity(dataRoot, { from, to });
+  if (!sec.allowed) return hold(`going back to ${to} needs the owner: ${sec.reason}`);
+  const compat = afterWritesCompat(dataRoot, { from, to, snapshotRecord: snap });
+  if (!compat.compatible) return hold(`the data ${from} wrote is not proven readable by ${to}: ${compat.reasons.join('; ')}`, compat);
+  let lock;
+  try { lock = acquireLock(L.lock, { jobId: id, by: 'system.release.after-writes-rollback', autoHeartbeat: false }); } catch (e) {
+    if (e instanceof LockError) return { action: 'boot', release: from, crashes, note: `the lock is busy: ${e.message}` };
+    throw e;
+  }
+  try {
+    writeGuardJob(dataRoot, guardJob({ id, from, to, snap, now, rolledBack: true, compat }));
+    writePointer(dataRoot, { current: to, previous: null, jobId: id, now });
+  } finally { lock.release(); }
+  return { action: 'rolled-back', release: to, from, jobId: id, snapshot: snap?.id ?? null, crashes };
+}
+
+/** release-entry.sh's timer: this boot stayed up, so the release is not crash-looping (the count starts again). */
+export function bootStable(dataRoot) {
+  const file = join(dataRoot, BOOT_RECORD);
+  const r = readJson(file);
+  if (!r || r.held || !r.boots?.length) return false;
+  writeJsonDurable(file, { ...r, boots: [] });
+  return true;
+}
+
+/**
+ * The owner's data restore after an after-writes rollback (Q35): when the newest release job is such a rollback (or
+ * its held decision the owner then resolved by going back on the host) INTO the current release, its activation
+ * snapshot, restored in place without a release switch. Null otherwise (never a snapshot across two updates).
+ */
+export function afterWritesRestore(dataRoot) {
+  const ptr = readPointer(dataRoot);
+  const dir = join(dataRoot, UPDATE_JOBS_DIR);
+  if (!ptr?.current || !existsSync(dir)) return null;
+  const last = readdirSync(dir).filter((n) => n.endsWith('.json')).sort().pop();
+  const job = last ? readJson(join(dir, last)) : null;
+  if (!job?.afterWrites || job.toRelease !== ptr.current || !job.snapshot) return null;
+  if (ptr.previous) return null;
+  const snap = listSnapshots(dataRoot).find((s) => s.id === job.snapshot);
+  if (!snap || snap.fromRelease !== ptr.current) return null;
+  return { from: ptr.current, to: ptr.current, snapshot: snap.id, createdAt: snap.createdAt, jobId: job.id, restoreOnly: true };
+}
+
 // ── CLI ─────────────────────────────────────────────────────────────────────
 
 const out = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
@@ -703,6 +911,8 @@ export async function main(argv = process.argv.slice(2)) {
       case 'revert': out({ ok: true, pointer: revert(data, { jobId: str(a.job) }) }); return 0;
       case 'restore': out({ ok: true, ...restore(data, { snapshot: str(a.snapshot) }) }); return 0;
       case 'release-hold': out({ ok: true, removed: releaseHold(data) }); return 0;
+      case 'boot-guard': out({ ok: true, ...bootGuard(data, { ...(a.threshold ? { threshold: Number(a.threshold) } : {}) }) }); return 0;
+      case 'boot-stable': out({ ok: true, cleared: bootStable(data) }); return 0;
       default: return usage();
     }
   } catch (e) {

@@ -94,6 +94,28 @@ else
   rm -f "$BOOT_DIR/release-fallback"
 fi
 
+# After writes were accepted (owner approval 2026-12-14, Q35): the crash-loop guard, from the image's own copy of the
+# release modules (like release-ctl.sh). A release that crash-loops after its activation accepted writes goes back to
+# the previous release with the data KEPT when the data is provably readable by it; otherwise nothing starts (fail
+# closed) until the owner recovers from the host. Its decision is a job in aura/update (audited and notified at the
+# next boot; the data restore is offered there as the owner's choice). A guard that cannot run boots as before.
+GUARD=/os/release/activate.mjs
+if [ "$ID" = "$CURRENT" ] && [ -f "$GUARD" ]; then
+  G=$(node "$GUARD" boot-guard --data "$DATA" 2>>"$BOOT_DIR/boot-guard.log") || echo "[aura] boot: the crash-loop guard did not run (see $BOOT_DIR/boot-guard.log)" >&2
+  gfield() { printf '%s' "$G" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const v=JSON.parse(s)[process.argv[1]];process.stdout.write(v==null?"":String(v))}catch{}})' "$1"; }
+  case "$(gfield action)" in
+    rolled-back)
+      NEXT=$(gfield release)
+      echo "[aura] boot: $CURRENT crash-looped after accepting writes: AUTOMATIC ROLLBACK to $NEXT, data kept (job $(gfield jobId); the data restore is the owner's choice)" >&2
+      { [ -f "$RELEASES/$NEXT/.complete" ] && [ -f "$RELEASES/$NEXT/release.json" ]; } || fail "the rollback target $NEXT is not complete"
+      ID=$NEXT
+      ;;
+    hold)
+      fail "held: $CURRENT crash-loops after accepting writes and was not rolled back ($(gfield reason)); job $(gfield jobId). Owner recovery from the host: release-ctl.sh rollback | use <id> | retry"
+      ;;
+  esac
+fi
+
 # /workspace becomes the release. The image's WORKDIR left an empty dir there.
 if [ -L "$WORKSPACE" ]; then rm -f "$WORKSPACE"
 elif [ -d "$WORKSPACE" ]; then rmdir "$WORKSPACE" 2>/dev/null || fail "$WORKSPACE is not empty: the Normal layout never binds a checkout there"
@@ -139,4 +161,8 @@ export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
 export NODE_ENV=production AURA_SHELL_MODE=prod
 phase starting
 cd "$WORKSPACE/packages/shell" || fail "the release has no packages/shell"
+# The guard's stability timer: a boot that stays up AURA_BOOT_STABLE_S is no crash (it dies with the container otherwise).
+if [ -f "$GUARD" ]; then
+  ( sleep "${AURA_BOOT_STABLE_S:-120}" && node "$GUARD" boot-stable --data "$DATA" ) </dev/null >/dev/null 2>&1 &
+fi
 PATH="$WORKSPACE/packages/shell/node_modules/.bin:$PATH" exec node server.mjs

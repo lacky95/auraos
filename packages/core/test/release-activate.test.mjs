@@ -392,3 +392,209 @@ test('upgrade floor helper: the higher of meta and tree applies; this revision d
     assert.doesNotMatch(readFileSync(join(ROOT, src), 'utf8'), /skip[-_]?floor|no[-_]?floor|AURA_\w*FLOOR\w*|ignore[-_]?min[-_]?from/i, `${src}: no bypass`);
   }
 });
+
+// ── after accepting writes: release-entry.sh's crash-loop guard (owner approval 2026-12-14, Q35) ─────────────
+
+const IMG = { shell: 'aura-shell:same', base: 'aura-base:x', target: 'release' };
+const T0 = Date.parse('2026-12-14T10:00:00.000Z');
+const at = (s) => new Date(T0 + s * 1000);
+/** A → B activated and accepted (snapshot of the switch, writes held, then accepted); then a write on B. */
+// Positive compatibility evidence: the same shell image, the explicit persisted-format declaration, the Valkey version
+// recorded by the boot status at the switch snapshot.
+const PF = { persistedFormat: 1, migrations: [] };
+const VK = '8.1.0';
+function accepted({ a = {}, b = {} } = {}) {
+  const env = install({ a: { record: { images: IMG, ...PF, ...a } }, b: { record: { images: IMG, ...PF, ...b } } });
+  const { data } = env;
+  write(data, 'aura/boot/status.json', JSON.stringify({ kv: { version: VK } }));
+  const snap = A.snapshot(data, { from: env.a.id, to: env.b.id, jobId: JOB2 });
+  A.switchTo(data, { to: env.b.id, jobId: JOB2, snapshot: snap.id });
+  A.releaseHold(data); // accepting writes
+  write(data, 'kv/dump.rdb', 'REDIS0011 written by B after accept');
+  return { ...env, snap };
+}
+const guard = (data, s, o = {}) => A.bootGuard(data, { now: at(s), ...o });
+const jobsOf = (data) => (existsSync(join(data, 'aura/update')) ? readdirSync(join(data, 'aura/update')).filter((n) => n.endsWith('.json')) : []);
+const jobOf = (data, id) => JSON.parse(readFileSync(join(data, 'aura/update', `${id}.json`), 'utf8'));
+
+test('after writes: a crash loop with compatible data rolls the release back automatically, the data kept, the restore offered', () => {
+  const { data, a, b, snap } = accepted();
+  for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) assert.equal(guard(data, i * 5).action, 'boot', `boot ${i + 1} serves B`);
+  const r = guard(data, 30);
+  assert.equal(r.action, 'rolled-back');
+  assert.deepEqual([r.release, r.from, r.snapshot], [a.id, b.id, snap.id]);
+  const ptr = A.readPointer(data);
+  assert.deepEqual([ptr.current, ptr.previous, ptr.jobId], [a.id, null, r.jobId]);
+  assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 written by B after accept', 'the data is never touched');
+  const j = jobOf(data, r.jobId);
+  assert.equal(j.phase, 'rolled-back');
+  assert.equal(j.mode, 'rollback');
+  assert.equal(j.afterWrites, true);
+  assert.equal(j.restoreData, false);
+  assert.equal(j.dataRestoreOffer.snapshot, snap.id);
+  assert.match(JSON.stringify(j), /restore/);
+  assert.equal(j.steps.find((s) => s.key === 'complete').status, 'failed', 'a rolled-back job never reports done (D80)');
+  assert.equal(LOCK.lockStatus(LAYOUT.layout(data).lock).held, false, 'the lock is released');
+  // the owner's data restore of that activation: the snapshot into place, in place on A (Q35)
+  const offer = A.afterWritesRestore(data);
+  assert.deepEqual([offer.from, offer.to, offer.snapshot, offer.restoreOnly], [a.id, a.id, snap.id, true]);
+  A.restore(data, { snapshot: offer.snapshot });
+  assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 original');
+});
+
+test('after writes: idempotent across repeated boots; A starts its own count; the TS read agrees on the restore offer', async () => {
+  const { data, a, snap } = accepted();
+  for (let i = 0; i <= A.CRASH_LOOP_BOOTS; i++) guard(data, i);
+  const before = jobsOf(data);
+  assert.equal(before.length, 1);
+  // the next boots run A (a new pointer key): counted afresh, never a second decision
+  for (let i = 0; i < 6; i++) {
+    const r = guard(data, 100 + i * 200);
+    assert.equal(r.action, 'boot');
+    assert.equal(r.release, a.id);
+    A.bootStable(data); // A stays up
+  }
+  assert.deepEqual(jobsOf(data), before);
+  const { afterWritesRestoreSnapshot } = await import('../dist/release/activate.js');
+  assert.equal(afterWritesRestoreSnapshot(data, a.id, null), snap.id);
+  assert.equal(afterWritesRestoreSnapshot(data, a.id, 'x'), null, 'never once something was switched since');
+});
+
+test('after writes: a stable boot or a clean kernel stop is no crash; the guard leaves a held activation and a running job alone', () => {
+  const { data, b } = accepted();
+  guard(data, 0); guard(data, 5); guard(data, 10);
+  assert.equal(A.bootStable(data), true);
+  assert.equal(guard(data, 200).action, 'boot');
+  guard(data, 205); guard(data, 210);
+  // a clean stop (D77) after the last boot: the count starts again
+  write(data, 'aura/boot/status.json', JSON.stringify({ startedAt: at(210).toISOString(), stoppedAt: at(215).toISOString(), kv: { version: VK } }));
+  assert.equal(guard(data, 220).crashes, 0);
+  // writes held (an activation before accepting writes: the updater's / the owner's): never this guard's
+  A.holdWrites(data, { jobId: JOB2, from: 'x', to: b.id });
+  for (let i = 0; i < 5; i++) assert.equal(guard(data, 300 + i).action, 'boot');
+  A.releaseHold(data);
+  // a running release job holds the lock
+  const lock = LOCK.acquireLock(LAYOUT.layout(data).lock, { jobId: JOB1, by: 'test', autoHeartbeat: false, now: () => T0 + 400_000 });
+  assert.match(guard(data, 401).note ?? '', /lock/);
+  lock.release();
+  assert.equal(guard(data, 402).action, 'rolled-back');
+});
+
+test('after writes: data not proven readable by the previous release fails closed: held, nothing switched, the same decision every boot', () => {
+  for (const [name, b] of [
+    ['another shell image', { images: { ...IMG, shell: 'aura-shell:newer' } }],
+    ['a declared data migration', { migrations: [{ id: 'kv-v2', paths: ['kv'] }] }],
+    ['a newer app contract', { auraContract: 2 }],
+  ]) {
+    const { data, a, b: rb } = accepted({ b });
+    for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(data, i);
+    const r = guard(data, 10);
+    assert.equal(r.action, 'hold', name);
+    assert.match(r.reason, /not proven readable/, name);
+    assert.deepEqual([A.readPointer(data).current, A.readPointer(data).previous], [rb.id, a.id], `${name}: nothing switched`);
+    const j = jobOf(data, r.jobId);
+    assert.deepEqual([j.phase, j.held, j.afterWrites], ['failed', true, true], name);
+    assert.equal(j.compatibility.compatible, false);
+    for (let i = 0; i < 4; i++) assert.deepEqual([guard(data, 20 + i).action, guard(data, 20 + i).jobId], ['hold', r.jobId], `${name}: idempotent`);
+    assert.equal(jobsOf(data).length, 1, `${name}: one job`);
+    assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 written by B after accept');
+  }
+  // a Valkey that changed between the snapshot and now
+  const { data } = accepted();
+  write(data, 'aura/boot/status.json', JSON.stringify({ kv: { version: '9.9.9' } }));
+  const snapDir = readdirSync(LAYOUT.layout(data).snapshots)[0];
+  const sj = join(LAYOUT.layout(data).snapshots, snapDir, 'snapshot.json');
+  writeFileSync(sj, JSON.stringify({ ...JSON.parse(readFileSync(sj, 'utf8')), valkeyVersion: '8.1.0' }));
+  for (let i = 0; i <= A.CRASH_LOOP_BOOTS; i++) guard(data, i);
+  assert.equal(guard(data, 9).action, 'hold');
+});
+
+test('after writes: compatibility needs positive evidence; missing or unknown markers are held, an explicit "no format change" rolls back', () => {
+  const held = (name, env, re) => {
+    for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(env.data, i);
+    const r = guard(env.data, 10);
+    assert.equal(r.action, 'hold', name);
+    assert.match(r.reason, re, name);
+    assert.equal(A.readPointer(env.data).current, env.b.id, `${name}: nothing switched`);
+    assert.equal(jobOf(env.data, r.jobId).compatibility.compatible, false, name);
+  };
+  // an undeclared migration field: absent is not "none" (either side)
+  held('no migrations[] in the new release', accepted({ b: { migrations: undefined } }), /does not declare its persisted format/);
+  held('no migrations[] in the previous release', accepted({ a: { migrations: undefined } }), /does not declare its persisted format/);
+  held('no persistedFormat', accepted({ b: { persistedFormat: undefined } }), /does not declare its persisted format/);
+  held('a malformed migration entry', accepted({ b: { migrations: [{ paths: ['kv'] }] } }), /does not declare its persisted format/);
+  // an unknown data-format version
+  held('a newer persisted format', accepted({ b: { persistedFormat: 2 } }), /persists format 2/);
+  held('a non-integer persisted format', accepted({ b: { persistedFormat: '1' } }), /does not declare its persisted format/);
+  // contract/ARI not recorded
+  held('no app contract recorded', accepted({ b: { auraContract: null } }), /auraContract is not recorded/);
+  // an unknown store version: Valkey not recorded at the snapshot, or not now
+  const noSnapVk = accepted();
+  const snapDir = readdirSync(noSnapVk.L.snapshots)[0];
+  const sj = join(noSnapVk.L.snapshots, snapDir, 'snapshot.json');
+  writeFileSync(sj, JSON.stringify({ ...JSON.parse(readFileSync(sj, 'utf8')), valkeyVersion: null }));
+  held('Valkey not recorded at the snapshot', noSnapVk, /Valkey version is not recorded at the switch snapshot/);
+  const noNowVk = accepted();
+  write(noNowVk.data, 'aura/boot/status.json', JSON.stringify({}));
+  held('Valkey not recorded now', noNowVk, /Valkey version is not recorded in the boot status/);
+  const noSnap = accepted();
+  rmSync(noSnap.L.snapshots, { recursive: true, force: true });
+  held('no snapshot of the switch', noSnap, /no snapshot of the switch/);
+  // an explicit "no format change" (same persistedFormat, migrations [] / known) + the same versions: rolled back
+  const ok = accepted({ a: { migrations: [{ id: 'm0', paths: ['kv'] }] }, b: { migrations: [{ id: 'm0', paths: ['kv'] }] } });
+  for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(ok.data, i);
+  const r = guard(ok.data, 10);
+  assert.equal(r.action, 'rolled-back');
+  assert.equal(jobOf(ok.data, r.jobId).compatibility.compatible, true);
+  assert.deepEqual(A.persistedFormatOf({ persistedFormat: 1, migrations: [] }), { persistedFormat: 1, migrations: [] });
+  assert.equal(A.persistedFormatOf({ persistedFormat: 1 }), null, 'absent is not none');
+});
+
+test('after writes: the source tree declares its persisted format, so a normal build records it', () => {
+  const decl = A.persistedFormatOf(JSON.parse(readFileSync(join(ROOT, A.PERSISTED_FORMAT_FILE), 'utf8')));
+  assert.ok(decl, `${A.PERSISTED_FORMAT_FILE} is a valid declaration`);
+  assert.match(readFileSync(join(ROOT, 'os/release/builder.mjs'), 'utf8'), /persistedFormatOf\(readJson\(join\(staging, PERSISTED_FORMAT_FILE\)\)\)/);
+});
+
+test('after writes: a missing or tampered previous release, or one a signed security update supersedes, is held for the owner', () => {
+  const missing = accepted();
+  rmSync(join(missing.L.release(missing.a.id), '.complete'));
+  for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(missing.data, i);
+  const m = guard(missing.data, 10);
+  assert.equal(m.action, 'hold');
+  assert.match(m.reason, /cannot be run/);
+  const tampered = accepted();
+  write(tampered.L.release(tampered.a.id), 'package.json', '{"name":"evil"}\n');
+  for (let i = 0; i <= A.CRASH_LOOP_BOOTS; i++) guard(tampered.data, i);
+  assert.match(guard(tampered.data, 10).reason, /changed after it was built/);
+  const sec = accepted({ a: { version: '0.2.0' }, b: { version: '0.3.0', channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: 'sha256:x', securityUpdate: true, severity: 'high', advisories: ['AURA-2026-009'] } } });
+  for (let i = 0; i <= A.CRASH_LOOP_BOOTS; i++) guard(sec.data, i);
+  const s = guard(sec.data, 10);
+  assert.equal(s.action, 'hold');
+  assert.match(s.reason, /needs the owner/);
+});
+
+test('after writes: owner recovery from a hold (host rollback, or retry) ends it; the restore offer follows the host rollback', () => {
+  const { data, a, b, snap } = accepted({ b: { auraContract: 2 } });
+  for (let i = 0; i <= A.CRASH_LOOP_BOOTS; i++) guard(data, i);
+  assert.equal(guard(data, 10).action, 'hold');
+  // retry (release-ctl.sh retry removes the record): B boots again, counted afresh
+  rmSync(join(data, A.BOOT_RECORD));
+  assert.deepEqual([guard(data, 50).action, guard(data, 50).release], ['boot', b.id]);
+  for (let i = 0; i < A.CRASH_LOOP_BOOTS; i++) guard(data, 60 + i);
+  assert.equal(A.readPointer(data).current, b.id);
+  // host rollback (release-ctl.sh rollback: the one pointer writer, current := previous, previous := null)
+  A.writePointer(data, { current: a.id, previous: null, jobId: JOB1 });
+  const r = guard(data, 100);
+  assert.deepEqual([r.action, r.release], ['boot', a.id]);
+  const offer = A.afterWritesRestore(data);
+  assert.equal(offer?.snapshot, snap.id, 'the owner may still restore the activation snapshot (Q35)');
+});
+
+test('disk: the one free-disk rule (2× the current release) for the activation preflight and the builder', () => {
+  const { data, a } = install();
+  assert.equal(A.diskShortfall(data, a.id, { free: 100, need: 300 }).code, 'disk');
+  assert.match(A.diskShortfall(data, a.id, { free: 100, need: 300 }).message, /disk/);
+  assert.equal(A.diskShortfall(data, a.id, { free: 300, need: 300 }), null);
+  assert.equal(A.diskShortfall(data, a.id, { free: null, need: 300 }), null);
+});

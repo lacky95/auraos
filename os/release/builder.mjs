@@ -89,6 +89,7 @@ import * as infraPropagation from '../infra/propagate.mjs';
 import { checkResolver } from '../infra/config.mjs';
 import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 import { isMainModule } from '../main-module.mjs';
+import { PERSISTED_FORMAT_FILE, diskShortfall, persistedFormatOf } from './activate.mjs';
 
 export { gc, listReleases, readPointer, removeTree, run };
 
@@ -519,6 +520,11 @@ export async function build(o) {
       }
     } else if (!lock.owned()) refuse('activation-busy', 'the caller\'s activation lock is not held');
     done('lock', lock.brokeStale ? `took over a stale lock of ${lock.brokeStale.jobId ?? 'an unknown job'}` : `held by ${lock.jobId}`);
+    // Plan §U step 1 (§7.2 disk-full): free disk ≥ 2× the current release, before anything is fetched or staged.
+    // The first install has no current release to measure.
+    const cur = o.firstInstall ? null : readPointer(o.dataRoot)?.current;
+    const short = cur && existsSync(L.release(cur)) ? (o.diskShortfall ?? diskShortfall)(o.dataRoot, cur) : null;
+    if (short) refuse(short.code, `${short.message}: nothing was built`);
 
     // 2. source: the bare mirror under /data, never /workspace
     begin('source');
@@ -913,13 +919,19 @@ export async function build(o) {
       lockfileHash: inputs.lockfileHash,
       inputs,
       infraDigest: infra.digest,
-      auraContract: readVersionConst(staging, 'packages/core/src/contract/appContract.ts', 'AURA_CONTRACT'),
+      // AURA_CONTRACT lives in contract/types.ts (since Phase 6 G); appContract.ts held it in older revisions.
+      auraContract: readVersionConst(staging, 'packages/core/src/contract/types.ts', 'AURA_CONTRACT')
+        ?? readVersionConst(staging, 'packages/core/src/contract/appContract.ts', 'AURA_CONTRACT'),
       ari: readVersionConst(staging, 'packages/core/src/runtimes/ari.ts', 'ARI_VERSION'),
       builtAt: new Date().toISOString(),
       builderJob: jobId,
       // git-tree-shaped sha256 of the finalized tree without release.json and .complete (diagnose/release recomputes it).
       treeDigest: `sha256:${gitTreeOfDir(staging, { algo: 'sha256', skip: [RELEASE_RECORD, COMPLETE_MARKER] })}`,
+      // The explicit persisted-format declaration (persistedFormat, migrations[]) of the staged revision; a revision
+      // without a valid one records none, and the crash-loop guard then holds instead of rolling back (absent ≠ none).
+      ...(persistedFormatOf(readJson(join(staging, PERSISTED_FORMAT_FILE))) ?? {}),
     };
+    if (!record.persistedFormat) log(`manifest: ${PERSISTED_FORMAT_FILE} missing or invalid: no persisted-format declaration (an automatic rollback after writes will be held)`);
     writeJsonDurable(join(staging, RELEASE_RECORD), record);
     done('manifest', `${id} (${provenance})`);
 

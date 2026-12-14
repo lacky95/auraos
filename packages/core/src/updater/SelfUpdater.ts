@@ -59,7 +59,7 @@ import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { layout, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
-import { latestSnapshotInto, systemLockHolder } from '../release/index.js';
+import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 
 /**
  * Docker Compose plugin version the updater installs when running from an
@@ -818,11 +818,14 @@ export class SelfUpdater {
     const pointer = readJsonFile<{ current?: string; previous?: string | null; jobId?: string }>(L.pointer);
     if (!pointer?.current || !RELEASE_ID_RE.test(pointer.current)) return { ok: false, reason: 'This install does not run from a release (Normal mode): nothing to activate.' };
     const from = pointer.current;
-    const to = mode === 'release' ? opts.releaseId : (pointer.previous ?? undefined);
+    // After an automatic after-writes rollback (release-entry.sh's guard: the release already went back, data kept),
+    // a rollback with the data restore restores that activation's snapshot in place, without a switch (Q35).
+    const restoreOnly = mode === 'rollback' && opts.restoreData === true ? afterWritesRestoreSnapshot(this.dataDir, from, pointer.previous) : null;
+    const to = mode === 'release' ? opts.releaseId : restoreOnly ? from : (pointer.previous ?? undefined);
     if (!to || !RELEASE_ID_RE.test(to)) {
       return { ok: false, reason: mode === 'release' ? 'No release id to activate.' : 'There is no previous release to roll back to.' };
     }
-    if (to === from) return { ok: false, reason: `Release ${to} is already current.` };
+    if (to === from && !restoreOnly) return { ok: false, reason: `Release ${to} is already current.` };
     const toRec = readJsonFile<ReleaseRecordLite & { meta?: { signed?: boolean; securityUpdate?: boolean; severity?: string } }>(join(L.release(to), 'release.json'));
     const fromRec = readJsonFile<ReleaseRecordLite>(join(L.release(from), 'release.json'));
     if (!existsSync(join(L.release(to), '.complete')) || !toRec) return { ok: false, reason: `Release ${to} is not complete.` };
@@ -830,7 +833,7 @@ export class SelfUpdater {
     let restoreSnapshot: string | null = null;
     if (mode === 'rollback' && opts.restoreData) {
       // Only the snapshot of the switch INTO the current release: never data from across two updates (Q35).
-      const snap = latestSnapshotInto(this.dataDir, from, pointer.jobId);
+      const snap = restoreOnly ?? latestSnapshotInto(this.dataDir, from, pointer.jobId);
       if (!snap) return { ok: false, reason: `No data snapshot of the switch to ${from}: the data cannot be restored (the release alone can be rolled back).` };
       restoreSnapshot = snap;
     }
@@ -1925,8 +1928,8 @@ else
 fi
 
 step verify running
-if [ "$MODE" = "rollback" ]; then
-  # 5b owner answer 1: never back past a resolved critical fix; others only when confirmed.
+if [ "$MODE" = "rollback" ] && [ "$FROM" != "$TO" ]; then
+  # 5b owner answer 1: never back past a resolved critical fix; others only when confirmed (a data restore in place switches nothing).
   CHECK=$(act rollback-check --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
 fi
 if [ "$MODE" = "release" ]; then
@@ -1959,9 +1962,14 @@ if [ "$MODE" = "release" ] || [ "$MODE" = "to-normal" ]; then
   step restore skipped "a release activation keeps the data"
 else
   step snapshot skipped "a rollback takes no new snapshot"
+  if [ "$FROM" = "$TO" ]; then
+    # The data restore after an automatic after-writes rollback: the release went back already (Q35).
+    step switch skipped "$TO runs already (automatic rollback after writes); the data restore only"
+  else
   step switch running
   P=$(act revert --job "$ID") || { step switch failed "$(printf '%s' "$P" | field error)"; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the rollback switch failed: $(printf '%s' "$P" | field error)"; }
   step switch done "$FROM → $TO"
+  fi
   # A rollback never boots held: this also ends an abandoned activation's hold.
   act release-hold >/dev/null
   if [ -n "$RESTORE_SNAPSHOT" ]; then
