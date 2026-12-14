@@ -283,10 +283,11 @@ test('boot report: a job still in flight at boot (the automatic rollback finishe
   assert.deepEqual(f.audits, [], 'nothing reported while the release script still runs');
   job = { ...job, phase: 'rolled-back', finishedAt: new Date().toISOString(), error: 'not healthy after 300s' };
   writeFileSync(file, JSON.stringify(job));
-  for (let i = 0; i < 100 && !f.audits.length; i++) await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(f.audits.map((a) => a.action), ['release.rolled-back']);
+  const audits: Fake['audits'] = f.audits; // read after the poll settles (not narrowed by the empty check above)
+  for (let i = 0; i < 100 && !audits.length; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(audits.map((a) => a.action), ['release.rolled-back']);
   job = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
   assert.ok(job.reported, 'marked reported: announced once');
   await new Promise((r) => setTimeout(r, 50));
-  assert.equal(f.audits.length, 1, 'the poll stops after the report');
+  assert.equal(audits.length, 1, 'the poll stops after the report');
 });
