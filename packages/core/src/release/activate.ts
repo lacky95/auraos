@@ -138,6 +138,8 @@ export function appChangedBetween(dataDir: string, from: string, to: string, app
 /**
  * The release a survivor without an `aura.release` label (spawned before the label existed) last ran: the one an
  * activation held INTO `running` switched from (writes-held `{ from, to: running }`); null otherwise (unknown: kept).
+ * A best guess for the transition only: an unlabelled survivor whose earlier step-11 switch never happened still
+ * runs an older release's code than `from`, so a change between those two alone is missed (shrinks as the label spreads).
  */
 export function heldActivationFrom(dataDir: string, running: string): string | null {
   const held = readWritesHeld(dataDir);

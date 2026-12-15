@@ -438,9 +438,9 @@ function refreshServices(state: SystemState, mgr: AppManager): void {
     const readyAt = state.readyAt.get(inst.appId);
     services[inst.appId] = { state: inst.state, ...(readyAt ? { readyAt } : {}) };
   }
-  // A service switched onto this release at boot (LifecycleEngine staleReleaseService) is listed before its new
-  // instance exists: the release health step waits for it, never passes on its absence.
-  for (const appId of safe(() => mgr.lifecycle.releaseSwitchedServices(), [] as string[])) {
+  // A service switched onto this release at boot (LifecycleEngine staleReleaseService) is listed until its new
+  // instance is resumed: the release health step waits for it, never passes on its absence.
+  for (const appId of safe(() => mgr.lifecycle.releaseSwitchingServices(), [] as string[])) {
     if (!services[appId]) services[appId] = { state: 'switching' };
   }
   state.status.services = services;

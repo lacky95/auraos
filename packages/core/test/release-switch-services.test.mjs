@@ -74,12 +74,14 @@ const MANIFESTS = {
   'com.aura.aurashelld': { componentType: 'service' },
   'com.aura.terminal': { componentType: 'activity', keepRunningOnBuild: true },
   'com.aura.counter': { componentType: 'activity' },
+  'io.user.svc': { componentType: 'service', scopeId: 'user' },
 };
-function fakeEngine(records, { data, running = BID, manifests = MANIFESTS } = {}) {
+function fakeEngine(records, { data, running = BID, manifests = MANIFESTS, disabled = [], blocked = [] } = {}) {
   const calls = [];
   const fake = {
     instances: new Map(), nextInstanceNum: new Map(), fsm: { set: () => {} }, ports: new PortAllocator(4001, 4010),
-    tokens: { register: () => {} }, registry: { getById: (appId) => ({ id: appId, ...(manifests[appId] ?? {}) }) },
+    tokens: { register: () => {} }, registry: { getById: (appId) => ({ id: appId, scopeId: 'system', ...(manifests[appId] ?? {}) }) },
+    isEnabled: (appId) => !disabled.includes(appId), skipBlocked: (m) => blocked.includes(m.id),
     providers: { registerInstance: () => {} }, interfaceWriter: { registerInstance: () => {} },
     loadPoolIds: () => new Set(), loadPoolHomes() {}, handleUnexpectedExit: () => {}, measureAdopted: async () => {},
     tokenlessSurvivors: new Set(), developerSurvivors: new Map(), releaseLayout: () => running !== null, codeReadOnly: () => false,
@@ -89,7 +91,7 @@ function fakeEngine(records, { data, running = BID, manifests = MANIFESTS } = {}
     // As the composition root hands them in (system/compose.ts).
     releaseCode: { heldFrom: (r) => heldActivationFrom(data, r), changed: (f, t, a) => appChangedBetween(data, f, t, a) },
     staleReleaseService: LifecycleEngine.prototype.staleReleaseService,
-    releaseSwitchSurvivors: new Set(), releaseSwitched: new Set(),
+    releaseSwitchSurvivors: new Set(), releaseSwitched: new Set(), releaseSwitchPending: new Set(),
     stop: async (id, o) => { calls.push(`stop ${id} ${o.reason}`); fake.instances.delete(id); },
     forceKill: (id) => { calls.push(`kill ${id}`); },
     d80Start: async (appId) => { calls.push(`start ${appId}`); return `${appId}-9`; },
@@ -104,6 +106,7 @@ function fakeEngine(records, { data, running = BID, manifests = MANIFESTS } = {}
     adopt: () => LifecycleEngine.prototype.adoptOrphans.call(fake),
     switchPass: (startAgain = false) => LifecycleEngine.prototype.stopReleaseSwitchSurvivors.call(fake, { startAgain }),
     switched: () => LifecycleEngine.prototype.releaseSwitchedServices.call(fake),
+    switching: () => LifecycleEngine.prototype.releaseSwitchingServices.call(fake),
   };
 }
 const rec = (instanceId, appId, extra = {}) => ({ instanceId, appId, port: 4001, hostname: `aura-${instanceId}`, pid: 1, tokenNonce: 'n', ownerLabel: 'default', ...extra });
@@ -157,6 +160,53 @@ test('adoption: the Developer layout and a survivor with Developer mounts (D80) 
   } finally { rmSync(data, { recursive: true, force: true }); }
 });
 
+test('adoption: a user/global-scope service is never switched (D77), even with a label whose release record is gone (gc) or a system id it shadows', async () => {
+  const data = dataRoot();
+  try {
+    const gone = '99999999-0000-4000-8000-000000000000';
+    assert.equal(appChangedBetween(data, gone, BID, 'io.user.svc'), true, 'precondition: a pruned record fails closed');
+    const user = fakeEngine([rec('io.user.svc', 'io.user.svc', { release: gone })], { data });
+    await user.adopt();
+    assert.equal(user.fake.instances.size, 1, 'adopted');
+    assert.equal(user.fake.releaseSwitchSurvivors.size, 0, 'a user app is no release\'s code');
+    const shadow = fakeEngine([rec('com.aura.registry', 'com.aura.registry', { release: AID })], {
+      data, manifests: { ...MANIFESTS, 'com.aura.registry': { componentType: 'service', scopeId: 'user' } },
+    });
+    await shadow.adopt();
+    assert.equal(shadow.fake.releaseSwitchSurvivors.size, 0, 'a user app shadowing a system id is the user\'s');
+    const system = fakeEngine([rec('com.aura.registry', 'com.aura.registry', { release: gone })], { data });
+    await system.adopt();
+    assert.deepEqual([...system.fake.releaseSwitchSurvivors], ['com.aura.registry'], 'a system service from a pruned release: changed (fail closed)');
+  } finally { rmSync(data, { recursive: true, force: true }); }
+});
+
+test('switching: listed until a new instance of the service is resumed once (then its own state, a later crash included); a disabled or blocked service the services step skips is never listed', async () => {
+  const data = dataRoot();
+  try {
+    const e = fakeEngine([rec('com.aura.registry', 'com.aura.registry', { release: AID })], { data });
+    await e.adopt();
+    await e.switchPass(false);
+    assert.deepEqual(e.switching(), ['com.aura.registry'], 'no new instance yet');
+    e.fake.instances.set('com.aura.registry', { instanceId: 'com.aura.registry', appId: 'com.aura.registry', state: 'creating' });
+    assert.deepEqual(e.switching(), ['com.aura.registry'], 'creating: still waited for');
+    e.fake.instances.get('com.aura.registry').state = 'error';
+    assert.deepEqual(e.switching(), ['com.aura.registry'], 'failed before it was ever ready: still waited for (the timeout rolls back)');
+    e.fake.instances.get('com.aura.registry').state = 'resumed';
+    assert.deepEqual(e.switching(), [], 'resumed once: settled');
+    e.fake.instances.delete('com.aura.registry');
+    assert.deepEqual(e.switching(), [], 'a later stop or crash is not a switch');
+    assert.deepEqual(e.switched(), ['com.aura.registry'], 'step 11 still skips it');
+    for (const opt of [{ disabled: ['com.aura.registry'] }, { blocked: ['com.aura.registry'] }]) {
+      const s = fakeEngine([rec('com.aura.registry', 'com.aura.registry', { release: AID })], { data, ...opt });
+      await s.adopt();
+      await s.switchPass(false);
+      assert.deepEqual(s.calls, ['stop com.aura.registry restart'], 'still off A\'s code');
+      assert.deepEqual(s.switching(), [], `not started by the services step (${Object.keys(opt)[0]}): not waited for`);
+      assert.deepEqual(s.switched(), ['com.aura.registry']);
+    }
+  } finally { rmSync(data, { recursive: true, force: true }); }
+});
+
 test('the switch pass: stopped through the lifecycle (reason restart; a failed stop is a kill), reported as switched; init starts it, a late pass starts it itself', async () => {
   const data = dataRoot();
   try {
@@ -201,7 +251,7 @@ test('the scan reads the aura.release label; a release spawn sets it', async () 
 test('the health gate sees the switched service: status lists it until its new instance is resumed, so health waits and names it', () => {
   const boot = readFileSync(new URL('../src/system/bootstrap.ts', import.meta.url), 'utf-8');
   const refresh = boot.slice(boot.indexOf('function refreshServices('), boot.indexOf('function watchServices('));
-  assert.match(refresh, /releaseSwitchedServices\(\)/);
+  assert.match(refresh, /releaseSwitchingServices\(\)/);
   assert.match(refresh, /if \(!services\[appId\]\) services\[appId\] = \{ state: 'switching' \}/);
   const compose = readFileSync(new URL('../src/system/compose.ts', import.meta.url), 'utf-8');
   assert.match(compose, /releaseCode: \{\s+heldFrom: \(running\) => heldActivationFrom\(dataDir, running\),\s+changed: \(from, to, appId\) => appChangedBetween\(dataDir, from, to, appId\)/, 'wired by the composition root');

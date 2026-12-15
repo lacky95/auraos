@@ -395,6 +395,8 @@ export class LifecycleEngine {
   private readonly releaseSwitchSurvivors = new Set<string>();
   /** The services this kernel switched onto the running release at boot (their adopted survivors were stopped). */
   private readonly releaseSwitched = new Set<string>();
+  /** Of those, the ones the health status still lists as `switching`: until a new instance of theirs is resumed once. */
+  private readonly releaseSwitchPending = new Set<string>();
   /** Last known sidecars per backend, refreshed by `syncSidecars` (reconciler cadence). */
   private sidecars: Array<{ module: RuntimeModule; info: SidecarInfo }> = [];
   /** Consecutive syncs each sidecar's parent was absent — see selectOrphanSidecars. */
@@ -1494,18 +1496,32 @@ export class LifecycleEngine {
    * at boot and started on this release (init's services step), so `status.json` shows its new instance and the
    * health step waits for it. The release it ran: its `aura.release` label; without one (spawned before the label)
    * the one an activation held into this release switched from. Never an app with live sessions
-   * (`keepRunningOnBuild`, D35: step 11 and the owner's `when` decide), a preview, or the Developer layout.
+   * (`keepRunningOnBuild`, D35: step 11 and the owner's `when` decide), a preview, the Developer layout, or an
+   * app outside the system scope (a user/global app is no release's code, D77: never restarted by a switch).
    */
-  private staleReleaseService(o: RuntimeSurvivor, manifest: AppManifest): boolean {
+  private staleReleaseService(o: RuntimeSurvivor, manifest: AppManifest & { scopeId?: string }): boolean {
     if (manifest.componentType !== 'service' || manifest.keepRunningOnBuild || o.preview) return false;
+    if (manifest.scopeId !== 'system') return false;
     const running = this.runningReleaseId();
     if (!running || !this.releaseCode) return false;
     const ran = o.release ?? this.releaseCode.heldFrom(running);
     return !!ran && ran !== running && this.releaseCode.changed(ran, running, o.appId);
   }
 
-  /** The services switched onto the running release at this boot (the health status and step 11 read it). */
+  /** The services switched onto the running release at this boot (step 11 skips them). */
   releaseSwitchedServices(): string[] { return [...this.releaseSwitched]; }
+
+  /**
+   * The switched services the health status lists as `switching`: until a new instance of theirs is resumed once
+   * (then the status shows that instance's own state, a later crash included). A service the boot's services step
+   * does not start (disabled, or blocked by its setup or an operational rule) is never listed: as on a cold boot.
+   */
+  releaseSwitchingServices(): string[] {
+    for (const appId of [...this.releaseSwitchPending]) {
+      if ([...this.instances.values()].some((i) => i.appId === appId && i.state === 'resumed')) this.releaseSwitchPending.delete(appId);
+    }
+    return [...this.releaseSwitchPending];
+  }
 
   /** Stop the release-switch survivors through their lifecycle (a failed stop is a kill); `startAgain`: a late pass. */
   private async stopReleaseSwitchSurvivors({ startAgain }: { startAgain: boolean }): Promise<void> {
@@ -1514,6 +1530,8 @@ export class LifecycleEngine {
       const appId = this.instances.get(instanceId)?.appId;
       if (!appId) continue;
       this.releaseSwitched.add(appId);
+      const manifest = this.registry.getById(appId);
+      if (manifest && this.isEnabled(appId) && !this.skipBlocked(manifest, 'release switch')) this.releaseSwitchPending.add(appId);
       console.log(`[AppManager] ${instanceId} runs another release's code for ${appId}: started again on this release`);
       try { await this.stop(instanceId, { reason: 'restart' }); }
       catch (err) {
