@@ -1517,8 +1517,11 @@ export class LifecycleEngine {
    * does not start (disabled, or blocked by its setup or an operational rule) is never listed: as on a cold boot.
    */
   releaseSwitchingServices(): string[] {
+    // Read after init's services step (bootstrap's first refresh), so the skip is decided as that step decided it.
     for (const appId of [...this.releaseSwitchPending]) {
-      if ([...this.instances.values()].some((i) => i.appId === appId && i.state === 'resumed')) this.releaseSwitchPending.delete(appId);
+      const manifest = this.registry.getById(appId);
+      if ([...this.instances.values()].some((i) => i.appId === appId && i.state === 'resumed')
+        || !manifest || !this.isEnabled(appId) || this.skipBlocked(manifest, 'release switch')) this.releaseSwitchPending.delete(appId);
     }
     return [...this.releaseSwitchPending];
   }
@@ -1530,12 +1533,18 @@ export class LifecycleEngine {
       const appId = this.instances.get(instanceId)?.appId;
       if (!appId) continue;
       this.releaseSwitched.add(appId);
-      const manifest = this.registry.getById(appId);
-      if (manifest && this.isEnabled(appId) && !this.skipBlocked(manifest, 'release switch')) this.releaseSwitchPending.add(appId);
+      this.releaseSwitchPending.add(appId);
       console.log(`[AppManager] ${instanceId} runs another release's code for ${appId}: started again on this release`);
+      let stopped = true;
       try { await this.stop(instanceId, { reason: 'restart' }); }
       catch (err) {
+        stopped = false;
         console.warn(`[AppManager] stopping ${instanceId} failed (${(err as Error).message}); killing it`);
+        try { this.forceKill(instanceId); } catch { /* the reconciler reaps it */ }
+      }
+      // A stop that found the container gone already (between the scan and here) keeps the record: no old record
+      // may stay `resumed` (the switching status and the services step would take it for the new instance).
+      if (stopped && this.instances.has(instanceId)) {
         try { this.forceKill(instanceId); } catch { /* the reconciler reaps it */ }
       }
       if (startAgain) {

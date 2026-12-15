@@ -221,6 +221,14 @@ test('the switch pass: stopped through the lifecycle (reason restart; a failed s
     await late.adopt();
     await late.switchPass(true);
     assert.deepEqual(late.calls, ['stop com.aura.registry', 'kill com.aura.registry', 'start com.aura.registry']);
+    const gone = fakeEngine([rec('com.aura.registry', 'com.aura.registry', { release: AID })], { data });
+    gone.fake.stop = async (id) => { gone.calls.push(`stop ${id}`); };   // the container had died already: the record stays
+    gone.fake.forceKill = (id) => { gone.calls.push(`kill ${id}`); gone.fake.instances.delete(id); };
+    await gone.adopt();
+    await gone.switchPass(false);
+    assert.deepEqual(gone.calls, ['stop com.aura.registry', 'kill com.aura.registry'], 'no old record stays (it would read as the new instance)');
+    assert.equal(gone.fake.instances.size, 0);
+    assert.deepEqual(gone.switching(), ['com.aura.registry']);
   } finally { rmSync(data, { recursive: true, force: true }); }
 });
 
