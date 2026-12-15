@@ -297,7 +297,10 @@ test('a pending adoption is retried once for concurrent callers, then survivors 
     reconcileSurvivors: async () => { survivors++; },
     // 5b CR: a survivor without a workload token is stopped after the adoption, never adopted.
     stopTokenlessSurvivors: async () => { tokenless++; },
+    // U step 9 before step 11: service survivors on another release's code (a late pass starts them again).
+    stopReleaseSwitchSurvivors: async (o) => { switchPasses.push(o.startAgain); },
   };
+  const switchPasses = [];
   let tokenless = 0;
   const retry = () => LifecycleEngine.prototype.retryAdoption.call(fake);
   await Promise.all([retry(), retry(), retry()]);
@@ -305,6 +308,7 @@ test('a pending adoption is retried once for concurrent callers, then survivors 
   answer = true;
   await retry();
   assert.deepEqual([scans, survivors, tokenless, fake.adoptionPending, fake.adoptionRetry], [2, 1, 1, false, null]);
+  assert.deepEqual(switchPasses, [true], 'a late adoption switches stale-release services and starts them itself');
   await retry();
   assert.equal(scans, 2, 'nothing pending: no scan');
 });

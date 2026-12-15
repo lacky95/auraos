@@ -80,12 +80,13 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
   assert.deepEqual(order(APP_MANAGER, '  async init(): Promise<void> {', golden), golden);
 });
 
-test('golden: the lifecycle boot adoption (D7): the runtimes\' init first (D121 O4 seam), then adoption, survivors, tokenless survivors, sidecars', () => {
+test('golden: the lifecycle boot adoption (D7): the runtimes\' init first (D121 O4 seam), then adoption, survivors, tokenless survivors, stale-release services, sidecars', () => {
   const golden = [
     'await this.initRuntimes()',
     'this.adoptOrphans()',
     'await this.reconcileSurvivors()',
     'await this.stopTokenlessSurvivors()',
+    'await this.stopReleaseSwitchSurvivors({ startAgain: false })',
     'await this.syncSidecars(1)',
   ];
   assert.deepEqual(order(LIFECYCLE, '  async bootAdopt(): Promise<void> {', golden), golden);

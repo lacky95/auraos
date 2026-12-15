@@ -197,6 +197,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
             ...(r.user ? { user: r.user } : {}),
             ...(r.preview ? { preview: r.preview } : {}),
             ...(r.developerMounts?.length ? { developerMounts: r.developerMounts } : {}),
+            ...(r.release ? { release: r.release } : {}),
           };
         });
       },

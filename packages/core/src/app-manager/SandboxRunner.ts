@@ -171,6 +171,8 @@ export interface SandboxRunner {
     preview?: string;
     /** D80 Option A: its Developer-layout mounts (targets only). */
     developerMounts?: Array<{ target: string; writable: boolean }>;
+    /** `aura.release` label: the release whose system tree it was started from. */
+    release?: string;
   }> | null>;
 
   registerAdopted?(rec: {

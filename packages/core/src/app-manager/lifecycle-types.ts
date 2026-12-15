@@ -212,6 +212,8 @@ export interface DeveloperLayoutExit {
   replaceDeveloperSurvivors(): Promise<DeveloperSurvivorReport | null>;
   /** The last report (null in the Developer layout, or before the boot step ran). */
   developerSurvivorReport(): DeveloperSurvivorReport | null;
+  /** The services switched onto the running release at boot (survivors on another release's code; the release health step waits for them). */
+  releaseSwitchedServices(): string[];
   /** What a switch Developer -> Normal restarts, from the running workloads' real mounts. */
   modeSwitchRestartScope(): Promise<ModeSwitchScope>;
   /** D80/D57: Developer Mode off in a checkout install: restart every workload with a writable checkout mount, verified. */
