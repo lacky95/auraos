@@ -120,6 +120,8 @@ export interface ReleaseAdminDeps {
   acceptWrites(): void;
   /** Step 11: changed system apps onto the new release (M's updateInstance; D35 for the Terminal). */
   switchSystemApps(appIds: string[], when: 'now' | 'next-start'): Promise<void>;
+  /** The services the kernel switched onto this release at boot, before the health step (core releaseSwitchedServices): step 11 skips them. */
+  switchedAtBoot?(): string[];
   notify(title: string, text: string): Promise<void>;
   /**
    * D80: the source check of Developer -> Normal (core toNormalSource: clean, HEAD == refs/heads/main), the same
@@ -395,9 +397,11 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
   // Step 11 (owner question h): changed system apps get onUpdate (M); the Terminal and
   // keepRunningOnBuild apps only when the owner chose `now` (D35). Detached: the updater waits for nobody.
   const job = marker?.jobId ? deps.updater().readJob(marker.jobId) : null;
-  const apps = act.changedApps(prev, cur);
+  // Changed services ran this release's code at boot already (the health step waited for them): not restarted again.
+  const atBoot = new Set(deps.switchedAtBoot?.() ?? []);
+  const apps = act.changedApps(prev, cur).filter((id) => !atBoot.has(id));
   if (apps.length) void deps.switchSystemApps(apps, job?.when === 'now' ? 'now' : 'next-start').catch((err) => console.warn(`[release] switching system apps failed: ${(err as Error).message}`));
-  return json({ ok: true, release: ptr?.current ?? null, acceptingWritesAt: new Date().toISOString(), switchedApps: apps });
+  return json({ ok: true, release: ptr?.current ?? null, acceptingWritesAt: new Date().toISOString(), switchedApps: apps, switchedAtBoot: [...atBoot] });
 }
 
 // ── Developer → Normal (the mode-switch recreate) ───────────────────────────
@@ -597,6 +601,7 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
       const out = await (await import('../appBuilds.js')).switchSystemAppsToRelease(appIds, when);
       console.log(`[release] system apps on the new release: ${out.map((o) => `${o.appId}${o.restarted ? ' restarted' : o.restartNote ? ` (${o.restartNote})` : ''}`).join(', ')}`);
     },
+    switchedAtBoot: () => { try { return core.getAppManager().lifecycle.releaseSwitchedServices?.() ?? []; } catch { return []; } },
     notify: async (title, text) => {
       try {
         await core.getNotificationService().create(

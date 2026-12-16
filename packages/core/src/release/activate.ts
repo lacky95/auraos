@@ -19,7 +19,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { layout } from './paths.js';
+import { COMPLETE_MARKER, RELEASE_RECORD, RELEASE_ID_RE, layout } from './paths.js';
 
 /** lock.mjs STALE_MS: a holder without a heartbeat for this long is gone (the updater container died). */
 export const RELEASE_LOCK_STALE_MS = 5 * 60_000;
@@ -101,4 +101,48 @@ export function afterWritesRestoreSnapshot(dataDir: string, current: string, pre
   if (!job?.afterWrites || job.toRelease !== current || !job.snapshot) return null;
   const snap = readJson<{ id?: string; fromRelease?: string }>(join(layout(dataDir).snapshots, job.snapshot, 'snapshot.json'));
   return snap?.id === job.snapshot && snap.fromRelease === current ? job.snapshot : null;
+}
+
+// ── a service's code across a release switch (U step 9 before step 11) ──────
+
+interface ReleaseRecordApps { id?: unknown; components?: { source?: Array<{ kind?: string; name?: string; tree?: string }> } }
+
+/** A complete release's record (activate.mjs `readRelease`): null when it is missing, incomplete or not that release's. */
+function readReleaseRecord(dataDir: string, id: string): ReleaseRecordApps | null {
+  if (!RELEASE_ID_RE.test(id)) return null;
+  const dir = layout(dataDir).release(id);
+  try { readFileSync(join(dir, COMPLETE_MARKER)); } catch { return null; }
+  const rec = readJson<ReleaseRecordApps>(join(dir, RELEASE_RECORD));
+  return rec && rec.id === id ? rec : null;
+}
+
+/** os/release/activate.mjs `changedApps`, the same rule: app components whose source tree differs between two records (or that are new). */
+export function changedApps(fromRec: ReleaseRecordApps | null, toRec: ReleaseRecordApps | null): string[] {
+  const trees = (r: ReleaseRecordApps | null) => new Map((r?.components?.source ?? []).filter((c) => c.kind === 'app').map((c) => [c.name, c.tree]));
+  const a = trees(fromRec);
+  return [...trees(toRec)].filter(([name, tree]) => a.get(name) !== tree).map(([name]) => name as string);
+}
+
+/**
+ * Whether `appId`'s code differs between releases `from` and `to`. A record that cannot be read answers true
+ * (fail closed: the service is started again on `to`, never kept on code nobody can compare).
+ */
+export function appChangedBetween(dataDir: string, from: string, to: string, appId: string): boolean {
+  if (from === to) return false;
+  const a = readReleaseRecord(dataDir, from);
+  const b = readReleaseRecord(dataDir, to);
+  if (!a || !b) return true;
+  return changedApps(a, b).includes(appId) || changedApps(b, a).includes(appId);
+}
+
+/**
+ * The release a survivor without an `aura.release` label (spawned before the label existed) last ran: the one an
+ * activation held INTO `running` switched from (writes-held `{ from, to: running }`); null otherwise (unknown: kept).
+ * A best guess for the transition only: an unlabelled survivor whose earlier step-11 switch never happened still
+ * runs an older release's code than `from`, so a change between those two alone is missed (shrinks as the label spreads).
+ */
+export function heldActivationFrom(dataDir: string, running: string): string | null {
+  const held = readWritesHeld(dataDir);
+  // Developer -> Normal (`from: 'developer'`): the D80 boot pass replaces the survivors with Developer mounts.
+  return held && !held.unreadable && held.to === running && held.from && held.from !== running && held.from !== 'developer' ? held.from : null;
 }

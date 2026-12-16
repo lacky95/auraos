@@ -227,6 +227,30 @@ test('accept-writes: the operator accepts and the marker goes; the owner only an
   assert.equal(abandoned.audits[0]!.action, 'release.accepted-by-owner');
 });
 
+test('accept-writes step 11: changed system apps switch after the accept, except the services the kernel switched at boot before the health step (J-N health-timeout)', async () => {
+  const comps = (reg: string, term: string, shelld: string) => ({ components: { source: [
+    { kind: 'app', name: 'com.aura.registry', tree: reg }, { kind: 'app', name: 'com.aura.terminal', tree: term }, { kind: 'app', name: 'com.aura.aurashelld', tree: shelld },
+  ] } });
+  const run = async (atBoot: string[] | undefined) => {
+    const f = fake(operator, { pointer: { current: BID, previous: AID } });
+    putRelease(f.data, AID, comps('r1', 't1', 's1'));
+    putRelease(f.data, BID, comps('r2', 't2', 's1'));
+    const switched: Array<{ apps: string[]; when: string }> = [];
+    f.deps.switchSystemApps = async (apps, when) => { switched.push({ apps, when }); };
+    if (atBoot) f.deps.switchedAtBoot = () => atBoot;
+    A.holdWrites(f.data, { jobId: JOB, from: AID, to: BID });
+    const r = await postAcceptWrites(ctx, f.deps, { jobId: JOB });
+    assert.equal(r.status, 200);
+    return { body: await r.json() as { switchedApps: string[]; switchedAtBoot: string[] }, switched };
+  };
+  const boot = await run(['com.aura.registry']);
+  assert.deepEqual(boot.body.switchedApps, ['com.aura.terminal'], 'the registry ran B at boot already: not restarted again');
+  assert.deepEqual(boot.body.switchedAtBoot, ['com.aura.registry']);
+  assert.deepEqual(boot.switched, [{ apps: ['com.aura.terminal'], when: 'next-start' }], 'D35: the Terminal still at its next start');
+  const none = await run(undefined);
+  assert.deepEqual(none.body.switchedApps.sort(), ['com.aura.registry', 'com.aura.terminal'], 'no boot switch reported: step 11 as before');
+});
+
 test('status shows an abandoned hold; the 7b ReleaseActivator starts the same job and reports it pending', async () => {
   const f = fake(owner);
   A.holdWrites(f.data, { jobId: JOB, from: AID, to: BID });

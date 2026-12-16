@@ -9,6 +9,8 @@ import { ownerUserId } from '../auth/index.js';
 export const OWNER_LABEL = 'aura.owner';
 /** A preview instance (Track P): the label holds its workspace, relative to the root dataDir. */
 export const PREVIEW_LABEL = 'aura.preview';
+/** The release whose system tree the instance was started from (Normal layout): a survivor of a release switch is known by it. */
+export const RELEASE_LABEL = 'aura.release';
 const OWNER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** The owner of an adopted container. Undefined only for an unclaimed pool member. */

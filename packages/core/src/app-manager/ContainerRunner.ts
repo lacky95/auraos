@@ -45,7 +45,7 @@ import { SessionBroker, stageSessionEnter } from '../sessions/index.js';
 import type { ResourceUsage, SidecarInfo } from '../types/instance.js';
 import { SIDECAR_PS_COLUMNS, SIDECAR_PS_FORMAT, USAGE_STATS_FORMAT, parseSidecarPs, parseUsageStats } from './sidecars.js';
 import type { InstanceSpawnContext } from './SandboxRunner.js';
-import { OWNER_LABEL, PREVIEW_LABEL } from './instanceOwner.js';
+import { OWNER_LABEL, PREVIEW_LABEL, RELEASE_LABEL } from './instanceOwner.js';
 import { VolumeStore, type VolumeEntry } from '../context/index.js';
 import {
   ASTRO_START_SHELL, RAW_START_SHELL, PROVISION_TIMEOUT_MS, ProvisionWatch,
@@ -1046,6 +1046,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       ...(ctx.owner ? ['--label', `${OWNER_LABEL}=${ctx.owner}`] : []),
       // A preview (Track P) is known again after a shell restart, and reaped.
       ...(ctx.preview ? ['--label', `${PREVIEW_LABEL}=${ctx.preview}`] : []),
+      // The release it runs (Normal layout): a survivor of a release switch is known by it (LifecycleEngine staleReleaseService).
+      ...(this.systemTree?.kind === 'release' ? ['--label', `${RELEASE_LABEL}=${this.systemTree.releaseId}`] : []),
       // D121 (F1): the ownership labels adoption verifies (system ownership + app association).
       ...this.ownershipLabelArgs({ kind: 'instance', logical: instanceId, app: appId }),
       '--workdir', `/workspace/apps/${appId}`,
@@ -1441,6 +1443,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     sessionUser?: string;
     /** D80 Option A: the Developer-layout mounts it carries (targets only; systemTreeArgs.ts `developerLayoutMounts`). */
     developerMounts?: DeveloperMount[];
+    /** `aura.release` label: the release whose system tree it was started from. */
+    release?: string;
   }> | null> {
     type DockerInspect = {
       Config: { Env: string[]; Labels?: Record<string, string>; User?: string }; State: { Pid: number };
@@ -1471,7 +1475,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       return null;
     }
     const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
-    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string; developerMounts?: DeveloperMount[] }> = [];
+    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string; developerMounts?: DeveloperMount[]; release?: string }> = [];
     for (const name of names) {
       let inspect: DockerInspect | null = null;
       for (const timeout of [3_000, 10_000]) {
@@ -1535,6 +1539,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         ...(inspect.Config?.Labels?.[SESSION_IDENTITY_LABEL] ? { user: inspect.Config.Labels[SESSION_IDENTITY_LABEL], sessionUser: inspect.Config.Labels[SESSION_IDENTITY_LABEL] }
           : inspect.Config?.User ? { user: inspect.Config.User } : {}),
         ...(developerMounts.length ? { developerMounts } : {}),
+        ...(labels[RELEASE_LABEL] ? { release: labels[RELEASE_LABEL] } : {}),
       });
     }
     return out;

@@ -290,6 +290,11 @@ export interface LifecycleModules {
   restart: InstanceRestart;
   /** Stream C (Q7): the Context migration, a boot step the composition root builds (`system/compose.ts` `contextMigrationStep`). */
   contextMigration: () => Promise<void>;
+  /**
+   * U step 9 before step 11: the release records, handed in by the composition root (release/activate.ts):
+   * the release an activation held into `running` switched from, and whether an app's code differs between two releases.
+   */
+  releaseCode?: { heldFrom(running: string): string | null; changed(from: string, to: string, appId: string): boolean };
   /** The modules built after the engine (read at call time, never in the constructor). */
   late: () => {
     setup: SetupEngine | null;
@@ -382,6 +387,16 @@ export class LifecycleEngine {
   private developerReport: DeveloperSurvivorReport | null = null;
   /** D80 Option A: the shell runs from a release (the Normal layout); a seam for tests. */
   releaseLayout: () => boolean = () => runningRelease() !== null;
+  /** The release records (composition root); none: no survivor is ever switched. */
+  releaseCode: NonNullable<LifecycleModules['releaseCode']> | null = null;
+  /** The release this shell runs (null in the Developer layout); a seam for tests. */
+  runningReleaseId: () => string | null = () => runningRelease()?.id ?? null;
+  /** Release switch (U step 9 before step 11): adopted service survivors that run another release's code for their app. */
+  private readonly releaseSwitchSurvivors = new Set<string>();
+  /** The services this kernel switched onto the running release at boot (their adopted survivors were stopped). */
+  private readonly releaseSwitched = new Set<string>();
+  /** Of those, the ones the health status still lists as `switching`: until a new instance of theirs is resumed once. */
+  private readonly releaseSwitchPending = new Set<string>();
   /** Last known sidecars per backend, refreshed by `syncSidecars` (reconciler cadence). */
   private sidecars: Array<{ module: RuntimeModule; info: SidecarInfo }> = [];
   /** Consecutive syncs each sidecar's parent was absent — see selectOrphanSidecars. */
@@ -399,6 +414,7 @@ export class LifecycleEngine {
     this.interfaceWriter = modules.interfaceWriter;
     this.restarts = modules.restart;
     this.contextMigration = modules.contextMigration;
+    if (modules.releaseCode) this.releaseCode = modules.releaseCode;
     this.late = modules.late;
     this.dataDir = opts.dataDir;
     this.auth = opts.auth ?? (() => { throw new Error('AppManager: no auth services were handed in (initAppManager opts.auth)'); });
@@ -685,6 +701,8 @@ export class LifecycleEngine {
     if (!this.adoptionPending) await this.reconcileSurvivors();
     // Before any start, so an autoStart app or a service comes back fresh, with a token.
     await this.stopTokenlessSurvivors();
+    // Likewise before the services start: a service survivor on another release's code (staleReleaseService).
+    await this.stopReleaseSwitchSurvivors({ startAgain: false });
     // Sidecars likewise outlive this process: a docker daemon restart removes
     // the `--rm` app containers but revives their `unless-stopped` sidecars,
     // which nothing would ever reap. Same ordering constraint as mounts. At
@@ -1432,6 +1450,10 @@ export class LifecycleEngine {
             inPool: !!inst.inPool, preview: !!o.preview, mounts: offending,
           });
         }
+        // U step 9 before step 11: a service still on another release's code is started again on this release,
+        // before the health gate reads the services (stopped here, started by init's services step); one with
+        // Developer mounts is D80's (queued above).
+        if (manifest && !offending.length && this.staleReleaseService?.(o, manifest)) this.releaseSwitchSurvivors?.add(o.instanceId);
         // A session host adopted as root (no session identity: from before the session launcher, or the deploy
         // window) keeps running its user's ordinary sessions as uid 0: never silently (the privilege review lists it).
         if (isUserEnvironment({ appId: o.appId }) && inst.uid === 0) {
@@ -1466,6 +1488,72 @@ export class LifecycleEngine {
     }
   }
 
+  /**
+   * U step 9 before step 11 (J-N health-timeout, 2026-12-15): containers survive a release switch and are adopted,
+   * so a service whose code the switch changed kept running the previous release's code until the accept-writes
+   * route switched it (step 11), after the health step: a broken service of the new release was never seen by the
+   * health gate and never rolled back. A service survivor that runs another release's code for its app is stopped
+   * at boot and started on this release (init's services step), so `status.json` shows its new instance and the
+   * health step waits for it. The release it ran: its `aura.release` label; without one (spawned before the label)
+   * the one an activation held into this release switched from. Never an app with live sessions
+   * (`keepRunningOnBuild`, D35: step 11 and the owner's `when` decide), a preview, the Developer layout, or an
+   * app outside the system scope (a user/global app is no release's code, D77: never restarted by a switch).
+   */
+  private staleReleaseService(o: RuntimeSurvivor, manifest: AppManifest & { scopeId?: string }): boolean {
+    if (manifest.componentType !== 'service' || manifest.keepRunningOnBuild || o.preview) return false;
+    if (manifest.scopeId !== 'system') return false;
+    const running = this.runningReleaseId();
+    if (!running || !this.releaseCode) return false;
+    const ran = o.release ?? this.releaseCode.heldFrom(running);
+    return !!ran && ran !== running && this.releaseCode.changed(ran, running, o.appId);
+  }
+
+  /** The services switched onto the running release at this boot (step 11 skips them). */
+  releaseSwitchedServices(): string[] { return [...this.releaseSwitched]; }
+
+  /**
+   * The switched services the health status lists as `switching`: until a new instance of theirs is resumed once
+   * (then the status shows that instance's own state, a later crash included). A service the boot's services step
+   * does not start (disabled, or blocked by its setup or an operational rule) is never listed: as on a cold boot.
+   */
+  releaseSwitchingServices(): string[] {
+    // Read after init's services step (bootstrap's first refresh), so the skip is decided as that step decided it.
+    for (const appId of [...this.releaseSwitchPending]) {
+      const manifest = this.registry.getById(appId);
+      if ([...this.instances.values()].some((i) => i.appId === appId && i.state === 'resumed')
+        || !manifest || !this.isEnabled(appId) || this.skipBlocked(manifest, 'release switch')) this.releaseSwitchPending.delete(appId);
+    }
+    return [...this.releaseSwitchPending];
+  }
+
+  /** Stop the release-switch survivors through their lifecycle (a failed stop is a kill); `startAgain`: a late pass. */
+  private async stopReleaseSwitchSurvivors({ startAgain }: { startAgain: boolean }): Promise<void> {
+    for (const instanceId of [...this.releaseSwitchSurvivors]) {
+      this.releaseSwitchSurvivors.delete(instanceId);
+      const appId = this.instances.get(instanceId)?.appId;
+      if (!appId) continue;
+      this.releaseSwitched.add(appId);
+      this.releaseSwitchPending.add(appId);
+      console.log(`[AppManager] ${instanceId} runs another release's code for ${appId}: started again on this release`);
+      let stopped = true;
+      try { await this.stop(instanceId, { reason: 'restart' }); }
+      catch (err) {
+        stopped = false;
+        console.warn(`[AppManager] stopping ${instanceId} failed (${(err as Error).message}); killing it`);
+        try { this.forceKill(instanceId); } catch { /* the reconciler reaps it */ }
+      }
+      // A stop that found the container gone already (between the scan and here) keeps the record: no old record
+      // may stay `resumed` (the switching status and the services step would take it for the new instance).
+      if (stopped && this.instances.has(instanceId)) {
+        try { this.forceKill(instanceId); } catch { /* the reconciler reaps it */ }
+      }
+      if (startAgain) {
+        try { await this.d80Start(appId, undefined); }
+        catch (err) { console.warn(`[AppManager] starting ${appId} on this release failed: ${(err as Error).message}`); }
+      }
+    }
+  }
+
   /** After adoption: drop the mounts, port forwards and OS sidecars of instances that did not survive. */
   /**
    * The boot scan failed (`adoptionPending`): scan again and adopt. The
@@ -1480,6 +1568,8 @@ export class LifecycleEngine {
         console.log('[AppManager] reconcile: surviving containers adopted');
         await this.reconcileSurvivors();
         await this.stopTokenlessSurvivors();
+        // Init's services step may have run already: a late pass starts the switched services itself.
+        await this.stopReleaseSwitchSurvivors({ startAgain: true });
         // D80 Option A: survivors found late are replaced as at boot (only after init ran that step once).
         if (this.developerReport) await this.replaceDeveloperSurvivors();
         if (this.catalog.hostsReady) {

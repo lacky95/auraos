@@ -416,6 +416,8 @@ export interface RuntimeSurvivor {
    * when it has some; in the Normal layout such a survivor is replaced through the lifecycle at boot.
    */
   developerMounts?: Array<{ target: string; writable: boolean }>;
+  /** The release whose system tree it was started from (Normal layout); absent on workloads from before the label. */
+  release?: string;
 }
 
 /** `instance.adoption`: survivors of a kernel restart (present ⇔ `survivesShellRestart`). */
