@@ -122,7 +122,8 @@ test('a non-http(s) navigate or attach is refused', async () => {
   calls = [];
   for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'intent://x#Intent;end', 'content://x/y', 'data:text/html,hi', 'about:blank', ' ', 42, undefined, 'https://']) {
     assert.equal(await command(A, 's1', 'navigate', { url }), 'bad-url', String(url));
-    assert.equal(await attach(A, 's2', url), 'bad-url', String(url));
+    // Straight to the relay: attach()'s default URL would replace an undefined one.
+    assert.equal(await relay.handle('aura.surface.attach', { surfaceId: 's2', url, rect: RECT }, A), 'bad-url', String(url));
   }
   assert.equal(calls.length, 0);
   assert.equal(await command(A, 's1', 'navigate', { url: 'HTTP://Example.com/p?q=1' }), 'ok');
