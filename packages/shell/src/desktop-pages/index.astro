@@ -281,6 +281,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
 <script>
   import * as workspaceClient from '../lib/workspaceClient';
   import * as nativeSurface from '../lib/nativeSurface.ts';
+  import { createSurfaceRelay, permitsNativeSurface } from '../lib/nativeSurfaceRelay.ts';
   import { getKeyDispatcher } from '../lib/keyDispatcher.ts';
   import { nextInDirection, getViewRects } from '../lib/windowNav.ts';
   import type { LayoutNavContext } from '../lib/windowNav.ts';
@@ -465,9 +466,15 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       };
       if (p.source !== 'host') return;
       if (p.userGesture !== true) return;
-      const url = typeof p.url === 'string' ? p.url.trim() : '';
-      if (!url || url === 'about:blank') return;
-      if (!/^https?:\/\//i.test(url)) return;
+      // K-4: `source:'host'` and `userGesture` are forgeable by any framed
+      // page (the host injects its relay script into every nested frame, so
+      // the shell cannot tell it from page script). Kept deliberately as a
+      // low-impact view intent: no native call, the URL is parsed and only
+      // http(s) passes, and the VIEW handler (the Webviewer) opens it as an
+      // ordinary page. Binding it to a verified host sender needs the host
+      // side (CA-1/CA-2 prerequisite, K4-NATIVE-HOST-BRIDGE.md).
+      const url = nativeSurface.safeHttpUrl(p.url);
+      if (!url) return;
       void dispatchHostPopup(url, p.platform, p.disposition);
       return;
     }
@@ -522,65 +529,44 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       return;
     }
 
-    // Navigation commands from the app that owns the surface.
-    if (d.type === 'aura.surface.command') {
-      const frame = appFrameFor(ev.source as Window | null);
-      if (!frame) return;
-      const p = d as unknown as { surfaceId?: unknown; action?: unknown; payload?: unknown };
-      const surfaceId = typeof p.surfaceId === 'string' ? p.surfaceId : '';
-      const action = typeof p.action === 'string' ? p.action : '';
-      const allowed = ['navigate', 'goBack', 'goForward', 'reload', 'setZoom', 'getState', 'setVisible'];
-      if (!surfaceId || !allowed.includes(action)) return;
-      const payload = (p.payload && typeof p.payload === 'object')
-        ? p.payload as Record<string, unknown> : {};
-      nativeSurface.command(frame, surfaceId, action as nativeSurface.SurfaceCommand, payload);
-      return;
-    }
-
-    if (d.type === 'aura.surface.attach'
+    // attach / setRect / detach / command: bound to the sender's own window
+    // (the shell namespaces the app's surface id by it), attach needs the
+    // declared `native.surface` permission, and only allowlisted fields with
+    // http(s) URLs reach the host (lib/nativeSurfaceRelay.ts, K-4).
+    if (d.type === 'aura.surface.command'
+     || d.type === 'aura.surface.attach'
      || d.type === 'aura.surface.setRect'
      || d.type === 'aura.surface.detach') {
       const frame = appFrameFor(ev.source as Window | null);
       if (!frame) return;
-      const p = d as unknown as { surfaceId?: unknown; url?: unknown; rect?: unknown };
-      const surfaceId = typeof p.surfaceId === 'string' ? p.surfaceId : '';
-      if (!surfaceId) return;
-
-      if (d.type === 'aura.surface.detach') {
-        nativeSurface.detach(frame, surfaceId);
-        return;
-      }
-      const rect = readRect(p.rect);
-      if (!rect) return;
-      if (d.type === 'aura.surface.setRect') {
-        nativeSurface.setRect(frame, surfaceId, rect);
-        return;
-      }
-      const url = typeof p.url === 'string' ? p.url.trim() : '';
-      if (!url || !/^https?:\/\//i.test(url)) return;
-      const chrome = (d as unknown as { chrome?: unknown }).chrome !== false;
-      nativeSurface.attach(frame, surfaceId, url, rect, { chrome });
+      void surfaceRelay.handle(d.type, d as unknown as Record<string, unknown>, frame).then((outcome) => {
+        if (outcome !== 'ok') console.debug('[surface]', d.type, 'refused:', outcome);
+      });
       return;
     }
   });
 
-  function readRect(v: unknown): nativeSurface.SurfaceRect | null {
-    if (!v || typeof v !== 'object') return null;
-    const r = v as Record<string, unknown>;
-    // Read each field by name rather than mapping into an array and
-    // destructuring it: the array form is identical at runtime, but its
-    // elements type as `number | undefined`, so every use downstream needs a
-    // non-null assertion that would outlive whatever made it true.
-    const x = Number(r['x']);
-    const y = Number(r['y']);
-    const width = Number(r['width']);
-    const height = Number(r['height']);
-    // Rejects NaN and Infinity, which is what a missing or non-numeric field
-    // becomes — this rect crosses a postMessage boundary from an app.
-    if (![x, y, width, height].every((n) => Number.isFinite(n))) return null;
-    if (width <= 0 || height <= 0) return null;
-    return { x, y, width, height };
-  }
+  // The relay's view of the desktop: which window and app sent a message (from
+  // the slot and the view table, never the payload), and whether that app
+  // declares `native.surface` (its manifest, re-read at most once a minute).
+  const nativeSurfacePerm = new Map<string, { at: number; allowed: Promise<boolean> }>();
+  const surfaceRelay = createSurfaceRelay({
+    senderOf(frame) {
+      const viewId = frame.closest<HTMLElement>('.app-slot')?.dataset['viewId'];
+      const view = viewId ? views.find((x) => x.viewId === viewId) : undefined;
+      return viewId && view?.appId ? { owner: viewId, appId: view.appId } : null;
+    },
+    mayAttach(appId) {
+      const known = nativeSurfacePerm.get(appId);
+      if (known && Date.now() - known.at < 60_000) return known.allowed;
+      const allowed = fetch(`/api/apps/${encodeURIComponent(appId)}/status`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d: { manifest?: { permissions?: unknown } } | null) => permitsNativeSurface(d?.manifest?.permissions))
+        .catch(() => false);
+      nativeSurfacePerm.set(appId, { at: Date.now(), allowed });
+      return allowed;
+    },
+  });
 
   /** The `.app-slot` iframe whose contentWindow is exactly `w`. */
   function appFrameFor(w: Window | null): HTMLIFrameElement | null {

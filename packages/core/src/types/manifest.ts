@@ -114,6 +114,13 @@ export const BUILTIN_PERMISSIONS = [
   'credentials.request',
   'system.clipboard',
   'system.overlay',
+  /**
+   * Open a native surface (a top-level native WebView the host paints over
+   * this app's own window, `osClient.surface.attach`) under a native host
+   * (K-4, D141). Only http(s), only over the app's own window. ENFORCED:
+   * declaring it is enough; without it the shell refuses `aura.surface.attach`.
+   */
+  'native.surface',
   'system.theme.broadcast',
   'ipc.broadcast',
   /**

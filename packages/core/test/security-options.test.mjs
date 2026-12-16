@@ -147,6 +147,7 @@ const GOLDEN_IDS = [
   'inv.interface-grant-release', // owner 2026-12-02 SMG track 2 decision 2
   'inv.consumes-declaration-only', // owner 2026-12-02 consumes semantics
   'inv.native-interfaces-fail-closed', 'asi-provider', 'andi-bridge', 'native-host-bridge', 'remote-provider-enrollment', // D141
+  'native-surface-relay', // K-4 (D141/D150): the Shell's AuraBrowser surface relay under a native host
   'host-account-identity', 'native-app-launch', 'decision-tickets', // D141 (reserved doors of the native prototype)
 ];
 

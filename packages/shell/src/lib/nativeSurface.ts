@@ -23,9 +23,15 @@
  * the first hop and hands the host a `dpr` for the second.
  *
  * Surfaces are per-window, not per-device: each app window that asks for one
- * gets its own native view, keyed by the surfaceId it chose. Opening a second
- * Browser window therefore brings up a second native view rather than stealing
- * the first one's.
+ * gets its own native view. Opening a second Browser window therefore brings
+ * up a second native view rather than stealing the first one's.
+ *
+ * Ownership (K-4): the surfaceId an app chooses is LOCAL to its window. The
+ * shell namespaces it by the window that sent it (`nativeSurfaceId`), and only
+ * that namespaced id is used as the map key and handed to the host. A window
+ * therefore cannot name, take over, command or read another window's surface,
+ * whatever id it picks; and the native call options are built from a fixed
+ * allowlist per method (`nativeCommandOptions`), never by spreading app input.
  */
 import { postToFrame } from './appFrame.ts';
 
@@ -38,7 +44,10 @@ export interface SurfaceRect {
 }
 
 interface ActiveSurface {
+  /** The app's own id for this surface, local to its window; what the app sees. */
   surfaceId: string;
+  /** The shell-owned id the host keys its native view by: owner window + local id. */
+  nativeId: string;
   frame: HTMLIFrameElement;
   url: string;
   /** App-local CSS px, as last requested by the app. */
@@ -112,9 +121,10 @@ export function occluderOf(rect: SurfaceRect): string | null {
 }
 
 /**
- * Every live surface, keyed by its id. One per app window: a second Browser
- * window gets its own native view rather than stealing the first one's, which
- * is why the host keys its surfaces the same way.
+ * Every live surface, keyed by its shell-owned native id (owner window + the
+ * app's local id). One per app window: a second Browser window gets its own
+ * native view rather than stealing the first one's, which is why the host keys
+ * its surfaces the same way.
  */
 const surfaces = new Map<string, ActiveSurface>();
 let rafId = 0;
@@ -134,7 +144,7 @@ function startTracking(): void {
     if (surfaces.size === 0) { rafId = 0; return; }
     for (const surface of [...surfaces.values()]) {
       // A frame detached from the document means its window is gone.
-      if (!surface.frame.isConnected) { detach(surface.frame, surface.surfaceId); continue; }
+      if (!surface.frame.isConnected) { closeSurface(surface); continue; }
       checkOcclusion(surface);
       push(surface);
     }
@@ -153,6 +163,76 @@ export type SurfaceCommand =
   | 'navigate' | 'goBack' | 'goForward' | 'reload' | 'setZoom' | 'getState' | 'setVisible';
 
 type NativeMethod = 'open' | 'close' | 'setBounds' | SurfaceCommand;
+
+/** Every command an app may send; anything else is dropped by the relay. */
+export const SURFACE_COMMANDS: ReadonlyArray<SurfaceCommand> =
+  ['navigate', 'goBack', 'goForward', 'reload', 'setZoom', 'getState', 'setVisible'];
+
+/** The app-chosen local surface id: short, and without the namespace separator. */
+const LOCAL_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+/** Separates the owner window from the local id; never part of a local id. */
+const NS_SEP = '/';
+
+/**
+ * The shell-owned native id for an app's local surface id: `<owner>/<local>`.
+ * `owner` is the sending window's view id (resolved by the shell from the
+ * message source, never taken from the payload). The local id may not contain
+ * the separator, so two different (owner, local) pairs never meet on one id.
+ * @returns null for a missing owner or an id outside the allowed form.
+ */
+// @security-control native-surface-relay
+export function nativeSurfaceId(owner: string, localId: unknown): string | null {
+  if (!owner || typeof localId !== 'string' || !LOCAL_ID_RE.test(localId)) return null;
+  return `${owner}${NS_SEP}${localId}`;
+}
+
+/**
+ * The URL a surface may open or navigate to: http(s) only, parsed (not just a
+ * prefix test), at most 8 KiB. `javascript:`, `file:`, `data:`, `intent:`,
+ * `content:` and every other scheme are refused before anything reaches the host.
+ * @returns the normalised href, or null.
+ */
+export function safeHttpUrl(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const raw = v.trim();
+  if (!raw || raw.length > 8192) return null;
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+  if (!u.hostname) return null;
+  return u.href;
+}
+
+/**
+ * The native call options for one app command, built from a fixed allowlist
+ * per method: the shell's native id plus only the fields that method takes,
+ * each type-checked. Nothing from the payload is spread, so `payload.surfaceId`
+ * (or any other extra key) can never reach the host.
+ * @returns null when the action is unknown or its arguments are invalid.
+ */
+// @security-control native-surface-relay
+export function nativeCommandOptions(
+  action: string, nativeId: string, payload: Record<string, unknown> = {},
+): Record<string, unknown> | null {
+  switch (action) {
+    case 'navigate': {
+      const url = safeHttpUrl(payload['url']);
+      return url ? { surfaceId: nativeId, url } : null;
+    }
+    case 'setZoom': {
+      // The Webviewer sends `factor`; a finite, sane zoom only.
+      const factor = Number(payload['factor']);
+      if (!Number.isFinite(factor) || factor < 0.1 || factor > 10) return null;
+      return { surfaceId: nativeId, factor };
+    }
+    case 'setVisible':
+      return { surfaceId: nativeId, visible: payload['visible'] !== false };
+    case 'goBack': case 'goForward': case 'reload': case 'getState':
+      return { surfaceId: nativeId };
+    default:
+      return null;
+  }
+}
 
 type CapacitorBridge = {
   Plugins?: { AuraBrowser?: Record<string, ((o?: unknown) => Promise<unknown>) | undefined> };
@@ -192,22 +272,34 @@ async function callNative(method: NativeMethod, options: unknown): Promise<unkno
  */
 export function command(
   frame: HTMLIFrameElement,
+  owner: string,
   surfaceId: string,
   action: SurfaceCommand,
   payload: Record<string, unknown> = {},
-): void {
-  const surface = surfaces.get(surfaceId);
-  if (!surface || surface.frame !== frame) return;
+): boolean {
+  const surface = owned(frame, owner, surfaceId);
+  if (!surface) return false;
+  const options = nativeCommandOptions(action, surface.nativeId, payload);
+  if (!options) return false;
   if (action === 'setVisible') {
-    const visible = payload['visible'] !== false;
+    const visible = options['visible'] === true;
     surface.hiddenByApp = !visible;
-    void callNative('setVisible', { surfaceId, visible });
+    void callNative('setVisible', options);
     // Re-place it before it is painted again: the window may have moved while
     // it was hidden, and bounds pushes were suppressed for the duration.
     if (visible) push(surface, true);
-    return;
+    return true;
   }
-  void callNative(action, { surfaceId, ...payload });
+  if (action === 'navigate') surface.url = String(options['url']);
+  void callNative(action, options);
+  return true;
+}
+
+/** The surface `frame` owns under its local id, or undefined. */
+function owned(frame: HTMLIFrameElement, owner: string, surfaceId: string): ActiveSurface | undefined {
+  const nativeId = nativeSurfaceId(owner, surfaceId);
+  const surface = nativeId ? surfaces.get(nativeId) : undefined;
+  return surface && surface.frame === frame ? surface : undefined;
 }
 
 /**
@@ -228,7 +320,9 @@ function startStateRelay(): void {
       const id = (data as { surfaceId?: unknown } | null)?.surfaceId;
       const surface = typeof id === 'string' ? surfaces.get(id) : undefined;
       if (!surface) return;
-      postToFrame(surface.frame, { type: 'aura.surface.state', surfaceId: surface.surfaceId, state: data });
+      // The app sees its own local id, never the shell's namespaced one.
+      const state = { ...(data as Record<string, unknown>), surfaceId: surface.surfaceId };
+      postToFrame(surface.frame, { type: 'aura.surface.state', surfaceId: surface.surfaceId, state });
     });
   } catch (err) {
     console.warn('[surface] state relay unavailable', err);
@@ -307,41 +401,50 @@ function push(surface: ActiveSurface, force = false): void {
   const key = `${bounds.x}|${bounds.y}|${bounds.width}|${bounds.height}|${bounds.dpr}`;
   if (!force && key === surface.lastPushed) return;
   surface.lastPushed = key;
-  void callNative('setBounds', { surfaceId: surface.surfaceId, bounds });
+  void callNative('setBounds', { surfaceId: surface.nativeId, bounds });
 }
 
-/** Attach (or replace) the native surface for one app frame. */
+/**
+ * Attach (or replace) the native surface for one app frame. `owner` is the
+ * sending window's id as the shell resolved it; the surface is keyed by
+ * `nativeSurfaceId(owner, surfaceId)`, so it can only ever replace a surface of
+ * the same window. The caller has already checked the app's permission.
+ */
 export function attach(
   frame: HTMLIFrameElement,
+  owner: string,
   surfaceId: string,
   url: string,
   rect: SurfaceRect,
   opts: { chrome?: boolean } = {},
 ): boolean {
   if (!isSupported()) return false;
+  const nativeId = nativeSurfaceId(owner, surfaceId);
+  const safeUrl = safeHttpUrl(url);
+  if (!nativeId || !safeUrl) return false;
   const top = toTopLevel(frame, rect);
   if (!top) {
     console.warn('[surface] refusing to attach to an unpainted frame');
     return false;
   }
   // Re-attaching from the same window replaces that window's surface rather
-  // than stacking a second native view behind the first.
+  // than stacking a second native view behind the first. A surface under the
+  // same native id is this window's own (the id carries the owner), e.g. one
+  // left by its previous frame after a reload: closed too, never adopted.
   for (const existing of [...surfaces.values()]) {
-    if (existing.frame === frame && existing.surfaceId !== surfaceId) {
-      surfaces.delete(existing.surfaceId);
-      void callNative('close', { surfaceId: existing.surfaceId });
-    }
+    if ((existing.frame === frame && existing.nativeId !== nativeId)
+     || (existing.nativeId === nativeId && existing.frame !== frame)) closeSurface(existing);
   }
   const bounds = { ...top, dpr: window.devicePixelRatio || 1 };
   const surface: ActiveSurface = {
-    surfaceId, frame, url, rect,
+    surfaceId, nativeId, frame, url: safeUrl, rect,
     lastPushed: `${bounds.x}|${bounds.y}|${bounds.width}|${bounds.height}|${bounds.dpr}`,
     occludedBy: null, hiddenByApp: false,
   };
-  surfaces.set(surfaceId, surface);
+  surfaces.set(nativeId, surface);
   // chrome:false → the host renders only the page. A host app driving the
   // surface with its own address bar must not get a second one stacked on top.
-  void callNative('open', { surfaceId, url, bounds, chrome: opts.chrome !== false });
+  void callNative('open', { surfaceId: nativeId, url: safeUrl, bounds, chrome: opts.chrome !== false });
   startStateRelay();
   installUnloadTeardown();
   startTracking();
@@ -349,9 +452,9 @@ export function attach(
 }
 
 /** Update the surface rect within the app's own layout. */
-export function setRect(frame: HTMLIFrameElement, surfaceId: string, rect: SurfaceRect): void {
-  const surface = surfaces.get(surfaceId);
-  if (!surface || surface.frame !== frame) return;
+export function setRect(frame: HTMLIFrameElement, owner: string, surfaceId: string, rect: SurfaceRect): void {
+  const surface = owned(frame, owner, surfaceId);
+  if (!surface) return;
   surface.rect = rect;
   push(surface);
 }
@@ -376,23 +479,31 @@ function installUnloadTeardown(): void {
     const ids = [...surfaces.keys()];
     surfaces.clear();
     stopTracking();
-    for (const surfaceId of ids) void callNative('close', { surfaceId });
+    for (const nativeId of ids) void callNative('close', { surfaceId: nativeId });
   });
 }
 
 let unloadInstalled = false;
 
+function closeSurface(surface: ActiveSurface): void {
+  surfaces.delete(surface.nativeId);
+  void callNative('close', { surfaceId: surface.nativeId });
+  if (surfaces.size === 0) stopTracking();
+}
+
 /**
- * Close one surface, or every surface owned by `frame` when no id is given —
- * the latter is the window-teardown path, where the app is already gone and
- * cannot tell us which ids it held.
+ * Close one surface of `frame` (by its local id), or every surface owned by
+ * `frame` when no id is given — the latter is the window-teardown path, where
+ * the app is already gone and cannot tell us which ids it held.
  */
-export function detach(frame: HTMLIFrameElement, surfaceId?: string): void {
+export function detach(frame: HTMLIFrameElement, owner?: string, surfaceId?: string): void {
+  if (surfaceId !== undefined) {
+    const surface = owned(frame, owner ?? '', surfaceId);
+    if (surface) closeSurface(surface);
+    return;
+  }
   for (const surface of [...surfaces.values()]) {
-    if (surface.frame !== frame) continue;
-    if (surfaceId && surface.surfaceId !== surfaceId) continue;
-    surfaces.delete(surface.surfaceId);
-    void callNative('close', { surfaceId: surface.surfaceId });
+    if (surface.frame === frame) closeSurface(surface);
   }
   if (surfaces.size === 0) stopTracking();
 }

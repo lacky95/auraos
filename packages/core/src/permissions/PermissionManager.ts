@@ -57,6 +57,9 @@ export const ENFORCED_PERMISSIONS: readonly string[] = [
   'apps.view',
   // Show another app framed in this app's page (D104): requested here, granted per target app; the target opts in.
   'apps.embed',
+  // A native surface over the app's own window under a native host (K-4). Declaring it is enough;
+  // the Web Shell's surface relay checks it before any AuraBrowser.open.
+  'native.surface',
 ];
 const ENFORCED = new Set<string>(ENFORCED_PERMISSIONS);
 

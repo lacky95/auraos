@@ -1039,10 +1039,29 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     id: 'native-host-bridge',
     class: 'control', decisions: ['D141'], secure: 'off',
     title: 'Native host query bridge',
-    description: 'A host-injected page bridge through which the Shell would call a native host directly. Not yet available and '
-      + 'not part of the Alpha: script in the Shell page never reaches host functions.',
+    description: 'A host-injected page bridge through which the Shell would call general native host functions. Not available '
+      + 'and not part of the Alpha. One exception exists, listed separately as native-surface-relay: under the Android '
+      + '(Capacitor) host prototype the Shell page calls that host\'s AuraBrowser surface plugin (open, close, setBounds, '
+      + 'navigate, goBack, goForward, reload, setZoom, getState, setVisible) on behalf of app windows. In a plain browser '
+      + 'no host function exists. App code never reaches the host directly.',
     type: 'enum', values: ['off'], default: 'off', source: 'reserved',
     restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'later (D141, beta/native track)',
+  },
+  {
+    id: 'native-surface-relay',
+    class: 'control', decisions: ['D141', 'D150'], secure: 'permission',
+    title: 'Native surface relay (osClient.surface)',
+    description: 'Under a native host (the Android host prototype; Electron has no equivalent yet) the Shell relays an app '
+      + 'window\'s aura.surface.* messages to the host\'s AuraBrowser plugin, which paints a top-level native WebView over '
+      + 'that window. In a plain browser nothing is relayed: no host plugin exists. The relay accepts only the exact App '
+      + 'Host frame of a window; it namespaces the app\'s surface id by that window, so a window can never address, '
+      + 'replace, command or read another window\'s surface; attaching needs the declared permission native.surface '
+      + '(the Webviewer declares it); open and navigate take http(s) URLs only (parsed); each command\'s native options '
+      + 'are built from a fixed allowlist, so no extra payload field reaches the host. Not yet a switch: permission is '
+      + 'the only value in this release. The host side (the out-of-repo plugin\'s own URL checks, where its bridge is '
+      + 'injected, its origin allowlist) is a prerequisite of any native-host distribution (CA-1/CA-2).',
+    type: 'enum', values: ['permission'], default: 'permission', source: 'reserved',
+    restartRequired: false, change: 'fresh', since: '2026-12-16', phase: 'later (D141, beta/native track; K-4)',
   },
   {
     id: 'remote-provider-enrollment',

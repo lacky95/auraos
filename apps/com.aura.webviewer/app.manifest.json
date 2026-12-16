@@ -12,7 +12,8 @@
   "backgroundService": true,
   "sandbox": "container",
   "permissions": [
-    "system.overlay"
+    "system.overlay",
+    "native.surface"
   ],
   "tools": [
     "bash",

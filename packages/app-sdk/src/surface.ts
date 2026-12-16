@@ -125,6 +125,11 @@ export class SurfaceApi {
   /**
    * Ask the OS to open `url` as a native top-level document over `rect`.
    *
+   * Needs `"permissions": ["native.surface"]` in app.manifest.json; without it
+   * the shell ignores the request. `url` must be http(s). The returned id is
+   * local to this window: the shell namespaces it, so it never collides with
+   * (or reaches) another window's surface.
+   *
    * @param rect in your own CSS pixels — pass a getBoundingClientRect() of the
    *             element the surface should cover.
    * @returns the surface id, for later {@link setRect} / {@link detach} calls.
