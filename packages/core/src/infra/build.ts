@@ -9,7 +9,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
-import type { BuildInfraInputs } from './types.js';
+import type { BaseImageInfra, BuildInfraInputs } from './types.js';
 import { INFRA_DIR } from './types.js';
 import { buildSecrets, dataRootOf, infraExecEnv, InfraPropagationError, readInfraManifest, renderedSubpath, resolveInfraNetwork } from './propagate.js';
 import { readInfraPolicy } from './policy.js';
@@ -65,6 +65,23 @@ export async function releaseBuildInfra(o: {
     return { file, dir, inputs };
   } catch (err) {
     rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/**
+ * The `aura-base` safety net's inputs (builds/BaseImage.ts): exactly the release build's (`releaseBuildInfra`),
+ * plus the shared contract's D94-DNS-1 resolver check (os/infra/config.mjs checkResolver, as the release builder's
+ * checkBuildResolver). Null without a config. A failure removes the run dir.
+ */
+export async function baseImageBuildInfra(o: { runId: string; dataDir?: string }): Promise<BaseImageInfra | null> {
+  const r = await releaseBuildInfra(o);
+  if (!r) return null;
+  try {
+    const osi = await loadOsInfra();
+    return { dir: r.dir, inputs: r.inputs, checkResolver: (share, opts) => osi.config.checkResolver(share, opts) };
+  } catch (err) {
+    rmSync(r.dir, { recursive: true, force: true });
     throw err;
   }
 }

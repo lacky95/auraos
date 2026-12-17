@@ -60,7 +60,7 @@ import { migrateUserData } from '../users/userData.js';
 import { loadInfrastructure } from '../infra/kernel.js';
 import { seedInfraPolicy } from '../infra/policy.js';
 import { importBootstrapCredentials } from '../infra/credentials.js';
-import { releaseBuildInfra, sweepInfraRuns } from '../infra/build.js';
+import { baseImageBuildInfra, sweepInfraRuns } from '../infra/build.js';
 import { infraValidatedRecord } from '../infra/validated.js';
 import {
   commitIdentityKey, defaultIdentityKeyFile, ensureIdentityKey, identityKeyStatus, nextIdentityKeyFile,
@@ -180,8 +180,8 @@ export function bootSystem(options: BootOptions): SystemHandle {
         .catch((err: unknown) => console.warn(`[system] runtime gc after the accepted update failed: ${(err as Error).message}`));
     },
     // D4: the one `aura-base` image of this process (was BaseImage's own globalThis pin).
-    // D94: its fallback build gets the release build's infrastructure inputs (proxy, CA, mirrors, BuildKit secrets).
-    baseImage: new BaseImage({ dataDir, infra: (runId) => releaseBuildInfra({ runId, dataDir }) }),
+    // D94: its fallback build gets the release build's infrastructure inputs (proxy, CA, mirrors, BuildKit secrets, DNS-1).
+    baseImage: new BaseImage({ dataDir, infra: (runId) => baseImageBuildInfra({ runId, dataDir }) }),
   };
   g[SYSTEM_KEY] = state;
   // 0. D94 IC-5: infrastructure before any outbound call (synchronous: nothing else ran yet).

@@ -180,6 +180,20 @@ export interface BuildInfraInputs {
   network?: InfraNetworkResolution | null;
 }
 
+/** One D94-DNS-1 resolver problem (os/infra/config.mjs checkResolver). */
+export interface InfraResolverProblem { code: string; message: string; fix: string }
+
+/**
+ * The `aura-base` safety net's D94 inputs (builds/BaseImage.ts, prepared by infra/build.ts baseImageBuildInfra):
+ * the release build's inputs, their run dir (secret files; removed after the build) and the shared contract's
+ * resolver check for the `release-image` share.
+ */
+export interface BaseImageInfra {
+  dir: string;
+  inputs: BuildInfraInputs;
+  checkResolver(share: InfraNetworkShare, o: { consumer: 'release-image'; resolvConf: string; restricted: boolean; configuredServers: string[] }): InfraResolverProblem[];
+}
+
 /** Secret files rendered for one build; `dispose()` removes them (in a `finally`). */
 export interface BuildSecrets {
   secrets: Partial<Record<BuildSecretId, string>>;

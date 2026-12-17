@@ -179,58 +179,102 @@ test('infraBuildFlags: a refused release-image share, or name resolution without
   assert.throws(() => infraBuildFlags({ ...INPUTS, network: { ...INPUTS.network, shares: {} } }), /release-image share/);
 });
 
-function infraSetup(prepare) {
+const REAL_IMAGES = new URL('../../../os/release/images.mjs', import.meta.url).href;
+const DF = 'ARG DOCKER_IO_REGISTRY=docker.io\nFROM scratch AS aura-infra-public\nFROM ${DOCKER_IO_REGISTRY}/library/node:22 AS aura-base\nRUN --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra true\n';
+
+// A Dockerfile checkout as /workspace has it: the stage parser is the release builder's own (os/release/images.mjs).
+function infraSetup(prepare, { resolv = 'nameserver 10.0.0.53\n', pullOk = true, build } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'base-image-infra-'));
   const dockerfile = join(dataDir, 'Dockerfile');
-  writeFileSync(dockerfile, 'FROM node:22 AS aura-base\n');
+  writeFileSync(dockerfile, DF);
+  mkdirSync(join(dataDir, 'os', 'release'), { recursive: true });
+  writeFileSync(join(dataDir, 'os', 'release', 'images.mjs'), `export * from ${JSON.stringify(REAL_IMAGES)};\n`);
   let exists = false;
-  const seen = { builds: 0, extra: null, dirAtBuild: null, runIds: [] };
+  const seen = { builds: 0, extra: null, dirAtBuild: null, runIds: [], pulls: [], probes: [], checks: [] };
   const deps = {
     exists: () => exists,
-    build: async (_i, _d, onLine, extra) => { seen.builds++; seen.extra = extra; seen.dirAtBuild = seen.dir ? existsSync(seen.dir) : null; onLine('#5 [aura-base 1/1] RUN true'); exists = true; return 0; },
+    pull: async (ref) => { seen.pulls.push(ref); return { ok: pullOk, out: pullOk ? '' : 'denied: auth required' }; },
+    resolvConf: async (ref) => { seen.probes.push(ref); return resolv === null ? { ok: false, out: 'no bridge' } : { ok: true, out: resolv }; },
+    build: build ?? (async (_i, _d, onLine, extra) => { seen.builds++; seen.extra = extra; seen.dirAtBuild = seen.dir ? existsSync(seen.dir) : null; onLine('#5 [aura-base 1/1] RUN true'); exists = true; return 0; }),
   };
-  const infra = prepare && (async (runId) => { seen.runIds.push(runId); return prepare(dataDir, seen); });
+  const checkResolver = (share, o) => { seen.checks.push(o); return /10\.0\.0\.53/.test(o.resolvConf) ? [] : [{ code: 'infra-dns-public-fallback', message: 'falls back to public DNS', fix: 'configure network.dns' }]; };
+  const infra = prepare && (async (runId) => { seen.runIds.push(runId); const r = prepare(dataDir, seen); return r && { checkResolver, ...r }; });
   return { base: new BaseImage({ dataDir, dockerfile, image: 'aura-base-test', deps, ...(infra ? { infra } : {}) }), seen, dataDir };
 }
 
-test('fallback build with an infrastructure config: the flags reach docker, the secret dir is gone afterwards', async () => {
-  const { base, seen, dataDir } = infraSetup((d, seen) => {
-    seen.dir = join(d, 'run', 'r1');
-    mkdirSync(seen.dir, { recursive: true });
-    writeFileSync(join(seen.dir, 'infra_proxy'), 'secret');
-    return { dir: seen.dir, inputs: INPUTS };
-  });
+const withDir = (name, inputs = INPUTS) => (d, seen) => {
+  seen.dir = join(d, 'run', name);
+  mkdirSync(seen.dir, { recursive: true });
+  writeFileSync(join(seen.dir, 'infra_proxy'), 'S3CR3T-proxy-value-7f');
+  return { dir: seen.dir, inputs };
+};
+
+test('fallback build with an infrastructure config: bases pulled by the daemon, resolver checked, flags reach docker, secret dir gone', async () => {
+  const { base, seen, dataDir } = infraSetup(withDir('r1'));
   await base.ensure();
   assert.equal(base.current.phase, 'ready');
+  assert.deepEqual(seen.pulls, ['mirror.corp.test/dockerhub/library/node:22'], 'the stage base with the mirror build arg, by the builder\'s parser');
+  assert.deepEqual(seen.probes, ['mirror.corp.test/dockerhub/library/node:22']);
+  assert.deepEqual(seen.checks, [{ consumer: 'release-image', resolvConf: 'nameserver 10.0.0.53\n', restricted: true, configuredServers: [] }]);
   assert.deepEqual(seen.extra, infraBuildFlags(INPUTS));
   assert.equal(seen.dirAtBuild, true, 'the secret files exist while docker builds');
   assert.equal(existsSync(seen.dir), false, 'and are removed when the build ends');
   assert.match(seen.runIds[0], /^[A-Za-z0-9._-]{1,80}$/, 'a run id releaseBuildInfra accepts');
   const log = readFileSync(join(dataDir, 'aura', 'first-boot', 'base-image.log'), 'utf8');
   assert.match(log, /D94 infrastructure inputs sha256:abc: 2 secret\(s\)/);
-  assert.ok(!log.includes('secret\n'), 'no secret value in the log');
+  assert.match(log, /D94-DNS-1 the daemon's resolver carries/);
+  assert.ok(!log.includes('S3CR3T'), 'no secret value in the log');
+  assert.ok(!JSON.stringify(base.current).includes('S3CR3T'), 'nor in the state');
 });
 
-test('fallback build without a config (null inputs) or without a preparer: no extra flags', async () => {
+test('fallback build: no resolver check when the share names nothing and the profile is not restricted', async () => {
+  const open = { ...INPUTS, network: { ...INPUTS.network, restricted: false } };
+  const { base, seen } = infraSetup(withDir('r3', open));
+  await base.ensure();
+  assert.equal(seen.probes.length, 0);
+  assert.equal(seen.pulls.length, 1, 'the daemon still pulls the bases first');
+  assert.equal(base.current.phase, 'ready');
+});
+
+test('fallback build: D94-DNS-1 refusals and a failed daemon pull fail it without building, dir removed', async () => {
+  for (const [opts, re] of [
+    [{ resolv: 'nameserver 8.8.8.8\n' }, /falls back to public DNS \(infra-dns-public-fallback\).*\(configure network\.dns\)/],
+    [{ resolv: null }, /resolver could not be read.*infra-dns-unverifiable/],
+    [{ pullOk: false }, /could not pull the base image mirror\.corp\.test\/dockerhub\/library\/node:22: denied.*\(image-pull\)/],
+  ]) {
+    const { base, seen } = infraSetup(withDir('r4'), opts);
+    await assert.rejects(base.ensure(), re);
+    assert.equal(seen.builds, 0);
+    assert.equal(base.current.phase, 'failed');
+    assert.match(base.current.error, re);
+    assert.equal(existsSync(seen.dir), false);
+  }
+});
+
+test('fallback build without a config (null inputs) or without a preparer: no extra flags, no pull, no probe', async () => {
   const a = infraSetup(() => null);
   await a.base.ensure();
   assert.deepEqual(a.seen.extra, []);
+  assert.equal(a.seen.pulls.length + a.seen.probes.length, 0);
   const b = infraSetup(null);
   await b.base.ensure();
   assert.deepEqual(b.seen.extra, []);
 });
 
-test('fallback build: inputs that cannot be prepared fail it without building (never a build without them)', async () => {
-  const { base, seen } = infraSetup(() => { const e = new Error('the security policy can\'t be read'); throw e; });
-  await assert.rejects(base.ensure(), /infrastructure inputs could not be prepared: the security policy/);
+test('fallback build: inputs that cannot be prepared fail it without building (never a build without them), the fix named', async () => {
+  const { base, seen } = infraSetup(() => { throw Object.assign(new Error('the security policy can\'t be read'), { code: 'infra-policy-unavailable', fix: 'check the kernel and Valkey' }); });
+  await assert.rejects(base.ensure(), /infrastructure inputs could not be prepared: the security policy can't be read \(check the kernel and Valkey\)/);
   assert.equal(seen.builds, 0);
   assert.equal(base.current.phase, 'failed');
-  const r = infraSetup((d, seen) => {
-    seen.dir = join(d, 'run', 'r2');
-    mkdirSync(seen.dir, { recursive: true });
-    return { dir: seen.dir, inputs: { ...INPUTS, network: { ...INPUTS.network, shares: {} } } };
-  });
+  const r = infraSetup(withDir('r2', { ...INPUTS, network: { ...INPUTS.network, shares: {} } }));
   await assert.rejects(r.base.ensure(), /release-image share/);
   assert.equal(r.seen.builds, 0);
   assert.equal(existsSync(r.seen.dir), false, 'a refused build removes its secret dir too');
+});
+
+test('fallback build: a build that rejects fails cleanly (state failed, dir removed, retry possible)', async () => {
+  const { base, seen } = infraSetup(withDir('r5'), { build: async () => { throw new Error('spawn EACCES'); } });
+  await assert.rejects(base.ensure(), /the build could not run: spawn EACCES/);
+  assert.equal(base.current.phase, 'failed');
+  assert.equal(existsSync(seen.dir), false);
 });

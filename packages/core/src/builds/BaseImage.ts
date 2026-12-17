@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /**
  * The `aura-base` image — what every `sandbox: "container"` app and every
@@ -32,8 +33,14 @@ import { dirname, join } from 'node:path';
  * to Docker flags by `infraBuildFlags`, the twin of os/release/builder.mjs):
  * the build args, the BuildKit secret files (secret mounts only, never args,
  * env or layers), the named context `aura-infra-public` and the release-image
- * host mappings. Inputs that can't be prepared fail the build (fail closed);
- * the run dir with the secret files is removed when the build ends.
+ * host mappings. As the builder, it first pulls the stage's registry bases by
+ * the daemon (its proxy, mirrors and login, D94 §6.5) and, when the
+ * release-image share names servers/search or the profile is restricted,
+ * checks the daemon's resolver (D94-DNS-1, the builder's checkBuildResolver).
+ * Inputs that can't be prepared or checked fail the build without running it
+ * (fail closed); the run dir with the secret files is removed when it ends.
+ * Not covered (as before): the tag is not keyed by the infra digest, so a
+ * present image is not rebuilt when the config changes.
  *
  * Present means usable: the image's Node must satisfy the root `engines.node`
  * (Phase 6 G, nodeRequirement.ts). A stale image is rebuilt like a missing
@@ -41,7 +48,7 @@ import { dirname, join } from 'node:path';
  */
 import { nodeMismatch, requiredNodeNextTo } from './nodeRequirement.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from './timeouts.js';
-import type { BuildInfraInputs } from '../infra/types.js';
+import type { BaseImageInfra, BuildInfraInputs } from '../infra/types.js';
 
 export const BASE_IMAGE = process.env['AURA_BASE_IMAGE'] ?? 'aura-base';
 export const BASE_IMAGE_TARGET = 'aura-base';
@@ -90,6 +97,30 @@ export interface BaseImageDeps {
   nodeVersion?(image: string): string | null;
   /** Run the build; call `onLine` per output line; resolve with the exit code. `extra`: the D94 flags (infraBuildFlags). */
   build(image: string, dockerfile: string, onLine: (line: string) => void, extra?: readonly string[]): Promise<number>;
+  /** D94: pull a registry base by the DAEMON (absent: an infrastructure config refuses the build). */
+  pull?(ref: string): Promise<{ ok: boolean; out: string }>;
+  /** D94-DNS-1: the daemon's resolver as a default-bridge container from `ref` sees it. */
+  resolvConf?(ref: string): Promise<{ ok: boolean; out: string }>;
+}
+
+/** The registry bases of the aura-base stage, by the release builder's own parser (os/release/images.mjs next to the Dockerfile). */
+async function registryBasesOf(dockerfile: string, buildArgs: Record<string, string>): Promise<string[]> {
+  const mod = await import(pathToFileURL(join(dirname(dockerfile), 'os', 'release', 'images.mjs')).href) as
+    { registryBases(text: string, targets: string[], args: Record<string, string>): string[] };
+  return mod.registryBases(readFileSync(dockerfile, 'utf8'), [BASE_IMAGE_TARGET], buildArgs);
+}
+
+const tail = (out: string, n: number) => out.trim().split('\n').slice(-n).join(' / ');
+function capture(args: string[], timeoutMs: number): Promise<{ ok: boolean; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+    let out = '';
+    const timer = setTimeout(() => { out += `\n[aura] docker ${args[0]} timed out`; child.kill('SIGKILL'); }, timeoutMs);
+    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
+    child.stderr.on('data', (d: Buffer) => { out += d.toString(); });
+    child.on('error', (err) => { out += `\n[aura] could not run docker: ${err.message}`; });
+    child.on('close', (code) => { clearTimeout(timer); resolve({ ok: code === 0, out }); });
+  });
 }
 
 /**
@@ -123,6 +154,14 @@ const defaultDeps: BaseImageDeps = {
     if (r.status !== 0) return null;
     const line = r.stdout.split('\n').find((l) => l.startsWith('NODE_VERSION='));
     return line ? line.slice('NODE_VERSION='.length).trim() || null : null;
+  },
+
+  pull(ref) {
+    if (spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', ref], { stdio: 'ignore', timeout: 15_000 }).status === 0) return Promise.resolve({ ok: true, out: '' });
+    return capture(['pull', '-q', ref], BUILD_TIMEOUT_MS);
+  },
+  resolvConf(ref) {
+    return capture(['run', '--rm', '--network', 'bridge', '--entrypoint', 'cat', ref, '/etc/resolv.conf'], 120_000);
   },
 
   build(image, dockerfile, onLine, extra = []) {
@@ -164,7 +203,7 @@ export interface BaseImageOpts {
    * D94: prepares this build's infrastructure inputs (the composition root passes infra/build.ts
    * `releaseBuildInfra`); null without a config. `dir` holds the secret files and is removed after the build.
    */
-  infra?: (runId: string) => Promise<{ dir: string; inputs: BuildInfraInputs } | null>;
+  infra?: (runId: string) => Promise<BaseImageInfra | null>;
 }
 
 export class BaseImage {
@@ -248,6 +287,35 @@ export class BaseImage {
     }
   }
 
+  /**
+   * D94, as the release builder before its image build: the stage's registry bases pulled by the daemon, then
+   * (D94-DNS-1) the daemon's resolver read from a default-bridge container and checked against the release-image
+   * share. Throws (fail closed) with the builder's codes: image-pull, infra-dns-unverifiable, or the check's own.
+   */
+  private async prepareDaemon(infra: BaseImageInfra, note: (l: string) => void): Promise<void> {
+    const err = (code: string, message: string) => Object.assign(new Error(`${message} (${code})`), { code });
+    if (!this.deps.pull || !this.deps.resolvConf) throw err('infra-dns-unverifiable', 'this image provider cannot pull by the daemon or read its resolver');
+    let bases: string[];
+    try { bases = await registryBasesOf(this.dockerfile, infra.inputs.buildArgs); } catch (e) {
+      throw err('bad-dockerfile', `the ${BASE_IMAGE_TARGET} stage's base images can't be read from ${this.dockerfile}: ${(e as Error).message}`);
+    }
+    for (const ref of bases) {
+      note(`[aura] pull ${ref} (by the daemon)`);
+      const p = await this.deps.pull(ref);
+      if (!p.ok) throw err('image-pull', `the Docker daemon could not pull the base image ${ref}: ${tail(p.out, 3)} (its proxy, mirror and registry login are the daemon's own: D94 §6.5)`);
+    }
+    const net = infra.inputs.network;
+    const share = net?.shares['release-image'];
+    if (!net || !share || (!share.verify.servers.length && !share.verify.search.length && !net.restricted)) return;
+    const probe = bases[0];
+    if (!probe) throw err('infra-dns-unverifiable', 'the image build needs the daemon\'s resolver checked (D94-DNS-1) but no base image is there to read it from');
+    const r = await this.deps.resolvConf(probe);
+    if (!r.ok) throw err('infra-dns-unverifiable', `the Docker daemon's resolver could not be read (${tail(r.out, 2)}): the configured name resolution is required for the image build, so it is not built on an unknown resolver`);
+    const p = infra.checkResolver(share, { consumer: 'release-image', resolvConf: r.out, restricted: net.restricted, configuredServers: net.view.servers });
+    if (p.length) throw Object.assign(new Error(`${p.map((x) => x.message).join('; ')} (${p[0]!.code})`), { code: p[0]!.code, fix: p[0]!.fix });
+    note(`[aura] D94-DNS-1 the daemon's resolver carries the configured name resolution (servers ${share.verify.servers.join(',') || '-'}, search ${share.verify.search.join(',') || '-'}, restricted ${net.restricted})`);
+  }
+
   /** Why the present image's Node does not meet `engines.node` (records both on the state), or null. */
   private staleNode(): string | null {
     const node = { version: this.deps.nodeVersion?.(this.image) ?? null, required: requiredNodeNextTo(this.dockerfile) };
@@ -277,22 +345,26 @@ export class BaseImage {
       startedAt: new Date().toISOString(), finishedAt: undefined,
     });
     // D94: the configured proxy, CA, mirrors and credentials, as for the release image build; never skipped silently.
-    let infra: { dir: string; inputs: BuildInfraInputs } | null = null;
+    let infra: BaseImageInfra | null = null;
     let extra: string[] = [];
     try {
       infra = (await this.infra?.(`base-image-${Date.now()}`)) ?? null;
-      if (infra) extra = infraBuildFlags(infra.inputs);
+      if (infra) {
+        extra = infraBuildFlags(infra.inputs);
+        await this.prepareDaemon(infra, (l) => log.write(`${l}\n`));
+      }
     } catch (err) {
       if (infra) rmSync(infra.dir, { recursive: true, force: true });
       await new Promise<void>((res) => log.end(res));
-      const error = `the build's infrastructure inputs could not be prepared: ${(err as Error).message || String(err)}`;
+      const e = err as Error & { code?: string; fix?: string };
+      const error = `the build's infrastructure inputs could not be prepared: ${e.message || String(err)}${e.fix ? ` (${e.fix})` : ''}`;
       console.error(`[BaseImage] building ${this.image} refused: ${error}`);
       this.set({ phase: 'failed', error, finishedAt: new Date().toISOString() });
       throw new Error(error);
     }
     if (infra) log.write(`[aura] D94 infrastructure inputs ${infra.inputs.digest ?? '-'}: ${Object.keys(infra.inputs.secrets).length} secret(s), build args ${Object.keys(infra.inputs.buildArgs).join(',') || '-'}\n`);
     let last = '';
-    let code: number;
+    let code = 1;
     try {
       code = await this.deps.build(this.image, this.dockerfile, (line) => {
         log.write(`${line}\n`);
@@ -304,6 +376,9 @@ export class BaseImage {
           this.set({ progress: (s.n - 1) / s.of, step: `Step ${s.n} of ${s.of}: ${text}` });
         }
       }, extra);
+    } catch (err) {
+      log.write(`[aura] the build could not run: ${(err as Error).message || String(err)}\n`);
+      last = `the build could not run: ${(err as Error).message || String(err)}`;
     } finally {
       if (infra) rmSync(infra.dir, { recursive: true, force: true });
     }
