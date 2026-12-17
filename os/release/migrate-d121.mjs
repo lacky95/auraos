@@ -294,6 +294,32 @@ function must(r, what) {
   return r.stdout;
 }
 
+/**
+ * Removes a container (`docker rm [-f]`), idempotent against the daemon's own removal: a `--rm` container (a workload,
+ * a migration helper) is auto-removed by the daemon once it stops, so `rm -f` can answer "removal of container … is
+ * already in progress" or "No such container" (C11 run 20261217-010427-vm6: R-a aborted there, the journal stuck at
+ * rolling-back). Those two answers count as success only once `container inspect` proves the container gone ("no
+ * such container/object") within RM_GONE_POLLS × RM_POLL_MS; one still there after that, or any other error, fails.
+ */
+export const RM_GONE_POLLS = 60;
+export const RM_POLL_MS = 1_000;
+const RM_RACE = /removal of container .* is already in progress|no such container/i;
+export async function removeContainer(ops, ref, what, { force = true } = {}) {
+  const r = await ops.docker(force ? ['rm', '-f', ref] : ['rm', ref]);
+  if (r.status === 0) return;
+  if (!RM_RACE.test(`${r.stderr ?? ''}\n${r.stdout ?? ''}`)) { must(r, what); return; }
+  let last = '';
+  for (let i = 0; i <= RM_GONE_POLLS; i++) {
+    if (i) await ops.sleep(RM_POLL_MS);
+    // Each probe bounded too (a hung daemon never stretches the wait past RM_GONE_POLLS × (RM_POLL_MS + 30 s)).
+    const q = await ops.docker(['container', 'inspect', ref], { timeoutMs: 30_000 });
+    if (q.status !== 0 && /no such (container|object)/i.test(`${q.stderr ?? ''}`)) return;
+    if (q.status === 0) { let s = '?'; try { s = JSON.parse(q.stdout)[0]?.State?.Status ?? '?'; } catch { /* unreadable */ } last = `still present, status ${s}`; }
+    else last = (q.stderr || q.stdout || '').trim().slice(0, 200);
+  }
+  throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().slice(0, 200)}; not gone after ${RM_GONE_POLLS * RM_POLL_MS / 1000} s (${last})`);
+}
+
 async function inspect(ops, type, id) {
   const r = await ops.docker(type === 'container' ? ['container', 'inspect', id] : [type, 'inspect', id]);
   if (r.status !== 0) return null;
@@ -324,7 +350,7 @@ async function helper(ops, plan, step, mounts, script, { input, capAdd = [], lon
   if (left) {
     if (!ownHelper(plan, left)) throw new Error(`the container ${name} exists and is not this installation's migration helper: never removed`);
     if (running(left)) throw new Error(`the migration helper ${name} is still running (a job in progress, or a killed one: migrate-d121 run|rollback removes it under the lock)`);
-    must(await ops.docker(['rm', '-f', name]), `removing the exited helper ${name}`);
+    await removeContainer(ops, name, `removing the exited helper ${name}`);
   }
   const args = throwawayArgs({
     name, image: plan.target.imageId, network: 'none',
@@ -564,7 +590,7 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
     for (const id of await ownedContainers(ops, plan)) {
       if (before.has(id) || id === shell || id === plan.legacy.shell.id) continue;
       const kind = (await inspect(ops, 'container', id))?.Config?.Labels?.['aura.kind'];
-      if (WORKLOAD_KINDS.has(kind)) must(await ops.docker(['rm', '-f', id]), `removing ${id.slice(0, 12)}`);
+      if (WORKLOAD_KINDS.has(kind)) await removeContainer(ops, id, `removing ${id.slice(0, 12)}`);
     }
   };
   const defs = [
@@ -812,7 +838,7 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
         const id = post?.shellId ?? await findNewShell(ops, plan);
         if (id && id !== plan.legacy.shell.id) {
           await ops.docker(['stop', '-t', '60', id], { timeoutMs: 120_000 });
-          if (await inspect(ops, 'container', id)) must(await ops.docker(['rm', id]), 'removing the new shell');
+          if (await inspect(ops, 'container', id)) await removeContainer(ops, id, 'removing the new shell', { force: false });
         }
         const cur = ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '');
         if (p.legacyName && cur && cur !== p.legacyName) must(await ops.docker(['rename', plan.legacy.shell.id, p.legacyName]), 'giving the legacy shell its name back');
@@ -957,7 +983,7 @@ export async function removeStaleHelpers(ops, plan) {
   const ids = must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.kind=helper']), 'listing migration helpers').trim().split('\n').filter(Boolean);
   for (const id of ids) {
     const l = (await inspect(ops, 'container', id))?.Config?.Labels ?? {};
-    if (String(l['aura.logical'] ?? '').startsWith('migration-d121-')) must(await ops.docker(['rm', '-f', id]), `removing the stale helper ${id.slice(0, 12)}`);
+    if (String(l['aura.logical'] ?? '').startsWith('migration-d121-')) await removeContainer(ops, id, `removing the stale helper ${id.slice(0, 12)}`);
   }
 }
 
