@@ -205,8 +205,9 @@ test('C15: the SelfUpdater exception is a capped KERNEL_DOCKER_ALLOW entry; an e
       return { status: r.status, keys: JSON.parse(r.stdout).new.map((v) => v.key).filter((k) => k.startsWith('kernel-docker-call-site:')).sort() };
     };
     const first = run();
-    // Under the cap the SelfUpdater sites are allowlisted (not debt, not new); the type-only engine import from sessions is new.
-    assert.deepEqual(first.keys, ['kernel-docker-call-site: core/src/sessions/x.ts -> engine-import #1']);
+    // The SelfUpdater sites are allowlisted (not debt); 3 sites under the 42 cap report the stale cap; the type-only engine import from sessions is new.
+    assert.ok(first.keys.includes('kernel-docker-call-site: core/src/sessions/x.ts -> engine-import #1'), first.keys.join('\n'));
+    assert.ok(!first.keys.some((k) => / -> docker-cli #/.test(k)), first.keys.join('\n'));
     const allow = /file: 'core\/src\/updater\/SelfUpdater\.ts',\s*maxSites: (\d+),/.exec(readFileSync(join(ROOT, 'tools/dep-check.mjs'), 'utf8'));
     assert.ok(allow, 'the SelfUpdater KERNEL_DOCKER_ALLOW entry exists, with its cap');
     assert.match(readFileSync(join(ROOT, 'tools/dep-check.mjs'), 'utf8'), /expires: 'early Beta[^']*'[\s\S]*?beta: 'BETA: SelfUpdater Docker exception[^]*?bootstrap-independent executor/, 'the entry names its expiry and its Beta item');
@@ -214,6 +215,11 @@ test('C15: the SelfUpdater exception is a capped KERNEL_DOCKER_ALLOW entry; an e
     const over = run();
     assert.equal(over.status, 1, 'over the cap fails');
     assert.ok(over.keys.some((k) => k.startsWith('kernel-docker-call-site: core/src/updater/SelfUpdater.ts -> docker-cli #')), over.keys.join('\n'));
+    // Below the cap the stale cap itself fails: the exception only shrinks.
+    writeFileSync(join(root, 'packages/core/src/updater/SelfUpdater.ts'), sites(Number(allow[1]) - 1));
+    const under = run();
+    assert.equal(under.status, 1, 'a stale (too high) cap fails');
+    assert.ok(under.keys.includes(`kernel-docker-call-site: core/src/updater/SelfUpdater.ts -> KERNEL_DOCKER_ALLOW cap ${allow[1]} stale`), under.keys.join('\n'));
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -890,8 +890,9 @@ if (!RUNTIME_OWNERSHIP_ENFORCED && flag('report') && !flag('json')) {
 // (~/aura-work/beta/RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8) moves them behind ARI or the D80
 // bootstrap/updater path and empties this list. Enforced, never report-only.
 //
-// KERNEL_DOCKER_ALLOW: the explicit, temporary exceptions (not debt entries): a file, the cap of its sites (the count
-// may shrink, never grow; above the cap every site of that file is a new violation) and its expiry.
+// KERNEL_DOCKER_ALLOW: the explicit, temporary exceptions (not debt entries): a file, the cap of its sites (all kinds
+// counted together; above the cap every site of that file is a new violation, below it the stale cap fails until it
+// is lowered, so it only shrinks) and its expiry.
 const KERNEL_DOCKER_ALLOW = [
   {
     file: 'core/src/updater/SelfUpdater.ts',
@@ -918,7 +919,7 @@ const kernelDockerAllowed = [];
   ];
   // The engine files behind the container module: importing them (types included) is a Docker dependency.
   const ENGINE_FILES = new Set(['core/src/app-manager/DockerApi.ts', 'core/src/app-manager/ContainerRunner.ts']);
-  const inScope = (r) => /^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src)\//.test(r) && !/^core\/src\/runtimes\/container\//.test(r);
+  const inScope = (r) => (/^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src)\//.test(r) || /^shell\/(server\.mjs|src\/middleware\.ts)$/.test(r)) && !/^core\/src\/runtimes\/container\//.test(r);
   const sites = [];
   for (const f of files.values()) {
     if (!inScope(f.rel)) continue;
@@ -938,7 +939,12 @@ const kernelDockerAllowed = [];
     if (allow && sites.filter((x) => x.from === s.from).length <= allow.maxSites) { kernelDockerAllowed.push({ ...s, allow }); continue; }
     add('kernel-docker-call-site', s.key, { from: s.from, line: s.line, detail: allow ? `${s.detail} (over the ${allow.maxSites}-site cap of its KERNEL_DOCKER_ALLOW entry)` : s.detail });
   }
-  for (const a of KERNEL_DOCKER_ALLOW) if (!flag('json') && !kernelDockerAllowed.some((x) => x.allow === a)) console.error(`  NOTE KERNEL_DOCKER_ALLOW ${a.file} has no site left: remove the entry`);
+  for (const a of KERNEL_DOCKER_ALLOW) {
+    const n = kernelDockerAllowed.filter((x) => x.allow === a).length;
+    // The cap ratchets down: a file below its cap fails until the cap is lowered (or the entry removed at 0).
+    // A tree without the file (a fixture) is not judged.
+    if (n < a.maxSites && files.has(a.file)) add('kernel-docker-call-site', `${a.file} -> KERNEL_DOCKER_ALLOW cap ${a.maxSites} stale`, { from: 'tools/dep-check.mjs', line: 1, detail: n ? `${a.file} has ${n} site(s): lower its maxSites to ${n}` : `${a.file} has no site left: remove its KERNEL_DOCKER_ALLOW entry` });
+  }
 }
 if (flag('report') && !flag('json')) {
   for (const a of KERNEL_DOCKER_ALLOW) console.log(`kernel-docker-call-site: allowlisted (${a.class}) ${a.file}: ${kernelDockerAllowed.filter((x) => x.allow === a).length}/${a.maxSites} site(s), expires ${a.expires}`);
