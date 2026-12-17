@@ -40,7 +40,8 @@
  * Kept as ES5-style source in a string because it is injected verbatim as a
  * <script>; do not reference anything outside the IIFE.
  */
-/** `parent` is the JS expression for the shell window, `target` for its postMessage origin. */
+/** `parent` is the JS expression for the shell window, `target` for its postMessage origin.
+ *  Its `editable(focused())` rule has a TypeScript twin, shellField.ts `shellFieldFocused`: change both (parity test). */
 export const nativeKeyboardJs = (parent: string, target: string, guard: string): string => String.raw`(function(){try{
 if(window.__auraNativeKb)return;window.__auraNativeKb=true;
 var P=${parent}||window,on=false,muted=[],ATTR='data-aura-inputmode',blurTimer=null;
@@ -64,22 +65,3 @@ post({type:'aura.keyboard.hello'});
 // The shell's own document (KeyboardOverlay): the top window reports to itself at its own origin.
 export const NATIVE_KEYBOARD_JS = nativeKeyboardJs('window.parent', "'*'", '');
 
-/**
- * Whether a text field of this document has the focus NOW: the script's own
- * `editable(focused())`, for the shell's document. A `field` message is a
- * report of a moment that has passed by the time it is dispatched; the shell
- * checks its own document's reports against the present before Auto opens the
- * keyboard. An owner dialog's showModal() focuses its first text field for an
- * instant before ownerDialog.ts gives the focus to the dialog itself; the
- * stale "focused" of that instant opened the keyboard, and the "left" after
- * it closed it again 0.3-0.9 s later (WebKit's timers), inside the dialog's
- * 1 s pointer guard and after an early tap there (C15, packet B).
- */
-export function shellFieldFocused(doc: Document): boolean {
-  let a: Element | null = doc.activeElement;
-  while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
-  if (!a || (a as HTMLInputElement).disabled || (a as HTMLInputElement).readOnly) return false;
-  if ((a as HTMLElement).isContentEditable) return true;
-  if (a.tagName === 'TEXTAREA') return true;
-  return a.tagName === 'INPUT' && /^(text|search|email|url|tel|password|number|)$/i.test((a as HTMLInputElement).type || '');
-}

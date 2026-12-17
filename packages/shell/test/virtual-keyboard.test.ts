@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
 import { SYNTHETIC_RECEIVER_JS } from '../src/lib/keyboard/receiverScript.ts';
-import { NATIVE_KEYBOARD_JS, shellFieldFocused } from '../src/lib/keyboard/nativeKeyboardScript.ts';
+import { NATIVE_KEYBOARD_JS } from '../src/lib/keyboard/nativeKeyboardScript.ts';
+import { shellFieldFocused } from '../src/lib/keyboard/shellField.ts';
 import { readFileSync } from 'node:fs';
 import { parseCombo, keyForChar, layoutById, displayFor, LAYOUTS } from '../src/components/shell/keyboard/layouts.ts';
 
@@ -362,6 +363,21 @@ test('shellFieldFocused: a text field of the document has the focus now (the scr
   assert.equal(shellFieldFocused(doc as unknown as Document), false, 'nothing focused (body)');
 });
 
+test('shellFieldFocused keeps parity with the injected script\'s editable(focused()) rule', async () => {
+  const html = '<input id="t" type="text"><input id="n" type="number"><input id="m" type="email"><input id="u"><input id="p" type="password">'
+    + '<input id="c" type="checkbox"><input id="rd" type="radio"><input id="r" type="text" readonly><input id="x" type="text" disabled>'
+    + '<textarea id="a"></textarea><textarea id="ar" readonly></textarea><div id="e" contenteditable="true">x</div><button id="b">b</button><div id="d" tabindex="-1">d</div>';
+  const ids = ['t', 'n', 'm', 'u', 'p', 'c', 'rd', 'r', 'x', 'a', 'ar', 'e', 'b', 'd'];
+  for (const id of ids) {
+    const { doc, tick, fields } = setupNative(html);
+    await tick();
+    (doc.getElementById(id) as unknown as HTMLElement).focus();
+    const now = shellFieldFocused(doc as unknown as Document);
+    await tick();
+    assert.equal(fields().some((m) => m.focused === true), now, `#${id}: the script's report and the TS rule agree`);
+  }
+});
+
 test('Auto: the owner dialog\'s instant focus on its first field (showModal, then the dialog) is stale by the time its report arrives', async () => {
   // ownerDialog.ts: showModal() focuses the first field, then dlg.focus() takes the focus, in one task. The script
   // reports "focused" at that instant and "left" 200 ms later; the shell sees the first report only after both moves.
@@ -384,7 +400,7 @@ test('Auto: the owner dialog\'s instant focus on its first field (showModal, the
 
 test('KeyboardOverlay: Auto opens on the shell\'s own field report only while its field still has the focus', () => {
   const overlay = readFileSync(new URL('../src/components/shell/keyboard/KeyboardOverlay.astro', import.meta.url), 'utf8');
-  assert.match(overlay, /import \{ shellFieldFocused \} from '..\/..\/..\/lib\/keyboard\/nativeKeyboardScript\.ts'/);
+  assert.match(overlay, /import \{ shellFieldFocused \} from '..\/..\/..\/lib\/keyboard\/shellField\.ts'/);
   // Inside the `focused` branch, before anything (fieldOwner, the open) is touched; frames' reports are unchanged.
   assert.match(overlay, /if \(d\.focused\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(ev\.source === window && !shellFieldFocused\(document\)\) return;\s*fieldOwner = ev\.source;/);
 });
