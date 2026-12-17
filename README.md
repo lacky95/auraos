@@ -55,6 +55,66 @@ full access to everything or stay inside one vendor's cloud. AuraOS replaces
 that glue with explicit contracts: what an app provides, what it needs, who
 may use it, and who approved it. Every part stays replaceable.
 
+## Install
+
+### Where to run it
+
+For a new installation, a **dedicated virtual machine** is the
+straightforward choice: it gives AuraOS host-level isolation, a defined
+resource boundary and a clean environment. AuraOS controls its host's Docker
+daemon, so give it a host whose only job is running AuraOS.
+
+### Requirements
+
+- Linux with Docker Engine 26.0.0 or later, running as root (rootless Docker
+  and Podman are not supported).
+- The Docker Compose plugin 2.24.4 or later, and buildx.
+- About 15 GB of free disk for Docker.
+- Node.js on the host is optional.
+- One AuraOS installation per Docker daemon.
+
+### Install a signed release
+
+```bash
+git clone https://github.com/lacky95/auraos.git
+cd auraos
+sh install.sh --check-only   # preflight only: names the fix for anything missing
+sh install.sh                # the newest signed release, Normal layout
+```
+
+The installer verifies the release, builds it and starts it. It asks you to
+confirm the release key's fingerprint (unattended installs pass
+`--accept-shipped-key` or pin a key with `--trusted-key`) and where to publish
+port 3000 (`--bind`): `loopback` (this host only, the unattended default),
+`all`, or an IPv4 address. At the end it prints the exact command for the
+owner setup code, with your installation's shell container in place of
+`aura-<scope>-shell`:
+
+```bash
+docker exec aura-<scope>-shell aura setup-code
+```
+
+To find the shell container's name later:
+
+```bash
+docker ps --filter label=aura.kind=shell --format '{{.Names}}'
+```
+
+Open the desktop, enter the code (it works once and expires after 10
+minutes), and create the owner account. The *Welcome to AuraOS* checklist
+takes it from there.
+
+Other options: `--developer` installs the Developer layout (a git checkout,
+for working on AuraOS itself), `--config <file>` installs behind a proxy,
+with a corporate CA or internal mirrors, and `--proot` enables the PRoot
+runtime. `sh install.sh --help` lists every option.
+
+**Reaching it.** For access from other devices, put an HTTPS reverse proxy
+with your own domain in front of AuraOS, or use the host's nip.io address on
+a trusted local network. Don't expose port 3000 directly to the internet.
+See [Installation](https://docs.aura.lakner.io/docs/installation) and
+[Reaching AuraOS](https://docs.aura.lakner.io/docs/reaching-auraos).
+
 ## What you can build with AuraOS
 
 AuraOS provides a common foundation for building, composing and operating systems — from personal workspaces and specialized applications to organizational platforms and interconnected system environments.
@@ -213,59 +273,6 @@ A privileged sidecar exists only with the owner's approval, and an
 and only while it lasts. On SELinux hosts, the socket holders run unlabelled while app
 containers keep their own labels. Moving the kernel off the socket is planned
 work.
-
-## Install
-
-### Where to run it
-
-For a new installation, a **dedicated virtual machine** is the
-straightforward choice: it gives AuraOS host-level isolation, a defined
-resource boundary and a clean environment. AuraOS controls its host's Docker
-daemon, so give it a host whose only job is running AuraOS.
-
-### Requirements
-
-- Linux with Docker Engine 26.0.0 or later, running as root (rootless Docker
-  and Podman are not supported).
-- The Docker Compose plugin 2.24.4 or later, and buildx.
-- About 15 GB of free disk for Docker.
-- Node.js on the host is optional.
-- One AuraOS installation per Docker daemon.
-
-### Install a signed release
-
-```bash
-git clone https://github.com/lacky95/auraos.git
-cd auraos
-sh install.sh --check-only   # preflight only: names the fix for anything missing
-sh install.sh                # the newest signed release, Normal layout
-```
-
-The installer verifies the release, builds it and starts it. It asks you to
-confirm the release key's fingerprint (unattended installs pass
-`--accept-shipped-key` or pin a key with `--trusted-key`) and where to publish
-port 3000 (`--bind`): `loopback` (this host only, the unattended default),
-`all`, or an IPv4 address. At the end it prints the exact command for the
-owner setup code, for example:
-
-```bash
-docker exec aura-<scope>-shell aura setup-code
-```
-
-Open the desktop, enter the code (it works once and expires after 10
-minutes), and create the owner account. The *Welcome to AuraOS* checklist
-takes it from there.
-
-Other options: `--developer` installs the Developer layout (a git checkout,
-for working on AuraOS itself), `--config <file>` installs behind a proxy,
-with a corporate CA or internal mirrors, and `--proot` enables the PRoot
-runtime. `sh install.sh --help` lists every option.
-
-**Reaching it.** For access from other devices, put an HTTPS reverse proxy
-with your own domain in front of AuraOS, or use the host's nip.io address on
-a trusted local network. Don't expose port 3000 directly to the internet.
-See [Installation](https://docs.aura.lakner.io/docs/installation) and
-[Reaching AuraOS](https://docs.aura.lakner.io/docs/reaching-auraos).
 
 ## Alpha maturity & known limitations
 
