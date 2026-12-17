@@ -55,30 +55,24 @@ full access to everything or stay inside one vendor's cloud. AuraOS replaces
 that glue with explicit contracts: what an app provides, what it needs, who
 may use it, and who approved it. Every part stays replaceable.
 
-## What you can build
+## What you can build with AuraOS
 
-AuraOS is general-purpose. These are representative directions the
-architecture is designed for, not a list of proven production deployments:
+AuraOS provides a common foundation for building, composing and operating systems — from personal workspaces and specialized applications to organizational platforms and interconnected system environments.
 
-- **Custom application platforms.** Package your own apps with a manifest,
-  ship them through your own store, and run them under one identity and
-  permission model.
-- **Self-hosted operational environments.** Bring databases, dashboards,
-  model servers and internal tools together on your own hardware, with
-  lifecycle, logs and approvals in one place.
-- **Domain-specific solutions.** Compose existing services and purpose-built
-  apps into a focused system for one field or team.
-- **Extensible internal and enterprise tooling.** Install behind proxies and
-  internal mirrors, keep credentials in the vault, and adapt the system with
-  patches instead of forks.
-- **Developer platforms.** Scaffold, develop, patch, package and publish apps
-  from inside the system, with coding agents working in sandboxes beside you.
-- **Composition of existing services.** Wrap off-the-shelf container images
-  as apps with sidecars and connect them through declared interfaces. The
-  upstream image stays unchanged, so it still upgrades normally.
-- **Agent workspaces with guard rails.** Agents discover tools through the
-  Interface Registry and MCP, run in sandboxes, and wait for the owner on
-  anything privileged.
+- **Personal workspaces.** Bring applications, files, knowledge, services and AI assistants together in a unified, self-hosted environment.
+- **Team and departmental workspaces.** Compose tools, knowledge bases, dashboards and specialized applications into dedicated environments for teams, departments or business units.
+- **Cloud IDEs and developer platforms.** Build browser-based development environments with editors, terminals, development tools, isolated runtimes and coding agents. Develop, patch, package and distribute applications from within the system.
+- **AI and agent platforms.** Bring AI agents, model servers, knowledge sources and tools together under a common identity, permission and approval model.
+- **Operational and infrastructure environments.** Combine databases, monitoring, dashboards, automation services and operational tools under a common lifecycle and management model.
+- **Domain-specific solutions.** Compose existing software and purpose-built applications into specialized systems for legal, engineering, research, IT operations, business administration or other domains.
+- **Internal and enterprise platforms.** Build extensible internal tooling that fits existing infrastructure, private registries, network environments and organizational requirements. Adapt applications through patches rather than maintaining permanent forks.
+- **Custom application platforms.** Build and distribute your own application ecosystem with manifests, private or public stores, shared capabilities, declared interfaces and a common system foundation.
+- **Integrated software environments.** Bring existing containerized software into AuraOS without rewriting it. Wrap upstream images as applications or sidecars and connect them through declared interfaces while preserving their upstream lifecycle.
+- **Organizational and multi-system landscapes.** Establish independent system environments for departments, customers, projects or network segments, each with its own administrative and operational boundaries. The long-term architecture extends this model towards authorized connections between independent AuraOS systems and heterogeneous infrastructure.
+
+These are not separate AuraOS products. They are different ways to compose, extend and deploy the same underlying platform.
+
+The [Roadmap](#roadmap) outlines how this foundation will evolve towards broader multi-user, multi-system and infrastructure integration.
 
 ### Is AuraOS a good fit?
 
