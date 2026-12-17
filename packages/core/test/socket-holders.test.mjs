@@ -129,9 +129,10 @@ const SOCKET_REFS = {
   'packages/aura-cli/src/lib/master-exec.ts': 1, // `aura master` on the host: presence check
   'packages/core/src/app-manager/DockerApi.ts': 3, // the kernel's engine client (shell = holder, G3 override)
   'packages/core/src/runtimes/index.ts': 1, // re-export of the path constant
+  'packages/core/src/runtimes/container/sessionBroker.ts': 3, // the session broker's bind (provider-owned since C15)
   'packages/core/src/runtimes/spawn/socketArgs.ts': 2, // the path constant; no spawn argument
   'packages/core/src/sessions/ExecutionContexts.ts': 3, // the master session's socket path (D116)
-  'packages/core/src/sessions/SessionBroker.ts': 4, // the session broker's bind; master session socket
+  'packages/core/src/sessions/SessionBroker.ts': 2, // the master session socket (the broker's bind moved to runtimes/container, C15)
   'packages/core/src/updater/SelfUpdater.ts': 6, // E2/E3: SOCKET_HOLDER_ARGS, ctl(), presence check
 };
 const SOCKET_RE = /docker\.sock\b|\bDOCKER_SOCKET_PATH\b|\bAURA_DOCKER_SOCKET\b/g;
@@ -186,6 +187,41 @@ test('G2: an allowlist row covers only the privilege kinds it names; an unnamed 
   for (const bad of [null, 'everything']) {
     const root = fixture(files(bad));
     try { assert.equal((await gate(root)).code, 2, String(bad)); } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('C15: the SelfUpdater exception is a capped KERNEL_DOCKER_ALLOW entry; an engine import outside the provider fails', () => {
+  const sites = (n) => "import { execFileSync } from 'node:child_process';\n" + Array.from({ length: n }, (_, i) => `export const a${i} = () => execFileSync('docker', ['ps']);\n`).join('');
+  const root = fixture({
+    'packages/core/package.json': '{"name":"@aura/core","exports":{".":"./dist/index.js"}}',
+    'packages/core/src/updater/SelfUpdater.ts': sites(3),
+    'packages/core/src/app-manager/DockerApi.ts': 'export interface EngineClient { ping(): void }\nexport class DockerApi {}\n',
+    'packages/core/src/sessions/x.ts': "import type { EngineClient } from '../app-manager/DockerApi.js';\nexport type E = EngineClient;\n",
+    'packages/core/src/runtimes/container/z.ts': "import type { EngineClient } from '../../app-manager/DockerApi.js';\nexport type E = EngineClient;\n",
+  });
+  try {
+    const run = () => {
+      const r = spawnSync(process.execPath, [join(ROOT, 'tools/dep-check.mjs'), `--root=${root}`, '--json'], { encoding: 'utf8' });
+      return { status: r.status, keys: JSON.parse(r.stdout).new.map((v) => v.key).filter((k) => k.startsWith('kernel-docker-call-site:')).sort() };
+    };
+    const first = run();
+    // Under the cap the SelfUpdater sites are allowlisted (not debt, not new); the type-only engine import from sessions is new.
+    assert.deepEqual(first.keys, ['kernel-docker-call-site: core/src/sessions/x.ts -> engine-import #1']);
+    const allow = /file: 'core\/src\/updater\/SelfUpdater\.ts',\s*maxSites: (\d+),/.exec(readFileSync(join(ROOT, 'tools/dep-check.mjs'), 'utf8'));
+    assert.ok(allow, 'the SelfUpdater KERNEL_DOCKER_ALLOW entry exists, with its cap');
+    assert.match(readFileSync(join(ROOT, 'tools/dep-check.mjs'), 'utf8'), /expires: 'early Beta[^']*'[\s\S]*?beta: 'BETA: SelfUpdater Docker exception[^]*?bootstrap-independent executor/, 'the entry names its expiry and its Beta item');
+    writeFileSync(join(root, 'packages/core/src/updater/SelfUpdater.ts'), sites(Number(allow[1]) + 1));
+    const over = run();
+    assert.equal(over.status, 1, 'over the cap fails');
+    assert.ok(over.keys.some((k) => k.startsWith('kernel-docker-call-site: core/src/updater/SelfUpdater.ts -> docker-cli #')), over.keys.join('\n'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('C15: the kernel sides of the base image and the session broker run no engine command (handed in by the container runtime)', () => {
+  for (const f of ['packages/core/src/builds/BaseImage.ts', 'packages/core/src/sessions/SessionBroker.ts']) {
+    const code = readFileSync(join(ROOT, f), 'utf8').split('\n').filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join('\n');
+    assert.doesNotMatch(code, /(['"`])docker\1\s*,/, `${f}: no docker CLI call`);
+    assert.doesNotMatch(code, /\bdocker\s+(run|start|inspect|image|buildx)\b/, `${f}: no docker command text`);
   }
 });
 

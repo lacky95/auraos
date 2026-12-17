@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionRecordStore, goneReason, ENDED_RETENTION_MS } from '../dist/sessions/SessionRecords.js';
 import { SessionBroker, SESSION_BROKER_SUBPATH } from '../dist/sessions/SessionBroker.js';
+import { containerBrokerOps } from '../dist/runtimes/container/sessionBroker.js';
 import { moduleFeatures, requireSessionFeatures, runtimeRefusal, unmetSessionFeatures } from '../dist/index.js';
 import { containerRuntime } from '../dist/runtimes/container/index.js';
 import { prootRuntime } from '../dist/runtimes/proot/index.js';
@@ -90,7 +91,7 @@ function fakeBroker(t, { dir, brokerState, list = '', apps = {}, bootId = 'boot1
   writeFileSync(helper, '#!/bin/true\n');
   const broker = new SessionBroker({
     engine, engineSession: () => { throw new Error('no session in this test'); }, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
-    docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? brokerState() : ''; },
+    brokerContainer: containerBrokerOps(async (args) => { docker.push(args); return args[0] === 'inspect' ? brokerState() : ''; }),
     helperBinary: async () => helper, bootId: () => bootId,
     name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
   });
@@ -207,7 +208,7 @@ function liveBroker(t, { dir, header = '{"attached":1,"buffered":5,"dropped":0}\
   writeFileSync(helper, '#!/bin/true\n');
   const broker = new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
-    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : ''),
+    brokerContainer: containerBrokerOps(async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : '')),
     helperBinary: async () => helper, bootId: () => 'boot1', now,
     name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
   });

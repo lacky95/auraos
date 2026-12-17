@@ -1,6 +1,5 @@
-import { spawn, spawnSync } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 /**
  * The `aura-base` image — what every `sandbox: "container"` app and every
@@ -72,7 +71,8 @@ export function parseBuildStep(line: string): { n: number; of: number; text: str
 
 const MAX_STEP_TEXT = 120;
 const LOG_TAIL_BYTES = 256 * 1024;
-const BUILD_TIMEOUT_MS = BASE_IMAGE_BUILD_TIMEOUT_MS;
+/** What the provider's build gets: the Dockerfile stage and the timeout (runtimes/container/imageOps.ts). */
+export const BASE_IMAGE_BUILD = { target: BASE_IMAGE_TARGET, timeoutMs: BASE_IMAGE_BUILD_TIMEOUT_MS } as const;
 
 export interface BaseImageDeps {
   /** True when the image exists locally. */
@@ -83,54 +83,17 @@ export interface BaseImageDeps {
   build(image: string, dockerfile: string, onLine: (line: string) => void): Promise<number>;
 }
 
-const defaultDeps: BaseImageDeps = {
-  exists(image) {
-    const r = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { stdio: 'ignore', timeout: 15_000 });
-    return r.status === 0;
-  },
-  // The official node images set NODE_VERSION: read it, never run the image.
-  nodeVersion(image) {
-    const r = spawnSync('docker', ['image', 'inspect', '--format', '{{range .Config.Env}}{{println .}}{{end}}', image], { encoding: 'utf-8', timeout: 15_000 });
-    if (r.status !== 0) return null;
-    const line = r.stdout.split('\n').find((l) => l.startsWith('NODE_VERSION='));
-    return line ? line.slice('NODE_VERSION='.length).trim() || null : null;
-  },
-
-  build(image, dockerfile, onLine) {
-    return new Promise((resolve) => {
-      if (spawnSync('docker', ['buildx', 'version'], { stdio: 'ignore', timeout: 15_000 }).status !== 0) {
-        onLine('[aura] this shell image has no docker buildx plugin, and the aura-base stage needs BuildKit: rebuild on the host (docker compose up -d --build)');
-        resolve(1);
-        return;
-      }
-      const child = spawn('docker', ['buildx', 'build', '--progress=plain', '--load', '-t', image, '--target', BASE_IMAGE_TARGET,
-        '-f', dockerfile, dirname(dockerfile)], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
-      const timer = setTimeout(() => { onLine(`[aura] build timed out after ${BUILD_TIMEOUT_MS / 60_000} min`); child.kill('SIGKILL'); }, BUILD_TIMEOUT_MS);
-      let buf = '';
-      const feed = (d: Buffer) => {
-        buf += d.toString();
-        const lines = buf.split(/\r?\n/);
-        buf = lines.pop() ?? '';
-        for (const l of lines) onLine(l);
-      };
-      child.stdout.on('data', feed);
-      child.stderr.on('data', feed);
-      child.on('error', (err) => { onLine(`[aura] could not run docker: ${err.message}`); });
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        if (buf) onLine(buf);
-        resolve(code ?? 1);
-      });
-    });
-  },
-};
-
 export interface BaseImageOpts {
   dataDir: string;
   /** Dockerfile holding the `aura-base` stage. Default `/workspace/Dockerfile`. */
   dockerfile?: string;
   image?: string;
-  deps?: BaseImageDeps;
+  /**
+   * The engine's image operations, handed in (kernel/Docker boundary, C15): the container runtime's
+   * `containerImageOps(BASE_IMAGE_BUILD)` (runtimes/container/imageOps.ts) from the composition root and the
+   * container runner; fakes in tests. No default: this module runs no engine command itself.
+   */
+  deps: BaseImageDeps;
 }
 
 export class BaseImage {
@@ -146,7 +109,7 @@ export class BaseImage {
     this.image = opts.image ?? BASE_IMAGE;
     this.dir = join(opts.dataDir, 'aura', 'first-boot');
     this.dockerfile = opts.dockerfile ?? '/workspace/Dockerfile';
-    this.deps = opts.deps ?? defaultDeps;
+    this.deps = opts.deps;
     this.state = { image: this.image, phase: 'checking', progress: null };
   }
 
@@ -266,7 +229,7 @@ export class BaseImage {
       this.set({ phase: 'ready', progress: 1, step: undefined, finishedAt });
       return;
     }
-    const error = `docker build exited with ${code}${last ? `: ${last}` : ''}`;
+    const error = `the image build exited with ${code}${last ? `: ${last}` : ''}`;
     console.error(`[BaseImage] building ${this.image} failed — ${error} (log: ${this.logFile})`);
     this.set({ phase: 'failed', error, finishedAt });
     throw new Error(error);

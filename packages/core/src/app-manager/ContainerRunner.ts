@@ -8,7 +8,7 @@ import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
 import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
-import { containerDnsArgs, containerInfraArgs, containerInfraMount, infraEnvFor, withNoProxy } from '../runtimes/index.js';
+import { containerBrokerOps, containerDnsArgs, containerImageOps, containerInfraArgs, containerInfraMount, infraEnvFor, withNoProxy } from '../runtimes/index.js';
 import { infraNoProxyExtra, infraSpawnView } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
@@ -52,7 +52,7 @@ import {
   BUILDER_CACHE_PATH, BUILDER_CACHE_SUBPATH, builderProvisionEnv, builderProvisionShell, provisionBuilderTools,
 } from '../builds/index.js';
 import { BUILD_STAGING_DIR, buildSnapshotSubpath, buildSnapshotTarget, prepareServe, serveState, type ServeMode } from '../builds/index.js';
-import { BASE_IMAGE, BaseImage } from '../builds/index.js';
+import { BASE_IMAGE, BASE_IMAGE_BUILD, BaseImage } from '../builds/index.js';
 import {
   checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, lifecycleStatusRefusal,
   newLifecycleToken, relayStrictEnv, type HealthIdentityClass, type LifecycleStatus,
@@ -543,7 +543,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   public baseImage: Pick<BaseImage, 'whenReady'>;
 
   constructor(opts: SandboxRunnerOpts) {
-    this.baseImage    = new BaseImage({ dataDir: opts.dataDir });
+    this.baseImage    = new BaseImage({ dataDir: opts.dataDir, deps: containerImageOps(BASE_IMAGE_BUILD) });
     this.toolchainDir = opts.toolchainDir;
     this.appsDir      = opts.appsDir;
     this.dataDir      = opts.dataDir;
@@ -1992,7 +1992,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   private sessionBroker(): { engine: EngineClient; broker: SessionBroker } {
     this.engineClient ??= new DockerApi();
     this.broker ??= new SessionBroker({
-      engine: this.engineClient, engineSession, image: BASE_IMAGE, dataDir: this.dataDir, appDataVolume: this.appDataVolume,
+      engine: this.engineClient, engineSession, brokerContainer: containerBrokerOps(), image: BASE_IMAGE, dataDir: this.dataDir, appDataVolume: this.appDataVolume,
       dockerCli: () => { const p = join(toolchainMirrorBin(this.dataDir), 'docker'); return existsSync(p) ? p : null; },
       // D121 O3/C9: the broker's scoped name and ownership labels (kind session-broker); none without an identity.
       name: () => { if (!this.ownedBy) throw new Error('the container runner has no ownership identity (D121)'); return sessionBrokerName(this.ownedBy.scope()); },

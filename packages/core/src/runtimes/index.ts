@@ -8,6 +8,10 @@ export {
   type FacilityProbe, type SidecarRuntimeFacts,
 } from './container/backends.js';
 export { containerHolderShellOps, launchHolderContainer } from './container/holderOps.js';
+export { containerImageOps, type ContainerImageOps } from './container/imageOps.js';
+export {
+  SESSION_BROKER_LABEL, SESSION_BROKER_LABEL_VALUE, brokerRunArgs, containerBrokerOps, type BrokerContainerOps, type BrokerRunSpec,
+} from './container/sessionBroker.js';
 export { envFileLines, withEnvFile, withEnvFileSync } from './container/envFile.js';
 export { DEFAULT_BUILD_LIMITS, limitArgs } from './container/limits.js';
 export {

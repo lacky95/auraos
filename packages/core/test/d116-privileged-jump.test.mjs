@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SessionBroker, enterSpec } from '../dist/sessions/SessionBroker.js';
+import { containerBrokerOps } from '../dist/runtimes/container/sessionBroker.js';
 import { ExecBridge, MASTER_TARGET, parseSessionOpen } from '../dist/sessions/ExecBridge.js';
 import { createExecutionContexts } from '../dist/sessions/index.js';
 import { masterMasks } from '../dist/sessions/ExecutionContexts.js';
@@ -210,7 +211,7 @@ function liveBroker(t) {
   const broker = new SessionBroker({
     engine, image: 'aura-base', dataDir: dir, appDataVolume: 'v', helperBinary: async () => helper, bootId: () => 'b',
     engineSession: () => ({ exited: new Promise(() => {}), close() {}, resize() {}, signal() {}, endInput() {}, write() {} }),
-    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : ''),
+    brokerContainer: containerBrokerOps(async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : '')),
     name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
   });
   t.after(() => { clearInterval(broker['reaper']); clearInterval(broker['watcher']); });

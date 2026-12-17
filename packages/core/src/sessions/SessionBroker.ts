@@ -37,15 +37,13 @@ import { promisify } from 'node:util';
 import type { Duplex } from 'node:stream';
 import type { EngineClient, engineSession } from '../app-manager/DockerApi.js';
 import { ExecBridgeError, type ExecSession, type SessionSpec } from './ExecBridge.js';
-import { DOCKER_SOCKET_PATH } from '../runtimes/index.js';
+import { DOCKER_SOCKET_PATH, SESSION_BROKER_LABEL_VALUE, type BrokerContainerOps } from '../runtimes/index.js';
 import type { RuntimeSessionEnded, RuntimeSessionReconcile, SessionDetach, SessionEndReason, SessionEndRequest } from '../runtimes/ari.js';
 import type { FsHelperAnswer } from './fsContracts.js';
 import { goneReason, SessionRecordStore, type PersistedSession, type SessionRunFacts } from './SessionRecords.js';
 
 const execFileAsync = promisify(execFile);
 
-export const SESSION_BROKER_LABEL = 'aura.helper';
-export const SESSION_BROKER_LABEL_VALUE = 'session-broker';
 /** The helper as the image builds it (Dockerfile `toolchain` and `development` stages). */
 export const SESSION_ENTER_IMAGE_PATH = '/os/session-enter/aura-session-enter';
 /** D115 Stage B: the filesystem executor in the shell image, staged next to the launcher (`aura-session-enter fs`). */
@@ -104,26 +102,6 @@ export interface SessionTarget {
    * unconfined, so the session's seccomp filter comes from `seccompFrom` (a running System Terminal's init).
    */
   master?: { seccompFrom: { containerId: string; pid: number } };
-}
-
-/**
- * `docker run` of the broker (golden-tested; nothing here comes from a request). D121 O3/C9: its name is this
- * installation's `aura-<scope>-session-broker` and it carries the installation's D-11 ownership labels (`labels`),
- * both handed in by the container runtime (names.ts `sessionBrokerName`, the runner's ownership metadata).
- */
-export function brokerRunArgs(o: { appDataVolume: string; dataDir: string; image: string; name: string; labels: readonly string[] }): string[] {
-  return [
-    'run', '-d', '--name', o.name,
-    '--label', `${SESSION_BROKER_LABEL}=${SESSION_BROKER_LABEL_VALUE}`, ...o.labels,
-    '--privileged', '--pid=host', '--cgroupns=host', '--network', 'none',
-    '--restart', 'unless-stopped',
-    // The homes it clones (open_tree) and the staged helper, at the shell's own paths.
-    '--mount', `type=volume,source=${o.appDataVolume},target=${o.dataDir}`,
-    // Root tabs only (J.6): cloned into that session's mount namespace, never anywhere else.
-    '-v', `${DOCKER_SOCKET_PATH}:${DOCKER_SOCKET_PATH}`,
-    '--entrypoint', 'sleep',
-    o.image, 'infinity',
-  ];
 }
 
 /**
@@ -237,8 +215,12 @@ export interface SessionBrokerDeps {
   /** The shell's data dir; the broker mounts the data volume at the same path. */
   dataDir: string;
   appDataVolume: string;
-  /** The docker CLI (tests fake it). */
-  docker?: (args: string[]) => Promise<string>;
+  /**
+   * The broker container's engine operations (inspect, create, start), handed in by the container runtime
+   * (runtimes/container/sessionBroker.ts `containerBrokerOps`; tests: over a fake CLI). This module runs no engine
+   * command itself (kernel/Docker boundary, C15).
+   */
+  brokerContainer: BrokerContainerOps;
   /** The compiled helper to stage (tests); default: the image's, else built from the checkout. */
   helperBinary?: () => Promise<string>;
   /** D115 Stage B: the compiled aura-fs to stage next to it (tests); default: the image's, else built from the checkout. */
@@ -304,12 +286,6 @@ export class SessionBroker {
     try { write(); } catch (err) { console.warn(`[sessions] session record not written: ${(err as Error).message}`); }
   }
 
-  private docker(args: string[]): Promise<string> {
-    return this.deps.docker
-      ? this.deps.docker(args)
-      : execFileAsync('docker', args, { timeout: 60_000, maxBuffer: 1024 * 1024 }).then((r) => r.stdout);
-  }
-
   /** The open sessions (diagnose, `End`). */
   sessions(): SessionRecord[] {
     return [...this.open.values()];
@@ -329,11 +305,8 @@ export class SessionBroker {
     return this.ready;
   }
 
-  private async inspectBroker(): Promise<string> {
-    try {
-      return (await this.docker(['inspect', '-f',
-        `{{.State.Running}} {{index .Config.Labels "${SESSION_BROKER_LABEL}"}} {{index .Config.Labels "aura.system-id"}} {{.Id}} {{.State.StartedAt}}`, this.name()])).trim();
-    } catch { return ''; /* not there yet */ }
+  private inspectBroker(): Promise<string> {
+    return this.deps.brokerContainer.state(this.name());
   }
 
   private async setUp(): Promise<string> {
@@ -342,14 +315,14 @@ export class SessionBroker {
     const created = !state;
     const owner = this.deps.owner();
     if (created) {
-      await this.docker(brokerRunArgs({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir, image: this.deps.image, name: this.name(), labels: owner.labels }));
+      await this.deps.brokerContainer.create({ appDataVolume: this.deps.appDataVolume, dataDir: this.deps.dataDir, image: this.deps.image, name: this.name(), labels: owner.labels });
     } else {
       const [running, label, systemId] = state.split(' ');
       // A container of that name that this installation did not make is never used, never removed (D121: owned only).
       if (label !== SESSION_BROKER_LABEL_VALUE || systemId !== owner.systemId) {
         throw new ExecBridgeError(409, 'broker-unavailable', `a container named ${this.name()} exists that is not this installation's session broker`);
       }
-      if (running !== 'true') await this.docker(['start', this.name()]);
+      if (running !== 'true') await this.deps.brokerContainer.start(this.name());
     }
     const [, , , id = '', startedAt = ''] = (created || state.split(' ')[0] !== 'true' ? await this.inspectBroker() : state).split(' ');
     this.broker = { id, startedAt };

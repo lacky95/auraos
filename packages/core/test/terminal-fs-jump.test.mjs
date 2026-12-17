@@ -10,6 +10,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { SessionBroker, enterSpec, fsSpec } from '../dist/sessions/SessionBroker.js';
+import { containerBrokerOps } from '../dist/runtimes/container/sessionBroker.js';
 import { engineSession } from '../dist/app-manager/DockerApi.js';
 import { ExecBridge, parseSessionOpen } from '../dist/sessions/ExecBridge.js';
 import { resolveFsContext } from '../dist/sessions/fsContracts.js';
@@ -60,7 +61,7 @@ function broker(t, { answer = (req) => `{"ok":true,"value":{"echo":${req}}}\n`, 
   const fsx = join(dir, 'fs-src'); writeFileSync(fsx, '#!/bin/false\n');
   const b = new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'v',
-    docker: async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : ''),
+    brokerContainer: containerBrokerOps(async (args) => (args[0] === 'inspect' ? 'true session-broker sid-1 b1 t1' : '')),
     helperBinary: async () => helper, fsExecutorBinary: async () => fsx, bootId: () => 'boot1',
     name: () => 'aura-0123abcd-session-broker', owner: () => ({ systemId: 'sid-1', labels: [] }),
   });

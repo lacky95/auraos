@@ -22,6 +22,7 @@ import {
   sessionCallerOf,
 } from '../dist/sessions/ExecBridge.js';
 import { SessionBroker } from '../dist/sessions/SessionBroker.js';
+import { containerBrokerOps } from '../dist/runtimes/container/sessionBroker.js';
 import { HomeDeniedError } from '../dist/homes/types.js';
 import { OutputLog } from '../dist/app-manager/outputLog.js';
 
@@ -162,7 +163,7 @@ function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = 
   const docker = [];
   const broker = engine ? new SessionBroker({
     engine, engineSession, image: 'aura-base', dataDir: dir, appDataVolume: 'aura_aura-app-data',
-    docker: async (args) => { docker.push(args); return args[0] === 'inspect' ? `true session-broker ${BROKER_SID}` : ''; },
+    brokerContainer: containerBrokerOps(async (args) => { docker.push(args); return args[0] === 'inspect' ? `true session-broker ${BROKER_SID}` : ''; }),
     helperBinary: async () => helper,
     // D121 O3/C9: the scoped name and the installation's labels, handed in by the container runtime.
     name: () => 'aura-0123abcd-session-broker',

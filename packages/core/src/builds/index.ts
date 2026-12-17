@@ -16,7 +16,7 @@ export {
   BUILD_STAGING_DIR, appFingerprint, buildFailureReason, buildSnapshotSubpath, buildSnapshotTarget, clearBuildSnapshot,
   prepareServe, serveState, sweepBuildSnapshots, type ServeMode, type ServeState,
 } from './appBuild.js';
-export { BASE_IMAGE, BaseImage, type BaseImageState } from './BaseImage.js';
+export { BASE_IMAGE, BASE_IMAGE_BUILD, BaseImage, type BaseImageState } from './BaseImage.js';
 export {
   ALL_TOOLS_PATH, MY_TOOLS_PATH, SHARED_HOME_PATH, currentToolsMode, listToolchainBinaries, provisionAllowlist,
   readAliasMap, readSidecarMap, toolchainMirrorBin, type ToolsMode,

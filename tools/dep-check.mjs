@@ -878,29 +878,70 @@ if (!RUNTIME_OWNERSHIP_ENFORCED && flag('report') && !flag('json')) {
   if (flag('ownership')) for (const x of ownershipFindings) console.log(`  ${x.rule}: ${x.from}:${x.line}  ${x.detail}  [${x.owner}]`);
 }
 
-// ── kernel-docker-call-site (G1 ratchet; owner guardrail 2026-12-07) ─────────
-// No NEW direct Docker dependency in the kernel: every Docker CLI call, Docker Engine API client and Docker socket
-// reference outside the container runtime (core/src/runtimes/container/**) is one baseline entry
-// (`<file> -> <kind> #<n>`, the n-th of that kind in the file). The existing sites are frozen as debt; a new one fails,
-// a removed one is reported fixed. Beta M1-M3 (~/aura-work/beta/RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8) moves
-// them behind ARI or a bootstrap/system interface and empties this list. Enforced, never report-only.
+// ── kernel-docker-call-site (G1 ratchet; owner guardrail 2026-12-07; C15 kernel/Docker boundary audit) ─────────
+// No NEW direct Docker dependency in the kernel: every Docker CLI call, Docker Engine API client or import, HTTP over
+// the engine socket and Docker socket reference outside the container runtime (core/src/runtimes/container/**) is one
+// baseline entry (`<file> -> <kind> #<n>`, the n-th of that kind in the file), with its class in the reason:
+//   (P) provider-owned code outside runtimes/container (the runner and engine files behind the container module);
+//   (N) a mention, not a use (an operator hint or policy text naming a docker command, the socket path as a mask);
+//   (C) a client outside the kernel (aura-cli: host-operator paths and hints);
+//   (K) kernel policy/orchestration with a direct Docker dependency (a violation: fix it, never baseline a new one).
+// The existing sites are frozen as debt; a new one fails, a removed one is reported fixed. Beta M1-M3
+// (~/aura-work/beta/RUNTIME-HOST-SECURITY-EXTENSIBILITY.md section 8) moves them behind ARI or the D80
+// bootstrap/updater path and empties this list. Enforced, never report-only.
+//
+// KERNEL_DOCKER_ALLOW: the explicit, temporary exceptions (not debt entries): a file, the cap of its sites (the count
+// may shrink, never grow; above the cap every site of that file is a new violation) and its expiry.
+const KERNEL_DOCKER_ALLOW = [
+  {
+    file: 'core/src/updater/SelfUpdater.ts',
+    maxSites: 42,
+    class: 'S',
+    expires: 'early Beta (Beta M2/M3, before beta.2)',
+    beta: 'BETA: SelfUpdater Docker exception. The self-update/release-build path (probe via docker inspect, the updater '
+      + 'and release-builder holder containers with the Docker socket, the generated compose/recreate scripts) still runs '
+      + 'Docker from the kernel process. Replace it with a bootstrap-independent executor (the D80 bootstrap/updater path: '
+      + 'a typed update/build request to an executor that does not need the kernel or its socket), then delete this entry. '
+      + 'Owner: Beta M2 (interface) and M3 (the kernel loses the socket).',
+  },
+];
 Object.assign(RULES, {
-  'kernel-docker-call-site': 'G1 (owner guardrail 2026-12-07, ADR runtime/host security section 8): no new Docker CLI call, Docker Engine API client or Docker socket reference in the kernel and its clients (core/src, shell server/lib/API, aura-cli) outside core/src/runtimes/container/**. Existing sites are frozen as baseline debt; Beta M1-M3 removes them.',
+  'kernel-docker-call-site': 'G1 (owner guardrail 2026-12-07, ADR runtime/host security section 8; C15 audit): no new Docker CLI call, Docker Engine API client or import, engine-socket HTTP or Docker socket reference in the kernel and its clients (core/src, shell server/lib/API, aura-cli) outside core/src/runtimes/container/**. Existing sites are frozen as baseline debt with their class (P/N/C/K); the SelfUpdater exception is the capped, expiring KERNEL_DOCKER_ALLOW entry; Beta M1-M3 removes them.',
 });
+const kernelDockerAllowed = [];
 {
   const KINDS = [
     ['docker-cli', /(['"`])docker\1\s*,\s*(?:\[|[A-Za-z_$])|\bdocker\s+(?:run|exec|create|build|buildx|compose|inspect|rm|rmi|ps|start|stop|kill|restart|pull|push|tag|images?|volume|network|cp|commit|load|save|container|system|info|version|logs|wait|update|rename|stats|events|login)\b/g],
     ['engine-api', /\bnew\s+DockerApi\s*\(/g],
+    ['engine-socket-http', /\bsocketPath\s*:/g],
     ['docker-socket', /docker\.sock\b|\bDOCKER_SOCKET_PATH\b|\bAURA_DOCKER_SOCKET\b/g],
   ];
+  // The engine files behind the container module: importing them (types included) is a Docker dependency.
+  const ENGINE_FILES = new Set(['core/src/app-manager/DockerApi.ts', 'core/src/app-manager/ContainerRunner.ts']);
+  const inScope = (r) => /^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src)\//.test(r) && !/^core\/src\/runtimes\/container\//.test(r);
+  const sites = [];
   for (const f of files.values()) {
-    if (!/^(core\/src|shell\/(src\/lib|src\/pages\/api|server)|aura-cli\/src)\//.test(f.rel) || /^core\/src\/runtimes\/container\//.test(f.rel)) continue;
+    if (!inScope(f.rel)) continue;
     const code = stripComments(readFileSync(f.path, 'utf8'));
     for (const [kind, re] of KINDS) {
       let n = 0;
-      for (const m of code.matchAll(re)) add('kernel-docker-call-site', `${f.rel} -> ${kind} #${++n}`, { from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `${m[0]}: a new direct Docker dependency in the kernel; go through the container runtime (ARI) or a reviewed bootstrap interface` });
+      for (const m of code.matchAll(re)) sites.push({ key: `${f.rel} -> ${kind} #${++n}`, from: f.rel, line: code.slice(0, m.index).split('\n').length, detail: `${m[0]}: a new direct Docker dependency in the kernel; go through the container runtime (ARI) or a reviewed bootstrap interface` });
+    }
+    let n = 0;
+    for (const e of edges) {
+      if (e.from !== f.rel || !e.to || !ENGINE_FILES.has(e.to) || ENGINE_FILES.has(f.rel)) continue;
+      sites.push({ key: `${f.rel} -> engine-import #${++n}`, from: f.rel, line: e.line, detail: `${e.type ? 'type-only ' : ''}import of ${e.to}: the Docker engine files are the container runtime's; take a handed-in port or an ARI group` });
     }
   }
+  for (const s of sites) {
+    const allow = KERNEL_DOCKER_ALLOW.find((a) => a.file === s.from);
+    if (allow && sites.filter((x) => x.from === s.from).length <= allow.maxSites) { kernelDockerAllowed.push({ ...s, allow }); continue; }
+    add('kernel-docker-call-site', s.key, { from: s.from, line: s.line, detail: allow ? `${s.detail} (over the ${allow.maxSites}-site cap of its KERNEL_DOCKER_ALLOW entry)` : s.detail });
+  }
+  for (const a of KERNEL_DOCKER_ALLOW) if (!flag('json') && !kernelDockerAllowed.some((x) => x.allow === a)) console.error(`  NOTE KERNEL_DOCKER_ALLOW ${a.file} has no site left: remove the entry`);
+}
+if (flag('report') && !flag('json')) {
+  for (const a of KERNEL_DOCKER_ALLOW) console.log(`kernel-docker-call-site: allowlisted (${a.class}) ${a.file}: ${kernelDockerAllowed.filter((x) => x.allow === a).length}/${a.maxSites} site(s), expires ${a.expires}`);
 }
 
 // ── baseline ────────────────────────────────────────────────────────────────

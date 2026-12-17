@@ -21,7 +21,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { brokerRunArgs, enterSpec } from '../dist/sessions/SessionBroker.js';
+import { enterSpec } from '../dist/sessions/SessionBroker.js';
+import { brokerRunArgs } from '../dist/runtimes/container/sessionBroker.js';
 import { createExecutionContexts } from '../dist/sessions/index.js';
 import { appJumpPermission } from '../dist/auth/GrantStore.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
