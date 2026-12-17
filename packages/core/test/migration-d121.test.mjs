@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import {
   DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, composeFilesOf, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
   scopedVolumeName, helperName,
-  holderContainerGone,
+  holderContainerGone, removeContainer, RM_GONE_POLLS,
 } from '../../../os/release/migrate-d121.mjs';
 
 const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
@@ -1031,4 +1031,79 @@ test('D121 upgrade floor (CLI plan): the target release tree\'s floor file appli
   writeFileSync(join(dir, F.FLOOR_FILE), '{"minFrom":"latest"}');
   assert.throws(() => F.treeFloor(dir), (e) => e.code === 'invalid-floor');
   assert.equal(F.treeFloor(join(dir, 'nothing')), null);
+});
+
+// C11 run 20261217-010427-vm6 (release-progress #17): R-a's `rm -f` of a `--rm` workload the daemon was already
+// auto-removing answered "removal of container … is already in progress"; R-a aborted, the journal stuck at rolling-back.
+const RACE = (id) => ({ status: 1, stdout: '', stderr: `Error response from daemon: removal of container ${id} is already in progress` });
+
+test('C12 removeContainer: "already in progress" / "No such container" count only once inspect proves it gone (bounded); anything else fails', async () => {
+  const fake = (rm, gone, { inspectErr = 'Error response from daemon: No such container: x' } = {}) => {
+    const st = { calls: [], sleeps: 0, inspects: 0 };
+    return { st, ops: {
+      sleep: async () => { st.sleeps++; },
+      docker: async (a) => {
+        st.calls.push(a.join(' '));
+        if (a[0] === 'rm') return rm;
+        if (a[0] === 'container' && a[1] === 'inspect') { st.inspects++; return st.inspects > gone ? { status: 1, stdout: '', stderr: inspectErr } : { status: 0, stdout: '[{}]', stderr: '' }; }
+        throw new Error(`unexpected ${a.join(' ')}`);
+      },
+    } };
+  };
+  // Removed: no inspect.
+  let f = fake({ status: 0, stdout: 'x', stderr: '' }, 0);
+  await removeContainer(f.ops, 'x', 'removing x');
+  assert.deepEqual(f.st.calls, ['rm -f x']);
+  // The race, still there twice, then gone: success after waiting.
+  f = fake(RACE('x'), 2);
+  await removeContainer(f.ops, 'x', 'removing x');
+  assert.equal(f.st.inspects, 3); assert.equal(f.st.sleeps, 2);
+  // No such container, gone at once.
+  f = fake({ status: 1, stdout: '', stderr: 'Error response from daemon: No such container: x' }, 0);
+  await removeContainer(f.ops, 'x', 'removing x');
+  // The race, but it never goes: fails after the bounded wait.
+  f = fake(RACE('x'), Infinity);
+  await assert.rejects(removeContainer(f.ops, 'x', 'removing x'), /removing x failed: .*already in progress.*not gone after/);
+  assert.equal(f.st.inspects, RM_GONE_POLLS + 1); assert.equal(f.st.sleeps, RM_GONE_POLLS);
+  // The race, but inspect cannot prove absence (a daemon error): fails, never assumed gone.
+  f = fake(RACE('x'), 0, { inspectErr: 'Cannot connect to the Docker daemon' });
+  await assert.rejects(removeContainer(f.ops, 'x', 'removing x'), /not gone after/);
+  // Any other rm error fails at once, no wait.
+  f = fake({ status: 1, stdout: '', stderr: 'Error response from daemon: cannot remove container: device or resource busy' }, 0);
+  await assert.rejects(removeContainer(f.ops, 'x', 'removing x'), /removing x failed: .*busy/);
+  assert.equal(f.st.inspects, 0);
+  // Without force the plain rm is used.
+  f = fake({ status: 0, stdout: '', stderr: '' }, 0);
+  await removeContainer(f.ops, 'x', 'removing x', { force: false });
+  assert.deepEqual(f.st.calls, ['rm x']);
+});
+
+test('C12 R-a: a new workload the daemon is already auto-removing (--rm race) is waited for; the journal reaches rolled-back. One that stays fails closed (rolling-back)', async () => {
+  for (const stays of [false, true]) {
+    const f = legacy();
+    const { dir, made } = setup(f);
+    assert.equal((await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts })).state, 'applied');
+    const real = f.ops.docker; let raced = 0;
+    f.ops.docker = (a, o) => {
+      // The daemon's auto-removal of a stopped --rm workload wins the race against R-a's rm -f.
+      if (a[0] === 'rm' && a.includes('-f') && a.at(-1).startsWith('ni') && !raced++) {
+        if (!stays) f.st.containers.delete(a.at(-1));
+        return RACE(a.at(-1));
+      }
+      return real(a, o);
+    };
+    if (stays) {
+      await assert.rejects(rollback(dir, { id: made.id, ops: f.ops, ...opts }), /already in progress.*not gone after/);
+      const jf = JSON.parse(readFileSync(join(dir, MIGRATION_DIR, `${made.id}.json`), 'utf8'));
+      assert.equal(jf.state, 'rolling-back', 'fail closed: resumable');
+      f.ops.docker = real; // the daemon finished; a second R-a completes
+      assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+    } else {
+      assert.equal((await rollback(dir, { id: made.id, ops: f.ops, ...opts })).state, 'rolled-back');
+    }
+    assert.equal(raced >= 1, true, 'the race was exercised');
+    assert.equal([...f.st.containers.keys()].some((id) => id.startsWith('ni')), false, 'no new workload left');
+    assert.equal(f.st.containers.get('shell0').running, true, 'the legacy shell runs again');
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
