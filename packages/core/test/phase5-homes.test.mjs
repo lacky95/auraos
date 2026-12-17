@@ -683,6 +683,43 @@ test("5-main (VM finding): <data>/aura/secrets is 0700, also when a first writer
   assert.equal(mode(join(c, "aura", "secrets")), 0o700, "repaired with the key already there");
 });
 
+test("C13 P5: boot repairs exactly a pre-fix 0700 state dir <data>/aura to 0755; anything else is left as it is", async () => {
+  const { repairStateDirMode } = await import("../dist/system/privateDir.js");
+  const { mkdtempSync, mkdirSync, statSync, chmodSync, symlinkSync, lstatSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const mode = (p) => statSync(p).mode & 0o7777;
+  const me = process.getuid();
+  const mk = (m) => { const d = mkdtempSync(join(tmpdir(), "aura-statedir-")); mkdirSync(join(d, "aura", "secrets"), { recursive: true, mode: 0o700 }); chmodSync(join(d, "aura"), m); return d; };
+  // The pre-fix shape (installer write-data: recursive 0700 mkdir of secrets/): repaired, the secrets dir stays 0700.
+  const pre = mk(0o700);
+  assert.equal(repairStateDirMode(pre, me), "repaired");
+  assert.equal(mode(join(pre, "aura")), 0o755);
+  assert.equal(mode(join(pre, "aura", "secrets")), 0o700, "only the state dir itself changes");
+  assert.equal(repairStateDirMode(pre, me), "unchanged", "idempotent");
+  // Another mode is the operator's: never touched (neither narrowed nor widened).
+  for (const m of [0o755, 0o711, 0o750, 0o1700]) {
+    const d = mk(m);
+    assert.equal(repairStateDirMode(d, me), "unchanged", m.toString(8));
+    assert.equal(mode(join(d, "aura")), m, m.toString(8));
+  }
+  // Another owner than the expected one (root on the shell): left as it is.
+  const other = mk(0o700);
+  assert.equal(repairStateDirMode(other, me + 1), "unchanged");
+  assert.equal(mode(join(other, "aura")), 0o700);
+  // A link in place of the state dir is never followed, its target never changed.
+  const target = mk(0o700);
+  const linked = mkdtempSync(join(tmpdir(), "aura-statedir-link-"));
+  symlinkSync(join(target, "aura"), join(linked, "aura"));
+  assert.equal(repairStateDirMode(linked, me), "unchanged");
+  assert.equal(lstatSync(join(linked, "aura")).isSymbolicLink(), true);
+  assert.equal(mode(join(target, "aura")), 0o700, "the link target is untouched");
+  // No state dir (a fresh volume before the first write): nothing created.
+  const empty = mkdtempSync(join(tmpdir(), "aura-statedir-none-"));
+  assert.equal(repairStateDirMode(empty, me), "unchanged");
+  assert.throws(() => statSync(join(empty, "aura")));
+});
+
 // ─── fresh install (R1.1, owner 2026-11-29): generic home provisioning ───
 // A fresh install's first boot must leave the owner a Terminal with no host
 // command: the Private Home is born as its user's mapped uid:gid (D70), never

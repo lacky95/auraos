@@ -1,5 +1,5 @@
-import { chmodSync, mkdirSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
 /**
  * A directory only its owner (the shell, root) may enter, such as
@@ -16,4 +16,30 @@ export function ensurePrivateDir(dir: string): void {
   try {
     if ((statSync(dir).mode & 0o077) !== 0) chmodSync(dir, 0o700);
   } catch { /* the write that follows reports a real problem */ }
+}
+
+/**
+ * Boot repair of the state dir `<data>/aura` for installs made before the installer created it 0755 (C13 P5,
+ * fix/c13-data-aura-mode): install.sh's write-data made its first child (secrets/, infra/import) with a recursive
+ * 0700 mkdir, which created `<data>/aura` itself 0700 on a fresh data volume (Normal layout). The owner's home
+ * seed runs as the owner's uid (sessions/homeSeed.ts seedHomeAs) and cannot traverse it: "could not seed
+ * AGENTS.md into /data/aura/home/<id>: EACCES". The homes root's parents are meant to be traversable (HomeResolver:
+ * root-owned 0711 parents); the Developer layout's state dir is 0755 (os/boot.sh creates it first).
+ *
+ * Narrow on purpose: only that exact pre-fix shape changes, a real directory (no link) owned by `ownerUid`
+ * (root) with mode exactly 0700, which becomes 0755 through its own descriptor. Any other mode or owner, a link
+ * or a missing dir is left as it is. Never throws; returns what it did (`repaired` is logged by the caller).
+ */
+export function repairStateDirMode(dataDir: string, ownerUid = 0): 'repaired' | 'unchanged' | 'failed' {
+  const dir = join(dataDir, 'aura');
+  let fd: number;
+  try { fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); } catch { return 'unchanged'; }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isDirectory() || st.uid !== ownerUid || (st.mode & 0o7777) !== 0o700) return 'unchanged';
+    fchmodSync(fd, 0o755);
+    return 'repaired';
+  } catch {
+    return 'failed';
+  } finally { closeSync(fd); }
 }
