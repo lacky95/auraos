@@ -13,12 +13,17 @@ import { INFRA_ROOT } from '../../infra/types.js';
 /** NO_PROXY/no_proxy with this workload's own internal names (its container, its sidecars). */
 export function infraEnvFor(infra: InfraSpawnView | null | undefined, noProxyExtra: readonly string[] = []): Record<string, string> {
   if (!infra) return {};
-  const env = { ...infra.env };
+  return withNoProxy(infra.env, noProxyExtra);
+}
+
+/** `env` with `extra` added (de-duplicated) to the NO_PROXY/no_proxy it already has; keys it lacks stay absent. */
+export function withNoProxy(env: Readonly<Record<string, string>>, extra: readonly string[]): Record<string, string> {
+  const out = { ...env };
   for (const k of ['NO_PROXY', 'no_proxy']) {
-    if (env[k] === undefined || !noProxyExtra.length) continue;
-    env[k] = [...new Set([...env[k]!.split(',').filter(Boolean), ...noProxyExtra])].join(',');
+    if (out[k] === undefined || !extra.length) continue;
+    out[k] = [...new Set([...out[k]!.split(',').filter(Boolean), ...extra])].join(',');
   }
-  return env;
+  return out;
 }
 
 /** Container: the read-only render at /etc/aura/infra (a subpath of the app-data volume). */

@@ -8,7 +8,7 @@ import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
 import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
-import { containerDnsArgs, containerInfraArgs, containerInfraMount, infraEnvFor } from '../runtimes/index.js';
+import { containerDnsArgs, containerInfraArgs, containerInfraMount, infraEnvFor, withNoProxy } from '../runtimes/index.js';
 import { infraNoProxyExtra, infraSpawnView } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
@@ -390,6 +390,11 @@ function builderName(kind: 'build' | 'provision', appId: string, scope: string |
 }
 
 /** A session host's own user, from its label (stream T2): the session launcher's target check. */
+/** A URL's hostname, or '' when it does not parse. */
+function hostOf(url: string): string {
+  try { return new URL(url).hostname; } catch { return ''; }
+}
+
 function sessionHostTarget(label: string | undefined): { sessionHostUid?: number } {
   const uid = Number(/^(\d+):\d+$/.exec(label ?? '')?.[1] ?? 0);
   return uid > 0 ? { sessionHostUid: uid } : {};
@@ -714,7 +719,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // A non-root app (stream A): its passwd and group, mounted read-only.
     if (isNonRootIdentity(ctx.identity)) writeIdentityFiles(this.dataDir, instanceId, ctx.identity, ctx.installationId ?? null);
     const args = this.buildDockerArgs(instanceId, appId, port, manifest, hostname, ctx, contextVolumes, term);
-    const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx);
+    const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx, term);
     console.log(`[ContainerRunner] Spawning ${name} (app=${appId}) on port ${port}`);
 
     // Use spawnSync (not execSync with a joined string) so multi-word args
@@ -1103,7 +1108,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       '-e', `APP_INSTANCE_ID=${instanceId}`,
       '-e', `APP_PORT=${port}`,
       // A Terminal reaches the shell over its private network (spawn/networkArgs.ts, D89 B8).
-      '-e', `OS_API_BASE=${containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname, shellName: this.shellName() })}`,
+      '-e', `OS_API_BASE=${this.containerOsApiBase(term)}`,
       '-e', `AURA_LAYER_TAG=[ctnr]`,
       // prod = start from the app's build (it matches the sources), dev =
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
@@ -1188,14 +1193,24 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * granted, stream C); then the owner's installation settings (D117.8); last the instance token, the bearer for the
    * token-gated OS routes, so a Context key of that name can't replace it.
    */
-  private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext): string[] {
+  private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext, term: TermNetwork | null = null): string[] {
+    // The host of the OS_API_BASE this container gets: a Terminal's names the shell on its private network
+    // (`<shell>.<term net>`), which the rendered NO_PROXY does not cover; without it every call to its own
+    // shell would go to the proxy (de-dup in infraEnvFor: `aura-shell` adds nothing new).
+    const base = term ? this.containerOsApiBase(term) : this.osApiBase;
+    const shellHost = [new URL(base).hostname];
     return envFileLines([
-      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name))])),
+      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name)), ...shellHost])),
       ...Object.entries(ctx.contextEnv ?? {}),
       // D117.8: the owner's installation settings (type-review), after every value the app or its user controls.
       ...Object.entries(ctx.installationEnv ?? {}),
       ...(ctx.instanceToken ? [['AURA_INSTANCE_TOKEN', ctx.instanceToken.token] as const] : []),
     ]);
+  }
+
+  /** The OS_API_BASE this container gets: a Terminal reaches the shell over its private network (spawn/networkArgs.ts, D89 B8). */
+  private containerOsApiBase(term: TermNetwork | null): string {
+    return containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname, shellName: this.shellName() });
   }
 
   private resolveEntrypoint(appDir: string, appId: string, manifest: AppManifest): string[] {
@@ -2039,8 +2054,11 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       const at = kv.indexOf('=');
       if (at > 0 && SESSION_APP_ENV.has(kv.slice(0, at))) env[kv.slice(0, at)] = kv.slice(at + 1);
     }
+    // The session's NO_PROXY (the kernel's, from the start's infra view) covers the container's own name and
+    // the OS_API_BASE it inherits, as the container's does (buildDockerEnvFile; sidecar aliases not repeated).
+    const own = [instanceAlias(instanceId), ...(env['OS_API_BASE'] ? [hostOf(env['OS_API_BASE'])] : [])].filter(Boolean);
     return broker.openSession({
-      ...spec, env: { ...env, ...spec.env }, cwd: spec.cwd ?? `/workspace/apps/${c.appId}`,
+      ...spec, env: withNoProxy({ ...env, ...spec.env }, own), cwd: spec.cwd ?? `/workspace/apps/${c.appId}`,
     }, { containerId: info.Id, pid: info.State.Pid, ...sessionHostTarget(info.Config?.Labels?.[SESSION_IDENTITY_LABEL]) }, onOutput);
   }
 

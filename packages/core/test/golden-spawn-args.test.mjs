@@ -217,7 +217,7 @@ async function containerArgv(fx) {
   const instanceId = `${m.id}-1`;
   const ctx = { appDir, instanceDataDir: join(dataDir, 'scopes', 'users', 'default', 'apps', m.id, instanceId), contextEnv: { ...fx.contextEnv }, ...fx.ctx };
   const argv = runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, fx.volumes, fx.term ?? null);
-  return norm(withEnvFile(noSocket(argv), runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx)));
+  return norm(withEnvFile(noSocket(argv), runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, fx.term ?? null)));
 }
 
 /** The argv as docker gets it (envFile.ts): `--env-file` after the subcommand, recorded as the file's lines. */
@@ -405,6 +405,19 @@ function normalRunner() {
   }
 }
 
+test('C13 P4: the env file of a Terminal on a network the shell\'s host policy refuses adds nothing to NO_PROXY', () => {
+  const runner = owned(new ContainerRunner(opts));
+  const fx = FIXTURES.find((f) => f.name === 'system-terminal-private-network');
+  const m = manifest(fx.manifest);
+  const instanceId = `${m.id}-1`;
+  const infra = { digest: 'd', subpath: 'aura/infra/generated/abc', env: { NO_PROXY: 'localhost', no_proxy: 'localhost' } };
+  const ctx = { appDir: fx.appDir, instanceDataDir: join(dataDir, 'inst-p4'), contextEnv: {}, ...fx.ctx, infra };
+  const env = (term) => runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, term);
+  const unsafe = env({ name: 'aura-term-default', subnet: '172.30.0.0/16' });
+  assert.deepEqual(unsafe, env(null), 'a legacy/foreign network name keeps the plain base: same NO_PROXY as no network');
+  assert.notDeepEqual(env(fx.term), unsafe, 'a host-safe one adds its <shell>.<network> host');
+});
+
 test('Normal layout: container and build argv match golden/spawn-args-normal.json; the release is only ever read-only', () => {
   const runner = normalRunner();
   const out = {};
@@ -415,7 +428,7 @@ test('Normal layout: container and build argv match golden/spawn-args-normal.jso
     const instanceId = `${m.id}-1`;
     const ctx = { appDir, instanceDataDir: join(dataDir, 'scopes', 'users', 'default', 'apps', m.id, instanceId), contextEnv: { ...fx.contextEnv }, ...fx.ctx };
     out[name] = norm(withEnvFile(noSocket(runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, fx.volumes, fx.term ?? null)),
-      runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx)));
+      runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, fx.term ?? null)));
   }
   const buildDir = join(dataDir, 'scopes', 'users', 'default', 'apps', 'io.golden.build');
   mkdirSync(buildDir, { recursive: true });

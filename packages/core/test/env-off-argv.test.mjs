@@ -210,3 +210,50 @@ test('OS sidecar create, seed and exec: no canary in any argv; each env file is 
     assert.ok(!fs.existsSync(c.envFile.path), `${c.args[0]}: the env file is removed after the call`);
   }
 });
+
+test('C13 P4: a Terminal on its private network gets its own OS_API_BASE host in NO_PROXY/no_proxy (else its shell calls go to the proxy)', () => {
+  const runner = new ContainerRunner(opts);
+  runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
+  const fx = START_FIXTURES.find((f) => f.name === 'system-terminal-session-user');
+  const m = AppManifestSchema.parse({ name: 'Canary', version: '1.0.0', ...fx.manifest });
+  const instanceId = `${m.id}-1`;
+  const term = { name: 'aura-6cd3d3e7-term-default', subnet: '172.30.0.0/16' };
+  const infra = { digest: 'd', subpath: 'aura/infra/generated/abc', env: { HTTPS_PROXY: `http://${INFRA}:3128`, NO_PROXY: 'localhost', no_proxy: 'localhost' } };
+  const ctx = { appDir: fx.appDir, instanceDataDir: join(dataDir, 'inst-p4'), ...fx.ctx, infra };
+  const argv = runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, [], term);
+  const base = argv.find((a) => a.startsWith('OS_API_BASE=')).slice('OS_API_BASE='.length);
+  const host = new URL(base).hostname;
+  assert.equal(host, 'aura-6cd3d3e7-shell.aura-6cd3d3e7-term-default');
+  const lines = runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, term);
+  for (const k of ['NO_PROXY', 'no_proxy']) {
+    const v = lines.find((l) => l.startsWith(`${k}=`)).slice(k.length + 1).split(',');
+    assert.ok(v.includes(host), `${k} covers the Terminal's OS_API_BASE host: ${v}`);
+    assert.ok(v.includes(`aura-${instanceId}`) && v.includes('localhost'), `${k} keeps the render and the container name`);
+  }
+  // Without a private network (or on one whose name the shell's host policy refuses) the base is the plain
+  // one: its host (a non-default AURA_SHELL_HOSTNAME too) is covered, nothing else is added.
+  const plain = `NO_PROXY=localhost,aura-${instanceId},canary-shell`;
+  assert.equal(runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, null).find((l) => l.startsWith('NO_PROXY=')), plain);
+  assert.equal(runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, { name: 'aura-term-default', subnet: '172.30.0.0/16' }).find((l) => l.startsWith('NO_PROXY=')), plain);
+});
+
+test('C13 P4: a session in a Terminal (jump/exec) gets a NO_PROXY covering the OS_API_BASE it inherits and the container name', async () => {
+  const runner = new ContainerRunner(opts);
+  runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
+  const id = 'com.aura.terminal-1';
+  runner.containers.set(id, { containerId: 'c1', appId: 'com.aura.terminal', port: 4001, logTail: null, pid: 0, exitCb: null, expectingKill: false });
+  runner.ownsInstanceContainer = () => true;
+  const host = 'aura-6cd3d3e7-shell.aura-6cd3d3e7-term-default';
+  const opened = [];
+  runner.sessionBroker = () => ({
+    engine: { containerInspect: async () => ({ Id: 'c1', State: { Running: true, Pid: 7 }, Config: { Env: [`OS_API_BASE=http://${host}:3000`, 'NO_PROXY=stale'], Labels: {} } }) },
+    broker: { openSession: async (spec) => { opened.push(spec); return { ok: true }; } },
+  });
+  await runner.openSession(id, { argv: ['sh'], env: { HTTPS_PROXY: `http://${INFRA}:3128`, NO_PROXY: 'localhost,canary-shell', no_proxy: 'localhost' } }, () => {});
+  assert.equal(opened[0].env.OS_API_BASE, `http://${host}:3000`);
+  assert.equal(opened[0].env.NO_PROXY, `localhost,canary-shell,aura-${id},${host}`);
+  assert.equal(opened[0].env.no_proxy, `localhost,aura-${id},${host}`);
+  // No infra (no NO_PROXY in the session's env): nothing is added.
+  await runner.openSession(id, { argv: ['sh'], env: {} }, () => {});
+  assert.ok(!('NO_PROXY' in opened[1].env) && !('no_proxy' in opened[1].env));
+});
