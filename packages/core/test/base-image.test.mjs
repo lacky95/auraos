@@ -9,11 +9,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { BaseImage, parseBuildStep } from '../dist/builds/BaseImage.js';
+import { BaseImage, infraBuildFlags, parseBuildStep } from '../dist/builds/BaseImage.js';
 
 function setup({ present = false, results = [0] } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'base-image-'));
@@ -145,4 +145,92 @@ test('satisfiesNode: npm-style ranges; one table with the release builder\'s cop
   if (!existsSync(builder)) return;
   const other = await import(builder.href);
   for (const [v, r] of table) assert.equal(other.satisfiesNode(v, r), satisfiesNode(v, r), `builder copy differs: ${v} ${r}`);
+});
+
+// ── D94: the fallback build gets the release build's infrastructure inputs (C15 #27b gap) ──
+
+const INPUTS = {
+  digest: 'sha256:abc', env: { HTTPS_PROXY: 'http://proxy.corp.test:3128' }, caBundle: null, gitConfig: null,
+  buildArgs: { DOCKER_IO_REGISTRY: 'mirror.corp.test/dockerhub' },
+  secrets: { infra_proxy: '/data/aura/infra/run/r/infra_proxy', infra_npmrc: '/data/aura/infra/run/r/infra_npmrc' },
+  publicContext: '/data/aura/infra/generated/x',
+  network: {
+    view: { v: 1, servers: [], search: [], hosts: [] }, restricted: true,
+    shares: { 'release-image': { apply: { servers: [], search: [], hosts: [{ name: 'mirror.corp.test', ip: '10.0.0.5' }] }, verify: { servers: [], search: [], hosts: [] } } },
+  },
+};
+
+test('infraBuildFlags: the release builder\'s flags (args, secret mounts, named context, host mappings), no env or secret values', () => {
+  const f = infraBuildFlags(INPUTS);
+  assert.deepEqual(f, [
+    '--build-arg', 'DOCKER_IO_REGISTRY=mirror.corp.test/dockerhub',
+    '--secret', 'id=infra_npmrc,src=/data/aura/infra/run/r/infra_npmrc',
+    '--secret', 'id=infra_proxy,src=/data/aura/infra/run/r/infra_proxy',
+    '--build-context', 'aura-infra-public=/data/aura/infra/generated/x',
+    '--add-host', 'mirror.corp.test:10.0.0.5',
+  ]);
+  assert.ok(!f.some((x) => /proxy\.corp\.test|HTTPS_PROXY/.test(x)), 'the env is not a build arg');
+  assert.deepEqual(infraBuildFlags({ ...INPUTS, buildArgs: {}, secrets: {}, publicContext: null, network: null }), []);
+});
+
+test('infraBuildFlags: a refused release-image share, or name resolution without one, throws (fail closed)', () => {
+  const refused = { ...INPUTS, network: { ...INPUTS.network, shares: { 'release-image': { ...INPUTS.network.shares['release-image'], refused: { code: 'infra-hosts-x', message: 'no', fix: 'fix it' } } } } };
+  assert.throws(() => infraBuildFlags(refused), /infra-hosts-x/);
+  assert.throws(() => infraBuildFlags({ ...INPUTS, network: { ...INPUTS.network, shares: {} } }), /release-image share/);
+});
+
+function infraSetup(prepare) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'base-image-infra-'));
+  const dockerfile = join(dataDir, 'Dockerfile');
+  writeFileSync(dockerfile, 'FROM node:22 AS aura-base\n');
+  let exists = false;
+  const seen = { builds: 0, extra: null, dirAtBuild: null, runIds: [] };
+  const deps = {
+    exists: () => exists,
+    build: async (_i, _d, onLine, extra) => { seen.builds++; seen.extra = extra; seen.dirAtBuild = seen.dir ? existsSync(seen.dir) : null; onLine('#5 [aura-base 1/1] RUN true'); exists = true; return 0; },
+  };
+  const infra = prepare && (async (runId) => { seen.runIds.push(runId); return prepare(dataDir, seen); });
+  return { base: new BaseImage({ dataDir, dockerfile, image: 'aura-base-test', deps, ...(infra ? { infra } : {}) }), seen, dataDir };
+}
+
+test('fallback build with an infrastructure config: the flags reach docker, the secret dir is gone afterwards', async () => {
+  const { base, seen, dataDir } = infraSetup((d, seen) => {
+    seen.dir = join(d, 'run', 'r1');
+    mkdirSync(seen.dir, { recursive: true });
+    writeFileSync(join(seen.dir, 'infra_proxy'), 'secret');
+    return { dir: seen.dir, inputs: INPUTS };
+  });
+  await base.ensure();
+  assert.equal(base.current.phase, 'ready');
+  assert.deepEqual(seen.extra, infraBuildFlags(INPUTS));
+  assert.equal(seen.dirAtBuild, true, 'the secret files exist while docker builds');
+  assert.equal(existsSync(seen.dir), false, 'and are removed when the build ends');
+  assert.match(seen.runIds[0], /^[A-Za-z0-9._-]{1,80}$/, 'a run id releaseBuildInfra accepts');
+  const log = readFileSync(join(dataDir, 'aura', 'first-boot', 'base-image.log'), 'utf8');
+  assert.match(log, /D94 infrastructure inputs sha256:abc: 2 secret\(s\)/);
+  assert.ok(!log.includes('secret\n'), 'no secret value in the log');
+});
+
+test('fallback build without a config (null inputs) or without a preparer: no extra flags', async () => {
+  const a = infraSetup(() => null);
+  await a.base.ensure();
+  assert.deepEqual(a.seen.extra, []);
+  const b = infraSetup(null);
+  await b.base.ensure();
+  assert.deepEqual(b.seen.extra, []);
+});
+
+test('fallback build: inputs that cannot be prepared fail it without building (never a build without them)', async () => {
+  const { base, seen } = infraSetup(() => { const e = new Error('the security policy can\'t be read'); throw e; });
+  await assert.rejects(base.ensure(), /infrastructure inputs could not be prepared: the security policy/);
+  assert.equal(seen.builds, 0);
+  assert.equal(base.current.phase, 'failed');
+  const r = infraSetup((d, seen) => {
+    seen.dir = join(d, 'run', 'r2');
+    mkdirSync(seen.dir, { recursive: true });
+    return { dir: seen.dir, inputs: { ...INPUTS, network: { ...INPUTS.network, shares: {} } } };
+  });
+  await assert.rejects(r.base.ensure(), /release-image share/);
+  assert.equal(r.seen.builds, 0);
+  assert.equal(existsSync(r.seen.dir), false, 'a refused build removes its secret dir too');
 });

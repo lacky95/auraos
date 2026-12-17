@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, rmSync, statSync, openSync, readSync, closeSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /**
@@ -27,12 +27,21 @@ import { dirname, join } from 'node:path';
  * as the self-updater's job files); `onChange()` listeners get every state
  * change — the shell turns them into a notification.
  *
+ * D94: with an infrastructure config the build gets the same inputs as the
+ * release builder's image build (infra/build.ts `releaseBuildInfra`, rendered
+ * to Docker flags by `infraBuildFlags`, the twin of os/release/builder.mjs):
+ * the build args, the BuildKit secret files (secret mounts only, never args,
+ * env or layers), the named context `aura-infra-public` and the release-image
+ * host mappings. Inputs that can't be prepared fail the build (fail closed);
+ * the run dir with the secret files is removed when the build ends.
+ *
  * Present means usable: the image's Node must satisfy the root `engines.node`
  * (Phase 6 G, nodeRequirement.ts). A stale image is rebuilt like a missing
  * one; still stale after the build, it fails with both versions named.
  */
 import { nodeMismatch, requiredNodeNextTo } from './nodeRequirement.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from './timeouts.js';
+import type { BuildInfraInputs } from '../infra/types.js';
 
 export const BASE_IMAGE = process.env['AURA_BASE_IMAGE'] ?? 'aura-base';
 export const BASE_IMAGE_TARGET = 'aura-base';
@@ -79,8 +88,28 @@ export interface BaseImageDeps {
   exists(image: string): boolean;
   /** The image's Node version (read, never run); null or absent: unknown, not checked. */
   nodeVersion?(image: string): string | null;
-  /** Run the build; call `onLine` per output line; resolve with the exit code. */
-  build(image: string, dockerfile: string, onLine: (line: string) => void): Promise<number>;
+  /** Run the build; call `onLine` per output line; resolve with the exit code. `extra`: the D94 flags (infraBuildFlags). */
+  build(image: string, dockerfile: string, onLine: (line: string) => void, extra?: readonly string[]): Promise<number>;
+}
+
+/**
+ * The D94 inputs as `docker buildx build` flags, exactly as os/release/builder.mjs renders them for
+ * its image build: `--build-arg` per build arg, `--secret id=…,src=…` per secret file, the named
+ * context `aura-infra-public`, and `--add-host` per host mapping of the `release-image` share. A
+ * refused share, or name resolution without that share, throws (D94-DNS-1, fail closed).
+ */
+export function infraBuildFlags(inputs: BuildInfraInputs): string[] {
+  const args: string[] = [];
+  for (const [k, v] of Object.entries(inputs.buildArgs)) args.push('--build-arg', `${k}=${v}`);
+  for (const sid of Object.keys(inputs.secrets).sort()) args.push('--secret', `id=${sid},src=${inputs.secrets[sid as keyof typeof inputs.secrets]}`);
+  if (inputs.publicContext) args.push('--build-context', `aura-infra-public=${inputs.publicContext}`);
+  if (inputs.network) {
+    const share = inputs.network.shares['release-image'];
+    if (!share) throw new Error('the build\'s name resolution has no release-image share: rebuild its inputs');
+    if (share.refused) throw new Error(`${share.refused.message}: ${share.refused.fix} (${share.refused.code})`);
+    for (const h of share.apply.hosts) args.push('--add-host', `${h.name}:${h.ip}`);
+  }
+  return args;
 }
 
 const defaultDeps: BaseImageDeps = {
@@ -96,7 +125,7 @@ const defaultDeps: BaseImageDeps = {
     return line ? line.slice('NODE_VERSION='.length).trim() || null : null;
   },
 
-  build(image, dockerfile, onLine) {
+  build(image, dockerfile, onLine, extra = []) {
     return new Promise((resolve) => {
       if (spawnSync('docker', ['buildx', 'version'], { stdio: 'ignore', timeout: 15_000 }).status !== 0) {
         onLine('[aura] this shell image has no docker buildx plugin, and the aura-base stage needs BuildKit: rebuild on the host (docker compose up -d --build)');
@@ -104,7 +133,7 @@ const defaultDeps: BaseImageDeps = {
         return;
       }
       const child = spawn('docker', ['buildx', 'build', '--progress=plain', '--load', '-t', image, '--target', BASE_IMAGE_TARGET,
-        '-f', dockerfile, dirname(dockerfile)], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+        ...extra, '-f', dockerfile, dirname(dockerfile)], { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
       const timer = setTimeout(() => { onLine(`[aura] build timed out after ${BUILD_TIMEOUT_MS / 60_000} min`); child.kill('SIGKILL'); }, BUILD_TIMEOUT_MS);
       let buf = '';
       const feed = (d: Buffer) => {
@@ -131,6 +160,11 @@ export interface BaseImageOpts {
   dockerfile?: string;
   image?: string;
   deps?: BaseImageDeps;
+  /**
+   * D94: prepares this build's infrastructure inputs (the composition root passes infra/build.ts
+   * `releaseBuildInfra`); null without a config. `dir` holds the secret files and is removed after the build.
+   */
+  infra?: (runId: string) => Promise<{ dir: string; inputs: BuildInfraInputs } | null>;
 }
 
 export class BaseImage {
@@ -138,6 +172,7 @@ export class BaseImage {
   private readonly dir: string;
   private readonly dockerfile: string;
   private readonly deps: BaseImageDeps;
+  private readonly infra: BaseImageOpts['infra'];
   private state: BaseImageState;
   private inflight: Promise<void> | null = null;
   private readonly listeners = new Set<(s: BaseImageState) => void>();
@@ -147,6 +182,7 @@ export class BaseImage {
     this.dir = join(opts.dataDir, 'aura', 'first-boot');
     this.dockerfile = opts.dockerfile ?? '/workspace/Dockerfile';
     this.deps = opts.deps ?? defaultDeps;
+    this.infra = opts.infra;
     this.state = { image: this.image, phase: 'checking', progress: null };
   }
 
@@ -240,17 +276,37 @@ export class BaseImage {
       phase: 'building', progress: null, step: undefined, error: undefined, built: true,
       startedAt: new Date().toISOString(), finishedAt: undefined,
     });
+    // D94: the configured proxy, CA, mirrors and credentials, as for the release image build; never skipped silently.
+    let infra: { dir: string; inputs: BuildInfraInputs } | null = null;
+    let extra: string[] = [];
+    try {
+      infra = (await this.infra?.(`base-image-${Date.now()}`)) ?? null;
+      if (infra) extra = infraBuildFlags(infra.inputs);
+    } catch (err) {
+      if (infra) rmSync(infra.dir, { recursive: true, force: true });
+      await new Promise<void>((res) => log.end(res));
+      const error = `the build's infrastructure inputs could not be prepared: ${(err as Error).message || String(err)}`;
+      console.error(`[BaseImage] building ${this.image} refused: ${error}`);
+      this.set({ phase: 'failed', error, finishedAt: new Date().toISOString() });
+      throw new Error(error);
+    }
+    if (infra) log.write(`[aura] D94 infrastructure inputs ${infra.inputs.digest ?? '-'}: ${Object.keys(infra.inputs.secrets).length} secret(s), build args ${Object.keys(infra.inputs.buildArgs).join(',') || '-'}\n`);
     let last = '';
-    const code = await this.deps.build(this.image, this.dockerfile, (line) => {
-      log.write(`${line}\n`);
-      if (line.trim()) last = line.trim();
-      const s = parseBuildStep(line);
-      if (s) {
-        const text = s.text.length > MAX_STEP_TEXT ? `${s.text.slice(0, MAX_STEP_TEXT - 1)}…` : s.text;
-        // Step N starts now, so N-1 steps are done.
-        this.set({ progress: (s.n - 1) / s.of, step: `Step ${s.n} of ${s.of}: ${text}` });
-      }
-    });
+    let code: number;
+    try {
+      code = await this.deps.build(this.image, this.dockerfile, (line) => {
+        log.write(`${line}\n`);
+        if (line.trim()) last = line.trim();
+        const s = parseBuildStep(line);
+        if (s) {
+          const text = s.text.length > MAX_STEP_TEXT ? `${s.text.slice(0, MAX_STEP_TEXT - 1)}…` : s.text;
+          // Step N starts now, so N-1 steps are done.
+          this.set({ progress: (s.n - 1) / s.of, step: `Step ${s.n} of ${s.of}: ${text}` });
+        }
+      }, extra);
+    } finally {
+      if (infra) rmSync(infra.dir, { recursive: true, force: true });
+    }
     await new Promise<void>((res) => log.end(res));
     const finishedAt = new Date().toISOString();
     const stillStale = code === 0 && this.deps.exists(this.image) ? this.staleNode() : null;

@@ -10,6 +10,7 @@ import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
 import { containerDnsArgs, containerInfraArgs, containerInfraMount, infraEnvFor, withNoProxy } from '../runtimes/index.js';
 import { infraNoProxyExtra, infraSpawnView } from '../infra/index.js';
+import { releaseBuildInfra } from '../infra/build.js';
 import type { InfraSpawnView } from '../infra/types.js';
 import { envFileLines, withEnvFile, withEnvFileSync } from '../runtimes/index.js';
 import { containerNetworkArgs, containerNetworkEnv, containerShellBase, rawSocketArgs, terminalNetworkUser } from '../runtimes/index.js';
@@ -545,7 +546,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   public baseImage: Pick<BaseImage, 'whenReady'>;
 
   constructor(opts: SandboxRunnerOpts) {
-    this.baseImage    = new BaseImage({ dataDir: opts.dataDir });
+    this.baseImage    = new BaseImage({ dataDir: opts.dataDir, infra: (runId) => releaseBuildInfra({ runId, dataDir: opts.dataDir }) });
     this.toolchainDir = opts.toolchainDir;
     this.appsDir      = opts.appsDir;
     this.dataDir      = opts.dataDir;
