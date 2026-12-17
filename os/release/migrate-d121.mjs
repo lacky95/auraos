@@ -311,9 +311,11 @@ export async function removeContainer(ops, ref, what, { force = true } = {}) {
   let last = '';
   for (let i = 0; i <= RM_GONE_POLLS; i++) {
     if (i) await ops.sleep(RM_POLL_MS);
-    const q = await ops.docker(['container', 'inspect', ref]);
+    // Each probe bounded too (a hung daemon never stretches the wait past RM_GONE_POLLS × (RM_POLL_MS + 30 s)).
+    const q = await ops.docker(['container', 'inspect', ref], { timeoutMs: 30_000 });
     if (q.status !== 0 && /no such (container|object)/i.test(`${q.stderr ?? ''}`)) return;
-    last = q.status === 0 ? 'still present' : (q.stderr || q.stdout || '').trim().slice(0, 200);
+    if (q.status === 0) { let s = '?'; try { s = JSON.parse(q.stdout)[0]?.State?.Status ?? '?'; } catch { /* unreadable */ } last = `still present, status ${s}`; }
+    else last = (q.stderr || q.stdout || '').trim().slice(0, 200);
   }
   throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().slice(0, 200)}; not gone after ${RM_GONE_POLLS * RM_POLL_MS / 1000} s (${last})`);
 }
