@@ -107,9 +107,10 @@ export function provisionShell(runtime: 'astro' | 'raw', opts: { builder?: boole
     ? `    # The builder (P5-3): install with the package manager the lockfile
     # belongs to. A pnpm project installed by npm resolves from scratch and can
     # miss platform-specific optional deps (npm/cli#4828, e.g. rollup's native
-    # binary). pnpm isn't in the base image, so fall back to npx, pinned: the
-    # exact version package.json's "packageManager" names, else the platform's
-    # own (the OS package.json). Fail closed (8.SR M-C, D117 "no silent
+    # binary). pnpm runs at the exact version package.json's "packageManager"
+    # names, else the platform's own (the OS package.json): the image's pnpm
+    # (aura-base ships one since owner C14 C2) only when it is that version,
+    # else npx pinned to it. Fail closed (8.SR M-C, D117 "no silent
     # fallbacks"): a lockfile is installed as locked or not at all, never
     # re-resolved, and never with pnpm@latest.
     if [ -f pnpm-lock.yaml ]; then
@@ -121,7 +122,7 @@ export function provisionShell(runtime: 'astro' | 'raw', opts: { builder?: boole
         echo "[\${APP_ID:-app}] dependency-package-manager: no exact pnpm version to install pnpm-lock.yaml with (packageManager '\${PNPM_SPEC:-none}'): name one in package.json, e.g. \\"packageManager\\": \\"pnpm@10.0.0\\". Nothing was installed." >&2
         exit 1
       fi
-      if command -v pnpm >/dev/null; then PNPM="pnpm"; else PNPM="npx --yes $PNPM_SPEC"; fi
+      if command -v pnpm >/dev/null && [ "pnpm@$(pnpm --version 2>/dev/null)" = "$PNPM_SPEC" ]; then PNPM="pnpm"; else PNPM="npx --yes $PNPM_SPEC"; fi
       # An app with no pnpm-workspace.yaml of its own would resolve upward to
       # the OS workspace file mounted at /workspace and fail on its lockfile.
       PNPM_SCOPE=""

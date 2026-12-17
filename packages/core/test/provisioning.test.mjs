@@ -186,11 +186,13 @@ test('an app without its own pnpm workspace does not install into the OS workspa
 });
 
 // ── install scripts run only in the builder (option C, R1 P5-3) ──────────
+/** Each stub answers `--version` (not logged) with STUB_PNPM_VERSION, default 10.4.1: the image's pnpm version. */
+const PNPM_VERSION_STUB = 'if [ "$1" = --version ]; then echo "${STUB_PNPM_VERSION:-10.4.1}"; exit 0; fi\n';
 /** A stand-in toolchain logging every call to calls.log; npm/pnpm/npx "install" astro. */
 function stubs() {
   const bin = mkdtempSync(join(tmpdir(), 'aura-prov-bin-'));
   for (const tool of ['npm', 'pnpm', 'npx']) {
-    writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> calls.log\nmkdir -p node_modules/.bin && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro\n`);
+    writeFileSync(join(bin, tool), `#!/bin/sh\n${PNPM_VERSION_STUB}echo "${tool} $*" >> calls.log\nmkdir -p node_modules/.bin && : > node_modules/.bin/astro && chmod +x node_modules/.bin/astro\n`);
     chmodSync(join(bin, tool), 0o755);
   }
   writeFileSync(join(bin, 'aura'), '#!/bin/sh\necho "aura $*" >> calls.log\nmkdir -p node_modules/@aura/app-sdk\n');
@@ -232,12 +234,22 @@ test('the builder runs the same block with install scripts (npm, or pnpm for a p
   assert.equal(pmCalls(p), 'pnpm install --ignore-workspace --frozen-lockfile --config.strict-dep-builds=false');
 });
 
+test('the builder uses the image\'s pnpm only at the exact packageManager version, else npx pinned to it (owner C14 C2)', () => {
+  const sh = builderProvisionShell('astro').replace(/^aura\(\) .*$/m, '');
+  for (const [image, want] of [['10.4.1', /^pnpm install /], ['12.18.0', /^npx --yes pnpm@10\.4\.1 install /]]) {
+    const p = appDir({ name: `img${image}`, dependencies: { astro: '^7' }, packageManager: 'pnpm@10.4.1' });
+    writeFileSync(join(p, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    runShell(sh, p, { STUB_PNPM_VERSION: image });
+    assert.match(pmCalls(p), want, `image pnpm ${image}`);
+  }
+});
+
 // ── 8.SR M-C: a lockfile installs as locked or not at all; pnpm pinned, never @latest ──
 /** The builder block over stubs; `fail` names the stub tools that exit 1 (a lockfile drift); `pnpm` false: none on PATH. */
 function builderRun(d, { fail = [], pnpm = true } = {}) {
   const bin = stubs();
   if (!pnpm) rmSync(join(bin, 'pnpm'));
-  for (const tool of fail) writeFileSync(join(bin, tool), `#!/bin/sh\necho "${tool} $*" >> calls.log\necho ERR_PNPM_OUTDATED_LOCKFILE >&2\nexit 1\n`);
+  for (const tool of fail) writeFileSync(join(bin, tool), `#!/bin/sh\n${PNPM_VERSION_STUB}echo "${tool} $*" >> calls.log\necho ERR_PNPM_OUTDATED_LOCKFILE >&2\nexit 1\n`);
   return spawnSync('bash', ['-c', builderProvisionShell('astro').replace(/^aura\(\) .*$/m, '')], { cwd: d, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin`, HOME: join(d, '.h') }, encoding: 'utf-8' });
 }
 

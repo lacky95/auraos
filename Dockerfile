@@ -57,7 +57,8 @@ FROM ${DOCKER_IO_REGISTRY}/library/node:22.23.5-bookworm AS aura-base
 # verifies the archive signature; the source is registries.apt through
 # build-env.sh). Its index, CA and proxy at runtime are the D94 python adapter's
 # system layer ($XDG_CONFIG_DIRS/pip/pip.conf); Debian's EXTERNALLY-MANAGED
-# marker stays (normal semantics: a venv, --user or --target).
+# marker stays (normal semantics: a venv, --user or --target). python3-venv is
+# not pinned: it is a metapackage that follows the image's python3 (bookworm).
 ARG PIP_DEB_VERSION=23.0.1+dfsg-1
 RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-env.sh \
     --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra \
