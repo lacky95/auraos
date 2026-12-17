@@ -7,6 +7,14 @@ AuraOS ships as one Docker image — `aura-shell` — that hosts the
 desktop + AppManager + reverse proxy. Sibling app containers come up
 on demand. You don't install per-app dependencies on the host.
 
+<Callout type="warn" title="Alpha in progress: trusted host only">
+`main` is a pre-Alpha development snapshot, and the first Alpha is a release
+candidate that has not been released. The shell controls the host's Docker
+daemon, so it effectively has root on the host: install AuraOS only on a
+machine you control, and don't run untrusted apps. See [Alpha maturity and
+known limitations](/docs/introduction#alpha-maturity-and-known-limitations).
+</Callout>
+
 ## Prerequisites
 
 - **Docker** + **docker compose** (Compose v2 syntax).

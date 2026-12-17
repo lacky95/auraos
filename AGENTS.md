@@ -18,7 +18,7 @@ Higher levels state principles; lower levels the specifics. Don't repeat a rule 
 
 ## What AuraOS is (architecture in one screen)
 
-A self-hosted WebOS for humans and their agents (`VISION.md`). One master container, `aura-shell`, runs the **Application Kernel** and its servers; apps run in sandboxes beside it.
+An open, composable system platform: an extensible foundation for humans, applications, and AI agents (`VISION.md`). The desktop is one presentation, not the platform. One master container, `aura-shell`, runs the **Application Kernel** and its servers; apps run in sandboxes beside it.
 
 ```
 Clients      Web Shell (packages/shell pages, components) · aura CLI (packages/aura-cli) · apps via SDK (packages/app-sdk)

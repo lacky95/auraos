@@ -8,7 +8,11 @@ manifest field and every CLI command has an obvious place.
 
 ## Architecture
 
-Two layers. That's it.
+Two layers on one host today: the shell, which hosts the application
+kernel, its API and the desktop, and the apps beside it. Apps run on
+runtimes behind ARI, the Aura Runtime Interface (`container` and `proot`
+today; see [Runtimes](/docs/runtimes)), and the desktop is one
+presentation of the system, not the system itself.
 
 ```
 ┌──────────────────────────────────────────────────────────────┐

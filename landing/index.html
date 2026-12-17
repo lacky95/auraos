@@ -3,16 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="A self-hosted WebOS where humans and AI agents work side by side. Every tool and agent runs sandboxed in its own container, installs like an app, and snaps together like building blocks.">
+<meta name="description" content="AuraOS: Complex Systems. Clear Foundations. An Open, Composable System Platform. An extensible foundation for humans, applications, and AI agents across heterogeneous infrastructure. Simple by default. Extensible by design.">
 <meta name="color-scheme" content="dark">
 
 <meta property="og:type" content="website">
-<meta property="og:title" content="AuraOS — The WebOS for humans and their agents">
-<meta property="og:description" content="A self-hosted WebOS where humans and AI agents work side by side. Every tool and agent runs sandboxed in its own container, installs like an app, and snaps together like building blocks.">
+<meta property="og:title" content="AuraOS — Complex Systems. Clear Foundations.">
+<meta property="og:description" content="An Open, Composable System Platform. An extensible foundation for humans, applications, and AI agents across heterogeneous infrastructure.">
 <meta property="og:image" content="../assets/aura-os.png">
 <meta name="twitter:card" content="summary_large_image">
 
-<title>AuraOS — The WebOS for humans and their agents</title>
+<title>AuraOS — Complex Systems. Clear Foundations.</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Orbitron:wght@600;700;800&family=Share+Tech+Mono&display=swap">
@@ -85,7 +85,7 @@
     transition:color .18s ease, text-shadow .18s ease; }
   .bar-link:hover { color:var(--primary); text-shadow:var(--aura-glow-primary); }
   .bar-link:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
-  /* amber, matching the PRE-ALPHA chip */
+  /* amber, matching the status chip */
   .icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--human);
     transition:color .18s ease, filter .18s ease, transform .18s ease; }
   .icon-btn svg { display:block; }
@@ -129,7 +129,7 @@
   .btn.primary { background:rgba(0,170,255,.14); border-color:var(--primary); color:var(--primary); text-shadow:var(--glow);
     box-shadow:inset 0 0 0 1px rgba(0,170,255,.25), 0 0 24px rgba(0,170,255,.18); }
   .btn.primary:hover { background:rgba(0,170,255,.22); color:var(--text); }
-  /* GitHub CTA carries the same amber as the PRE-ALPHA chip + bar icon */
+  /* GitHub CTA carries the same amber as the status chip + bar icon */
   .btn.ghost { color:var(--human); border-color:rgba(255,209,102,.4); }
   .btn.ghost:hover { color:var(--human); border-color:var(--human);
     background:var(--surface-2); box-shadow:0 0 22px rgba(255,209,102,.22); }
@@ -318,7 +318,7 @@
       <span class="sep hide" aria-hidden="true">·</span>
       <a class="bar-link hide" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a>
       <span class="sep hide" aria-hidden="true">·</span>
-      <a class="chip" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub">Pre-alpha</a>
+      <a class="chip" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="Alpha in progress: a release candidate under validation, not released yet">Alpha in progress</a>
       <a class="icon-btn" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub" aria-label="AuraOS on GitHub">
         <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
       </a>
@@ -330,16 +330,17 @@
 
   <!-- HERO -->
   <header class="hero" data-rv>
-    <div class="kicker rv"><span class="diode"></span> Self-hosted · Sandboxed · Open source</div>
+    <div class="kicker rv"><span class="diode"></span> Open source · Composable · Self-hosted</div>
     <h1 class="wordmark rv">AURA<b>OS</b></h1>
     <div class="slogans rv">
-      <p class="slogan-1">The WebOS for <span class="human">humans</span> and their <span class="agent">agents</span>.</p>
-      <p class="slogan-2">Created with <span class="agent">agents</span>, curated by <span class="human">humans</span>.</p>
+      <p class="slogan-1">Complex Systems. Clear Foundations.</p>
+      <p class="slogan-2">An Open, Composable System Platform.</p>
     </div>
-    <p class="lede rv">A self-hosted WebOS where people and AI agents work side by side.
-      Every tool and agent runs <b>sandboxed</b> in its own container, installs like an app,
-      and snaps together like building blocks — visible in one transparent control plane.</p>
-    <p class="stamp rv"><em>One container. Every tool. Fully yours.</em></p>
+    <p class="lede rv">An extensible foundation for <span class="human">humans</span>, applications, and AI <span class="agent">agents</span> across heterogeneous infrastructure.
+      Tools, services and agents run <b>sandboxed</b> as apps under one identity, permission and approval model,
+      and compose through declared interfaces. The kernel decides; the CLI, the API and the desktop are its clients.
+      Today it runs on one host with the Docker reference runtime setup; more providers are on the roadmap.</p>
+    <p class="stamp rv"><em>Simple by default. Extensible by design.</em></p>
 
     <nav class="cta rv">
       <a class="btn primary" href="#quickstart">▸ Quick Start</a>
@@ -353,7 +354,7 @@
         <div class="shot-bar"><span><span class="led">●</span> localhost:3000</span><span>AuraOS · Desktop</span></div>
         <img src="../assets/aura-os.png" alt="The AuraOS desktop: status bar, dock, and sandboxed apps running in tiled windows." width="1027" height="912">
       </figure>
-      <p class="shot-cap">The desktop — every window is an app in its own sandbox.</p>
+      <p class="shot-cap">The desktop, one presentation of the system: every window is an app in its own sandbox.</p>
     </div>
   </header>
 
@@ -374,12 +375,13 @@
 <span class="ps1">$</span> cd auraos
 <span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span></pre></div>
         </div>
-        <p class="term-note">Docker is the only dependency. The desktop comes up in seconds after the first build &mdash;
-          press <code style="font-family:var(--mono);color:var(--text)">Ctrl+Alt+Space</code> for the launcher.
+        <p class="term-note">Docker is the only dependency. Create the owner account with the one-time code from
+          <code style="font-family:var(--mono);color:var(--text)">docker exec -it aura-shell aura setup-code</code>,
+          then the desktop comes up &mdash; open the launcher with the <code style="font-family:var(--mono);color:var(--text)">&#10495;</code> button in the dock.
           Full guide in the <a href="https://docs.aura.lakner.io/docs/quick-start/">Quick Start</a> docs;
           the complete documentation is at <a href="https://docs.aura.lakner.io">docs.aura.lakner.io</a>,
-          and ships inside the OS as the Docs app.</p>
-        <p class="prealpha">Pre-alpha &mdash; dev mode by default, no auth or TLS yet. Don&rsquo;t expose it to a public network.</p>
+          and ships inside AuraOS as the Docs app.</p>
+        <p class="prealpha">Alpha in progress &mdash; not released, not production-ready. The shell controls Docker, so it effectively has root on the host, and outbound traffic isn&rsquo;t restricted yet. Run it on a machine you control, don&rsquo;t run untrusted apps, and put HTTPS in front of it beyond your local network: plain HTTP sends passwords unencrypted. PRoot isn&rsquo;t a security boundary.</p>
       </div>
     </details>
 
@@ -393,7 +395,7 @@
         <div class="grid3">
           <div class="panel brackets pr">
             <h3>Isolation by default</h3>
-            <p>Every app gets its own container and sees only its own slice of the filesystem &mdash; sibling apps are invisible, and it holds only the tools you granted it.</p>
+            <p>Every app runs in its own sandbox and sees only its own slice of the filesystem &mdash; sibling apps are invisible, and it holds only the tools you granted it. How strong the isolation is depends on the runtime.</p>
             <p class="cmd"><code>aura cap grant com.example.foo docker</code></p>
           </div>
           <div class="panel brackets pr">
@@ -430,12 +432,12 @@
           </div>
           <div class="panel brackets pr">
             <h3>Apps in the box</h3>
-            <p>Working references for every pattern in the OS &mdash; PTY over WebSocket, multi-activity state, content providers, themes. All readable source.</p>
-            <div class="chips"><span>Terminal</span><span>Console</span><span>Notepad</span><span>Settings</span><span>Nexus</span><span>Docs</span><span>Browser</span></div>
+            <p>Working references for every pattern in AuraOS &mdash; PTY over WebSocket, multi-activity state, content providers, themes. All readable source.</p>
+            <div class="chips"><span>Terminal</span><span>Console</span><span>Notepad</span><span>Settings</span><span>Nexus</span><span>Docs</span><span>Webviewer</span></div>
           </div>
           <div class="panel brackets pr">
             <h3>Wrapped &amp; stacked</h3>
-            <p>Upstream images running unchanged behind a thin adapter. Autonomous agents are the next ones in &mdash; the OS is built to be their sandbox.</p>
+            <p>Upstream images running unchanged behind a thin adapter. Agents run the same way: as apps with their own identity, grants and approvals.</p>
             <div class="chips"><span>LiteLLM</span><span>OCI registry</span><span class="soon">Hermes</span><span class="soon">OpenClaw</span></div>
             <p class="cmd"><span class="soon-key">&#9671;</span> amber &middot; not yet shipped</p>
           </div>
@@ -473,17 +475,19 @@
             <span class="lbl"><span class="led">&#9679;</span> Real today</span>
             <ul>
               <li>Sandboxed apps + an app store</li>
-              <li>Three-tier scopes &amp; capabilities</li>
-              <li>Shared Context &mdash; env, secrets, volumes</li>
-              <li>Cross-app mounts, attached live</li>
+              <li>Owner sign-in, grants &amp; approvals</li>
+              <li>Runtimes behind ARI &mdash; container &middot; PRoot</li>
+              <li>Interface Registry &mdash; REST &middot; MCP &middot; WS</li>
+              <li>Scopes, capabilities &amp; shared Context</li>
             </ul>
           </div>
           <div class="panel brackets st next">
-            <span class="lbl">&#9671; Next</span>
+            <span class="lbl">&#9671; Roadmap &middot; not in the Alpha</span>
             <ul>
-              <li>Interface Registry &mdash; REST &middot; MCP &middot; WS &middot; streams</li>
-              <li>On-demand activation</li>
-              <li>Autonomous agents as first-class apps</li>
+              <li>Multi-user, roles &amp; SSO</li>
+              <li>Production headless &amp; multi-system connections</li>
+              <li>More runtime &amp; infrastructure providers</li>
+              <li>Egress policies, mTLS &amp; vault-backed credentials</li>
             </ul>
           </div>
         </div>

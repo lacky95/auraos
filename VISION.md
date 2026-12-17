@@ -1,19 +1,25 @@
 # AuraOS
 
-> **The WebOS for humans and their agents.**
-> **Created with agents, curated by humans.**
+> **Complex Systems. Clear Foundations.**
+> **An Open, Composable System Platform.**
 
-A self-hosted WebOS where people and AI agents work side by side. Every tool and
-agent runs sandboxed in its own container, installs like an app, snaps together
-like building blocks — and is visible in one transparent control plane. One
-container. Every tool. Fully yours.
+An extensible foundation for humans, applications, and AI agents across
+heterogeneous infrastructure. *Simple by default. Extensible by design.*
+
+Tools, services and agents run sandboxed as apps, install from a store, and
+compose through declared interfaces, under one identity, permission and
+approval model that stays visible and in the owner's control.
 
 ## What we're building
 
-Not another desktop in the browser — the operating environment for the agent
-era. Classic software, AI tools, and autonomous agents share one desk, under
-human control. You stack any tool unchanged, give it scoped capabilities, and
-let humans and agents work in the same space.
+A foundation for building, composing and operating systems, not just a web
+desktop, a dashboard or an agent framework. Classic software, AI tools and
+autonomous agents share one model: an application kernel that owns identity,
+lifecycle, permissions and approvals; runtimes behind a contract (ARI) so the
+kernel doesn't depend on one execution technology; and presentations, such as
+the browser desktop, that are clients of the kernel rather than the system
+itself. You stack any tool unchanged, give it scoped capabilities, and let
+humans and agents work on the same objects through the same contracts.
 
 ## Principles
 
@@ -30,9 +36,17 @@ let humans and agents work in the same space.
 
 ## Where we are
 
-**Real today:** sandboxed apps, an app store, three-tier scopes, capabilities,
-and a shared Context — env vars, secrets, and volumes — across every app.
+**Alpha in progress.** The first Alpha is a release candidate under
+validation and has not been released; `main` is a pre-Alpha development
+snapshot (see the README for the known limitations).
 
-**Next:** an Interface Registry so apps and agents discover and compose each
-other's interfaces (REST, MCP, WebSocket, streams), on-demand activation, and
-autonomous agents running as first-class apps.
+**Real today:** sandboxed apps and an app store, owner sign-in with grants and
+approvals, three-tier scopes, capabilities, a shared Context (env vars,
+secrets, volumes), the Interface Registry (REST, MCP, WebSocket, events, KV),
+and two runtimes behind ARI (`container` on the Docker reference setup, and
+`proot`) on one host.
+
+**Roadmap, not part of the Alpha:** multi-user and SSO, production headless,
+multi-system connections, more runtime and infrastructure providers across
+heterogeneous infrastructure, enforceable egress policies, and app-provided
+system services.

@@ -1,29 +1,108 @@
 ---
 title: Introduction
-description: AuraOS — the OS for everywhere. One coherent surface, any device, any input.
+description: "AuraOS: Complex Systems. Clear Foundations. An Open, Composable System Platform for humans, applications, and AI agents."
 ---
 
-> AuraOS — the OS for everywhere. Phone, desktop, TV, AR, VR — one
-> coherent surface, any device, any input. Apps live in their own
-> Docker sandboxes with activities, and every layer is open for
-> builders to extend, remix, and shape into whatever comes next.
+**Complex Systems. Clear Foundations.**
+
+**An Open, Composable System Platform.**
+
+An extensible foundation for humans, applications, and AI agents across heterogeneous infrastructure.
+
+*Simple by default. Extensible by design.*
+
+<Callout type="warn" title="Status: Alpha in progress">
+The first Alpha (`v0.1.0`) is a release candidate under validation and has
+**not been released**. `main` is a pre-Alpha development snapshot. It is not
+production-ready: read [Alpha maturity and known
+limitations](#alpha-maturity-and-known-limitations) before you expose it to
+anyone.
+</Callout>
 
 ## What it is
 
-AuraOS is a browser-based WebOS that runs inside one Docker container.
-The shell draws the desktop — status bar, dock, launcher, layout
-manager, process manager — and every app you launch boots inside its
-own sandbox (PRoot or container) and is rendered in an iframe on its
-own origin, an [App Host](/docs/app-hosts) (`{label}--{desktop host}`).
+AuraOS is a foundation for building, composing and operating systems. It is
+not just a web desktop, a dashboard or an agent framework. It gives apps,
+services and AI agents one common model on the infrastructure they run on:
+identity, lifecycle, permissions, approvals, data, interfaces and
+distribution.
 
-Apps never reach the browser directly: the shell streams each App
-Host's requests to its app, with identity headers and nothing
-rewritten. A page loads `/_aura/runtime.js` for the theme, OS
-shortcuts and a console relay, and reaches the shell through
-`/_aura/os/`. Machines (agents, other apps' servers) reach an app at
-`/api/proxy/<id>/<path>`.
+- **The application kernel and its API** own identity, ownership,
+  permissions, grants, secrets and the app lifecycle. Every decision is made
+  there; the `aura` CLI, the HTTP API and the desktop are all clients of it.
+- **Apps** are the unit of composition. An app can be a tool with a window,
+  a headless service, an agent, or an unchanged upstream container image
+  wrapped by a thin adapter. Each one runs in its own sandbox and gets only
+  what it declares and is granted.
+- **Runtimes** run the apps behind a contract, **ARI** (the Aura Runtime
+  Interface), so the kernel doesn't depend on one execution technology.
+- **The desktop** in the browser is one way to present the system, not the
+  system itself.
+
+Humans and agents work on the same objects through the same contracts. An
+agent uses the same CLI, interfaces and approvals as a person, with its own
+identity, and the owner keeps the final say.
+
+## Composable by design
+
+Everything is an app with a manifest, and apps compose through declared
+contracts instead of ad-hoc glue:
+
+- **Capabilities** are shared CLI tools (`git`, `node`, an agent CLI, …),
+  installed once and granted per app. An app sees only the tools it was
+  granted, and grants take effect live.
+- **The [Interface Registry](/docs/interfaces)** lists what apps *provide*
+  and *consume*: REST/HTTP, MCP, WebSocket, events and KV. Clients look an
+  interface up and connect directly; AuraOS stays out of the data path.
+- **[Sidecars](/docs/sidecars)** put a database, an agent or a foreign image
+  next to an app, managed by AuraOS.
+- **[Context](/docs/context)** hands an app the environment variables and
+  secrets it declares and the owner grants.
+- **[Nexus](/docs/nexus)** installs, updates and publishes apps from Git,
+  OCI registries, the official catalogue or a local path, into
+  [scopes](/docs/scopes).
+
+## Infrastructure and providers
+
+AuraOS owns the contracts; runtime providers own the implementation. Each
+runtime declares its version, settings, health and capabilities, and an app
+runs only on a runtime that has every capability it needs. Nothing falls
+back to another runtime. See [Runtimes](/docs/runtimes).
+
+Today there are two built-in runtimes on one host, both on the Docker
+reference setup: `container` (a Docker container per app, the default) and
+`proot` (lightweight, ptrace-based, inside the AuraOS container). The
+abstraction exists so that further runtime and resource providers, and
+heterogeneous infrastructure, can be added later without changing the app
+model. **Those further providers are roadmap, not available today.**
+
+## What you can build with it
+
+- **A personal or team workbench.** Notes, editors, model servers and coding
+  agents run side by side as sandboxed apps and share data through declared
+  interfaces.
+- **An agent workspace with guard rails.** Agents run as apps or
+  capabilities with their own identity, discover tools through the Interface
+  Registry (including MCP), and wait for the owner's
+  [approval](/docs/approvals) for privileged actions.
+- **A home for existing software.** Wrap off-the-shelf container images
+  (databases, dashboards, AI tools) as apps with sidecars, and upgrade them
+  as usual, because the upstream image stays unchanged. See
+  [Onboard existing apps](/docs/onboard-existing-apps) and
+  [Bring your own runtime](/docs/bring-your-own-runtime).
+- **Your own app platform.** Scaffold, develop, patch, package and publish
+  apps through one CLI and the Nexus store, including
+  [private stores](/docs/private-stores) for your customers.
+
+Choose AuraOS when several tools, services and agents should live together
+under one identity, permission and approval model. If you need one tool, a
+single container orchestrator or a standalone agent framework, a simpler
+dedicated tool will serve you better.
 
 ## Architecture in one diagram
+
+This is the composition on `main` today: one host, the Docker reference
+runtime setup, and the browser desktop as the presentation.
 
 ```
                        ┌──────────────────────────┐
@@ -53,24 +132,63 @@ shortcuts and a console relay, and reaches the shell through
    └────────────────────────┘    └───────────────────────────┘
 ```
 
-The shell is one process. Apps are many — each one its own dev server
-listening on its own port, reached only through the shell.
+One master container, `aura-shell`, hosts the kernel, its API and the
+desktop. Every app you launch boots inside its own sandbox (PRoot or
+container) and, if it has a UI, is rendered in an iframe on its own origin,
+an [App Host](/docs/app-hosts) (`{label}--{desktop host}`).
 
-## Why
+Apps never reach the browser directly: the shell streams each App Host's
+requests to its app, with identity headers and nothing rewritten. A page
+loads `/_aura/runtime.js` for the theme, OS shortcuts and a console relay,
+and reaches the shell through `/_aura/os/`. Machines (agents, other apps'
+servers) reach an app at `/api/proxy/<id>/<path>`. Services without a UI
+(`shape: service`) run headless.
 
-- **Per-app isolation without per-app VMs.** PRoot keeps the spawn
-  cost at a few ms; container mode adds real kernel namespaces when
-  you need them. Manifest field flips between the two.
-- **One SDK across every app.** Lifecycle hooks, content providers,
-  keymap actions, intents, themes — all the same surface, whether the
-  app is Astro, Next.js, or anything else that speaks HTTP.
-- **Open at every layer.** The shell, the SDK, the apps, the CLI —
-  all in one repo, all changeable, all in the docs.
+## Alpha maturity and known limitations
+
+- **Not released.** The Alpha is a release candidate under validation.
+  Interfaces, the manifest and the CLI can still change, and no stability
+  guarantees apply yet.
+- **Single owner, single system.** One owner account per installation. The
+  host can add limited member accounts that reach only the apps granted to
+  them. Roles, groups, approval routing and SSO are not available.
+- **Trusted host required.** The AuraOS shell controls the host's Docker
+  daemon, so it effectively has root on the host. Run it on a machine you
+  control, and don't run untrusted apps.
+- **Isolation varies by runtime.** `container` uses Docker namespaces.
+  `proot` is a filesystem sandbox, not a security boundary. Neither is a
+  guarantee against a determined attacker.
+- **Network.** Outbound network (egress) policies are not enforced yet.
+  Plain HTTP (including nip.io) sends passwords unencrypted; use an HTTPS
+  edge for anything beyond your local network (see
+  [Reaching AuraOS](/docs/reaching-auraos)).
+- **Validation.** Testing focuses on Linux hosts with Docker, and on
+  Chromium, Firefox and WebKit. Expect rough edges.
+
+Every security switch, its default and how to change it is listed in
+[Security options](/docs/security-options).
+
+## Roadmap
+
+These are planned or under design. **None of them is part of the Alpha.**
+
+- **Multi-user and SSO:** users, roles, groups, approval routing, shared
+  instances and an optional OIDC sign-in.
+- **Production headless:** installations fully administered through the CLI
+  and API, including remotely.
+- **Multi-system connections:** paired, revocable connections between
+  independent AuraOS systems.
+- **Heterogeneous infrastructure:** more runtime and resource providers
+  behind the existing contracts.
+- **Infrastructure integration:** enforceable egress policies, mTLS and
+  vault-backed credentials.
+- **App-provided system services** and **central interface authorization
+  and MCP governance** beyond today's per-app interface grants.
 
 ## Where next
 
 - [Installation](/docs/installation) — get AuraOS running.
-- [Quick Start](/docs/quick-start) — first time inside the OS.
+- [Quick Start](/docs/quick-start) — first time inside AuraOS.
 - [Develop an App](/docs/develop-an-app) — scaffold one in a minute.
 - [Develop in the App Sandbox](/docs/develop-in-sandbox) — the
   `aura jump` + Claude Code workflow.

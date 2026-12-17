@@ -2,11 +2,10 @@ import Link from 'next/link';
 import { Cards, Card } from 'fumadocs-ui/components/card';
 import { Callout } from 'fumadocs-ui/components/callout';
 
-// AuraOS landing page. Built from fumadocs-ui primitives so theme, type, and
+// AuraOS docs home. Built from fumadocs-ui primitives so theme, type, and
 // layout match the rest of the docs site automatically. The hero text is the
-// project vision verbatim — same string appears at the top of
-// content/docs/introduction.mdx, so the landing and intro reinforce each
-// other without paraphrase drift.
+// canonical AuraOS branding verbatim — the same strings open
+// content/docs/introduction.mdx and the README, so they don't drift.
 export default function HomePage() {
   return (
     <main className="flex flex-1 flex-col gap-12 px-6 py-16 max-w-5xl mx-auto w-full">
@@ -23,11 +22,19 @@ export default function HomePage() {
         </pre>
 
         <p className="max-w-3xl text-fd-foreground/90 text-base sm:text-lg">
-          <strong className="text-fd-foreground">AuraOS — the OS for everywhere.</strong>{' '}
-          Phone, desktop, TV, AR, VR — one coherent surface, any device, any input.
-          Apps live in their own Docker sandboxes with activities, and every
-          layer is open for builders to extend, remix, and shape into whatever
-          comes next.
+          <strong className="text-fd-foreground">Complex Systems. Clear Foundations.</strong>
+        </p>
+        <p className="max-w-3xl text-fd-foreground/90 text-base sm:text-lg">
+          <strong className="text-fd-foreground">An Open, Composable System Platform.</strong>{' '}
+          An extensible foundation for humans, applications, and AI agents across
+          heterogeneous infrastructure.
+        </p>
+        <p className="max-w-3xl text-fd-muted-foreground text-sm">
+          Today: one host on the Docker reference runtime setup. More providers
+          are on the roadmap.
+        </p>
+        <p className="max-w-3xl text-fd-muted-foreground text-sm sm:text-base italic">
+          Simple by default. Extensible by design.
         </p>
 
         {/* CTAs sized to their text so they read as buttons, not narrow
@@ -58,7 +65,7 @@ export default function HomePage() {
         <Cards>
           <Card
             title="Architecture"
-            description="Shell + proxy + sandboxed apps in iframes. One diagram, two layers."
+            description="Kernel, runtimes behind ARI, sandboxed apps, and the desktop as one presentation."
             href="/docs/core-concepts"
           />
           <Card
