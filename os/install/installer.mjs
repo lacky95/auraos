@@ -357,9 +357,23 @@ function cmdAuditPublic(a) {
   return 0;
 }
 
+/**
+ * `<data>/aura`, the OS's state dir, made 0755 root before anything below it. A recursive mkdir gives every
+ * directory it creates the leaf's mode, so the first 0700 subdirectory (secrets/, infra/import) would otherwise
+ * create the state dir 0700 on a fresh volume (the Normal layout): the owner's home seed, run as the owner's uid,
+ * then cannot reach /data/aura/home/<id> (EACCES). The homes root's parents are meant to be traversable
+ * (HomeResolver ensureHomeDir: root-owned 0711 parents); the Developer layout's state dir is 0755. An existing
+ * dir is left as it is.
+ */
+function ensureStateDir(data) {
+  const dir = join(data, 'aura');
+  if (!existsSync(dir)) { mkdirSync(dir, { recursive: true, mode: 0o755 }); chmodSync(dir, 0o755); }
+}
+
 /** First-boot handoff into the data volume (run in a container with the volume at --data). */
 export function writeData({ data, seed, credentials, systemMode, sourceJson, releaseOverride, systemId }) {
   const out = {};
+  ensureStateDir(data);
   if (systemId) out.systemId = writeSystemIdentity(data, systemId);
   if (seed) out.infra = importSeedIfAbsent(infraDir(data), seed);
   if (credentials) {
@@ -530,6 +544,7 @@ export function writeSystemIdentity(data, systemId) {
     publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   });
   const secrets = join(data, 'aura', 'secrets');
+  ensureStateDir(data);
   mkdirSync(secrets, { recursive: true, mode: 0o700 }); chmodSync(secrets, 0o700);
   const atomic = (f, body, mode) => { const tmp = `${f}.${process.pid}.tmp`; writeFileSync(tmp, body, { mode }); chmodSync(tmp, mode); renameSync(tmp, f); };
   atomic(join(secrets, 'system.key'), privateKey, 0o600);
