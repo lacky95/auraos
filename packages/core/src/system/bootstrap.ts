@@ -279,11 +279,11 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
   const { dataDir } = state.opts;
   const st = state.status;
   if (first) {
-    // 0b. C13 P5: a Normal install made before the installer fix has <data>/aura 0700 (root): the owner's home seed
-    // (run as the owner's uid) could not reach /data/aura/home. Exactly that shape becomes 0755; nothing else changes.
+    // 0b. C13 P5: a Normal install made before the installer fix has <data>/aura 0700/0750 (root): the owner's home seed
+    // (run as the owner's uid) could not reach /data/aura/home. Exactly those shapes become 0755; nothing else changes.
     const stateDir = repairStateDirMode(dataDir);
-    if (stateDir === 'repaired') console.log(`[boot] state dir ${dataDir}/aura was 0700 (pre-fix install): repaired to 0755 (the owner's home seed can reach the homes root)`);
-    else if (stateDir === 'failed') console.warn(`[boot] state dir ${dataDir}/aura is 0700 and could not be repaired to 0755: the owner's home seed may fail (EACCES)`);
+    if (stateDir === 'repaired') console.log(`[boot] state dir ${dataDir}/aura was 0700/0750 (pre-fix install): repaired to 0755 (the owner's home seed can reach the homes root)`);
+    else if (stateDir === 'failed') console.warn(`[boot] state dir ${dataDir}/aura could not be checked or repaired to 0755: if it is 0700/0750 the owner's home seed fails (EACCES)`);
     // 1. A2 (D85): the identity first. Never blocks boot: a broken system.json is reported.
     try {
       st.systemId = ensureSystemIdentity(dataDir).systemId;

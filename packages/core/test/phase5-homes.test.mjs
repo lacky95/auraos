@@ -683,7 +683,8 @@ test("5-main (VM finding): <data>/aura/secrets is 0700, also when a first writer
   assert.equal(mode(join(c, "aura", "secrets")), 0o700, "repaired with the key already there");
 });
 
-test("C13 P5: boot repairs exactly a pre-fix 0700 state dir <data>/aura to 0755; anything else is left as it is", async () => {
+// @security-test inv.shell-private-state (secrets/ stays 0700 when the state dir is repaired)
+test("C13 P5: boot repairs exactly a pre-fix 0700/0750 state dir <data>/aura to 0755; anything else is left as it is", async () => {
   const { repairStateDirMode } = await import("../dist/system/privateDir.js");
   const { mkdtempSync, mkdirSync, statSync, chmodSync, symlinkSync, lstatSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -697,8 +698,12 @@ test("C13 P5: boot repairs exactly a pre-fix 0700 state dir <data>/aura to 0755;
   assert.equal(mode(join(pre, "aura")), 0o755);
   assert.equal(mode(join(pre, "aura", "secrets")), 0o700, "only the state dir itself changes");
   assert.equal(repairStateDirMode(pre, me), "unchanged", "idempotent");
+  // The older pre-fix shape (the infra seed store's recursive 0750 mkdir first): repaired too.
+  const seedFirst = mk(0o750);
+  assert.equal(repairStateDirMode(seedFirst, me), "repaired");
+  assert.equal(mode(join(seedFirst, "aura")), 0o755);
   // Another mode is the operator's: never touched (neither narrowed nor widened).
-  for (const m of [0o755, 0o711, 0o750, 0o1700]) {
+  for (const m of [0o755, 0o711, 0o751, 0o1700, 0o2750]) {
     const d = mk(m);
     assert.equal(repairStateDirMode(d, me), "unchanged", m.toString(8));
     assert.equal(mode(join(d, "aura")), m, m.toString(8));

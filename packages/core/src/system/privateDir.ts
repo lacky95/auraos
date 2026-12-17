@@ -26,8 +26,10 @@ export function ensurePrivateDir(dir: string): void {
  * AGENTS.md into /data/aura/home/<id>: EACCES". The homes root's parents are meant to be traversable (HomeResolver:
  * root-owned 0711 parents); the Developer layout's state dir is 0755 (os/boot.sh creates it first).
  *
- * Narrow on purpose: only that exact pre-fix shape changes, a real directory (no link) owned by `ownerUid`
- * (root) with mode exactly 0700, which becomes 0755 through its own descriptor. Any other mode or owner, a link
+ * Narrow on purpose: only the exact pre-fix shapes change, a real directory (no link) owned by `ownerUid`
+ * (root) with mode exactly 0700 (secrets/ first, D121 installs) or 0750 (the infra seed store first, os/infra/store.mjs,
+ * installs between the D94 seed and D121), which becomes 0755 through its own descriptor. Unlike ensurePrivateDir
+ * above, this widens a directory, and only that one. Any other mode or owner, a link
  * or a missing dir is left as it is. Never throws; returns what it did (`repaired` is logged by the caller).
  */
 export function repairStateDirMode(dataDir: string, ownerUid = 0): 'repaired' | 'unchanged' | 'failed' {
@@ -36,10 +38,11 @@ export function repairStateDirMode(dataDir: string, ownerUid = 0): 'repaired' | 
   try { fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); } catch { return 'unchanged'; }
   try {
     const st = fstatSync(fd);
-    if (!st.isDirectory() || st.uid !== ownerUid || (st.mode & 0o7777) !== 0o700) return 'unchanged';
+    const m = st.mode & 0o7777;
+    if (!st.isDirectory() || st.uid !== ownerUid || (m !== 0o700 && m !== 0o750)) return 'unchanged';
     fchmodSync(fd, 0o755);
     return 'repaired';
   } catch {
     return 'failed';
-  } finally { closeSync(fd); }
+  } finally { try { closeSync(fd); } catch { /* never throws */ } }
 }
