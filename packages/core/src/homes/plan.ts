@@ -105,6 +105,13 @@ export interface HomePlanInstance {
   environmentScope: EnvironmentScope;
   /** The instance's server-side owner. */
   owner?: string;
+  /**
+   * D107-a (D108 P9): the effective home environment its owner's setup authorizes NOW
+   * (`PrivateHomeSpawnPort.homeEnvironmentFor`, the start path's own answer). `private`
+   * makes the instance a user environment (its owner's Private Home); absent or `app`:
+   * the App Home. Never derived from the home it runs with (that is what the plan judges).
+   */
+  homeEnvironment?: 'app' | 'private';
   /** The `/home/aura` source the instance runs with; null when unknown (started by an earlier release). */
   currentHostPath: string | null;
 }
@@ -133,7 +140,7 @@ export interface HomePlanReport {
 export function homePlan(dataDir: string, instances: readonly HomePlanInstance[], opts: { now?: () => number } = {}): HomePlanReport {
   const rows: HomePlanRow[] = [];
   for (const inst of [...instances].sort((a, b) => a.appId.localeCompare(b.appId) || a.instanceId.localeCompare(b.instanceId))) {
-    const userEnv = isUserEnvironment(inst);
+    const userEnv = isUserEnvironment({ appId: inst.appId, ...(inst.homeEnvironment ? { homeEnvironment: inst.homeEnvironment } : {}) });
     const executionContext: ExecutionContext = userEnv ? 'user-environment' : 'application';
     const base = { instanceId: inst.instanceId, appId: inst.appId, installationId: inst.installationId, executionContext, current: inst.currentHostPath };
     try {

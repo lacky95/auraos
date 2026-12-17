@@ -116,15 +116,21 @@ export async function ownershipReport(): Promise<core.OwnershipReport> {
 export async function homesPlan(): Promise<core.HomePlanReport> {
   const mgr = core.getAppManager();
   const rows: core.HomePlanInstance[] = [];
+  // D107-a: the same answer a start gets (re-checks home.private now). A refusal plans the App Home, so an instance
+  // still holding a Private Home it is no longer authorized for shows as `moves` (diagnose flags it): fail closed.
+  const privateHome = core.privateHomeForSpawn(() => mgr);
   for (const inst of mgr.getAllInstances()) {
     if (inst.inPool) continue;
     const m = mgr.registry.getById(inst.appId);
     if (!m) continue;
+    const owner = (inst as { owner?: string }).owner;
+    const homeEnvironment = owner ? await privateHome.homeEnvironmentFor(inst.appId, owner).catch(() => 'app' as const) : 'app';
     rows.push({
       instanceId: inst.instanceId, appId: inst.appId,
       installationId: (await installationOf(inst.appId))?.installationId ?? null,
       environmentScope: m.environmentScope ?? 'global',
       ...((inst as { owner?: string }).owner ? { owner: (inst as { owner?: string }).owner } : {}),
+      ...(homeEnvironment === 'private' ? { homeEnvironment } : {}),
       currentHostPath: (await mgr.appHomeOf(inst.instanceId))?.hostPath ?? null,
     });
   }

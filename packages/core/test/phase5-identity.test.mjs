@@ -329,6 +329,22 @@ test('homePlan: today against the target, per instance', () => {
     [['com.aura.terminal', 'user-environment'], ['com.example.lost', 'application'], ['com.example.notes', 'application']]);
 });
 
+test('homePlan: D107-a an instance whose effective home environment is private is a user environment', () => {
+  const rep = homePlan('/data', [
+    { instanceId: 'p', appId: 'com.example.private', installationId: 'i3', environmentScope: 'user', owner: 'u1', homeEnvironment: 'private', currentHostPath: '/data/aura/home/u1' },
+    // The same Private Home without the effective `private` (not authorized, or `app`): planned to its App Home.
+    { instanceId: 'q', appId: 'com.example.private2', installationId: 'i4', environmentScope: 'user', owner: 'u1', homeEnvironment: 'app', currentHostPath: '/data/aura/home/u1' },
+    { instanceId: 'r', appId: 'com.example.private3', installationId: 'i5', environmentScope: 'user', owner: 'u1', currentHostPath: '/data/aura/home/u1' },
+  ], { now });
+  assert.deepEqual(rep.rows.map((x) => [x.instanceId, x.executionContext, x.change, x.target?.kind, x.target?.hostPath]), [
+    ['p', 'user-environment', 'same', 'private', '/data/aura/home/u1'],
+    ['q', 'application', 'moves', 'app-user', '/data/aura/apphomes/i4/users/u1'],
+    ['r', 'application', 'moves', 'app-user', '/data/aura/apphomes/i5/users/u1'],
+  ]);
+  // Its owner only: the Private Home planned is the owner's, never another user's.
+  assert.deepEqual(rep.rows[0].target.owner, { kind: 'user', userId: 'u1' });
+});
+
 // ── user records v2 (I.2) ───────────────────────────────────────────────────
 
 function accounts(extra = {}) {
