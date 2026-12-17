@@ -22,7 +22,12 @@ python3 -m http.server 8080   # → http://localhost:8080/landing/
   plus the `og:image` meta.
 - **Text** tracks `VISION.md`. Update both together.
 - Fonts come from Google Fonts; everything else is inline or in this folder.
-- **Favicon:** `assets/favicon.png` (32x32), linked from every page.
+- **Favicon:** `assets/favicon.png` (32x32), linked from every page as
+  `assets/favicon.png?v=<hash>`: `sync-nav.mjs` puts the first 8 hex digits of
+  the file's SHA-1 there. Chrome remembers a favicon URL that once failed and
+  does not request it again in that browser session, not even on a hard
+  reload; only a new URL is fetched. Replace the file, run the script, and
+  every page points at a new URL.
 - **Footer** (home): the brand, then AuraOS (Docs, Roadmap, Store), Project
   (GitHub, Issues, the store catalogue) and Legal (Apache License 2.0, store
   policy). Only real destinations: no in-page anchors, no legal pages that

@@ -8,6 +8,7 @@
 //
 // Change the bar here, run it, commit the pages. nav.css and nav.js hold its
 // look and its menu.
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -37,8 +38,13 @@ const GH_PATH = "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.5
 const NAV_CSS = readFileSync(join(root, "nav.css"), "utf8").trim();
 const NAV_JS = readFileSync(join(root, "nav.js"), "utf8").trim();
 
+// The favicon URL carries a hash of the file. A browser that once got a 404
+// for a favicon URL does not ask for it again in that session, not even on a
+// hard reload; a new URL is fetched. So a changed icon gets a new URL too.
+const FAVICON_V = createHash("sha1").update(readFileSync(join(root, "assets/favicon.png"))).digest("hex").slice(0, 8);
+
 const head = (base) => `<!-- landing:head (sync-nav.mjs: favicon, nav.css and nav.js inlined) -->
-<link rel="icon" type="image/png" sizes="32x32" href="${base}assets/favicon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="${base}assets/favicon.png?v=${FAVICON_V}">
 <style>
 ${NAV_CSS}
 </style>
