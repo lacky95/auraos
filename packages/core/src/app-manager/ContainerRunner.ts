@@ -389,12 +389,14 @@ function builderName(kind: 'build' | 'provision', appId: string, scope: string |
   return scope ? containerName(scope, `${kind}-${appId}`) : `aura-${kind}-${appId.replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
 }
 
-/** A session host's own user, from its label (stream T2): the session launcher's target check. */
-/** A URL's hostname, or '' when it does not parse. */
+/** A URL's hostname when it is a plain DNS name (NO_PROXY-safe: no `*`, `,`, leading `.`), else ''. */
 function hostOf(url: string): string {
-  try { return new URL(url).hostname; } catch { return ''; }
+  let h = '';
+  try { h = new URL(url).hostname; } catch { return ''; }
+  return /^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(h) ? h : '';
 }
 
+/** A session host's own user, from its label (stream T2): the session launcher's target check. */
 function sessionHostTarget(label: string | undefined): { sessionHostUid?: number } {
   const uid = Number(/^(\d+):\d+$/.exec(label ?? '')?.[1] ?? 0);
   return uid > 0 ? { sessionHostUid: uid } : {};

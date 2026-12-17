@@ -256,4 +256,13 @@ test('C13 P4: a session in a Terminal (jump/exec) gets a NO_PROXY covering the O
   // No infra (no NO_PROXY in the session's env): nothing is added.
   await runner.openSession(id, { argv: ['sh'], env: {} }, () => {});
   assert.ok(!('NO_PROXY' in opened[1].env) && !('no_proxy' in opened[1].env));
+  // An OS_API_BASE whose host is not a plain DNS name (e.g. `*`) never widens NO_PROXY.
+  for (const bad of ['http://*:1', 'http://a,*:1']) {
+    runner.sessionBroker = () => ({
+      engine: { containerInspect: async () => ({ Id: 'c1', State: { Running: true, Pid: 7 }, Config: { Env: [`OS_API_BASE=${bad}`], Labels: {} } }) },
+      broker: { openSession: async (spec) => { opened.push(spec); return { ok: true }; } },
+    });
+    await runner.openSession(id, { argv: ['sh'], env: { NO_PROXY: 'localhost' } }, () => {});
+    assert.equal(opened.at(-1).env.NO_PROXY, `localhost,aura-${id}`, bad);
+  }
 });
