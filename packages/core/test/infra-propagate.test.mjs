@@ -579,6 +579,7 @@ test('IC-5 builder: provisionAppArgs carries the render mount and the proxy env 
   assert.ok(argv.includes('NPM_CONFIG_USERCONFIG=/etc/aura/infra/npmrc'), 'pnpm 11+ reads the render npmrc only as its user config');
   assert.ok(!argv.some((a) => a.startsWith('NPM_CONFIG_GLOBALCONFIG=')), 'npm refuses one file in both layers (lane 20261207-180709-vm6)');
   assert.ok(view.env.NPM_CONFIG_GLOBALCONFIG, 'the apps\' view is unchanged');
+  if (view.env.pnpm_config_registry) assert.ok(!argv.some((a) => a.startsWith('pnpm_config_registry=')), 'C14 C2: the builder drops pnpm\'s session registry (the app\'s own .npmrc wins)');
   assert.ok(!plain.some((a) => a.startsWith('NPM_CONFIG_')));
   noCanary(argv.join(' '), 'the builder argv');
   assert.ok(!argv.some((a) => /@proxy|\/run\/aura-infra-secret|_authToken|_auth=/.test(a)), 'no secret mount or credential env (O4)');

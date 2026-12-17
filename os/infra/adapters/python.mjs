@@ -4,6 +4,10 @@
 // PIP_CONFIG_FILE / PIP_INDEX_URL are not used: both override the user's files.
 // `trusted-host` is emitted only for an explicit http:// index, never for
 // HTTPS (D94 §7.5); uv gets no insecure-host setting at all.
+// With an internal index uv also gets python-downloads = "manual": it never
+// fetches an interpreter on its own (its default source is a public GitHub
+// release, outside registries.python); the image's python3 serves, and an
+// explicit `uv python install` stays the person's choice (owner C14 C2).
 import { corporateCas } from './trust.mjs';
 
 export const name = 'python';
@@ -20,7 +24,7 @@ export function render(cfg, view) {
     if (u.protocol === 'http:') pip.push(`trusted-host = ${u.host}`);
   }
   if (corp) { pip.push(`cert = ${view.root}/ca-bundle.pem`); uv.push('native-tls = true'); }
-  if (py) uv.push('', '[[index]]', `url = ${JSON.stringify(py.index)}`, 'default = true');
+  if (py) uv.push('python-downloads = "manual"', '', '[[index]]', `url = ${JSON.stringify(py.index)}`, 'default = true');
   return {
     files: { 'xdg/pip/pip.conf': `${pip.join('\n')}\n`, 'xdg/uv/uv.toml': `${uv.join('\n')}\n` },
     env: { XDG_CONFIG_DIRS: `${view.root}/xdg:/etc/xdg` },

@@ -382,6 +382,8 @@ export function builderInfraView(infra: InfraSpawnView | null): InfraSpawnView |
   if (!infra || !npmrc) return infra;
   const env: Record<string, string> = { ...infra.env, NPM_CONFIG_USERCONFIG: npmrc };
   delete env['NPM_CONFIG_GLOBALCONFIG'];
+  // pnpm's session registry (os/infra/adapters/npm.mjs) would outrank the app's own .npmrc here; the npmrc above has it.
+  delete env['pnpm_config_registry'];
   return { ...infra, env };
 }
 
