@@ -8,6 +8,7 @@ export {
   type FacilityProbe, type SidecarRuntimeFacts,
 } from './container/backends.js';
 export { containerHolderShellOps, launchHolderContainer } from './container/holderOps.js';
+export { baseImageDaemonOps, type BaseImageDaemonOps } from './container/baseImageDaemon.js';
 export { envFileLines, withEnvFile, withEnvFileSync } from './container/envFile.js';
 export { DEFAULT_BUILD_LIMITS, limitArgs } from './container/limits.js';
 export {

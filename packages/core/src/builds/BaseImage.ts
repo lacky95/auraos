@@ -97,7 +97,7 @@ export interface BaseImageDeps {
   nodeVersion?(image: string): string | null;
   /** Run the build; call `onLine` per output line; resolve with the exit code. `extra`: the D94 flags (infraBuildFlags). */
   build(image: string, dockerfile: string, onLine: (line: string) => void, extra?: readonly string[]): Promise<number>;
-  /** D94: pull a registry base by the DAEMON (absent: an infrastructure config refuses the build). */
+  /** D94: pull a registry base by the DAEMON (absent: an infrastructure config refuses the build; runtimes/container/baseImageDaemon.ts). */
   pull?(ref: string): Promise<{ ok: boolean; out: string }>;
   /** D94-DNS-1: the daemon's resolver as a default-bridge container from `ref` sees it. */
   resolvConf?(ref: string): Promise<{ ok: boolean; out: string }>;
@@ -111,17 +111,6 @@ async function registryBasesOf(dockerfile: string, buildArgs: Record<string, str
 }
 
 const tail = (out: string, n: number) => out.trim().split('\n').slice(-n).join(' / ');
-function capture(args: string[], timeoutMs: number): Promise<{ ok: boolean; out: string }> {
-  return new Promise((resolve) => {
-    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
-    let out = '';
-    const timer = setTimeout(() => { out += `\n[aura] docker ${args[0]} timed out`; child.kill('SIGKILL'); }, timeoutMs);
-    child.stdout.on('data', (d: Buffer) => { out += d.toString(); });
-    child.stderr.on('data', (d: Buffer) => { out += d.toString(); });
-    child.on('error', (err) => { out += `\n[aura] could not run docker: ${err.message}`; });
-    child.on('close', (code) => { clearTimeout(timer); resolve({ ok: code === 0, out }); });
-  });
-}
 
 /**
  * The D94 inputs as `docker buildx build` flags, exactly as os/release/builder.mjs renders them for
@@ -154,14 +143,6 @@ const defaultDeps: BaseImageDeps = {
     if (r.status !== 0) return null;
     const line = r.stdout.split('\n').find((l) => l.startsWith('NODE_VERSION='));
     return line ? line.slice('NODE_VERSION='.length).trim() || null : null;
-  },
-
-  pull(ref) {
-    if (spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', ref], { stdio: 'ignore', timeout: 15_000 }).status === 0) return Promise.resolve({ ok: true, out: '' });
-    return capture(['pull', '-q', ref], BUILD_TIMEOUT_MS);
-  },
-  resolvConf(ref) {
-    return capture(['run', '--rm', '--network', 'bridge', '--entrypoint', 'cat', ref, '/etc/resolv.conf'], 120_000);
   },
 
   build(image, dockerfile, onLine, extra = []) {
@@ -204,6 +185,8 @@ export interface BaseImageOpts {
    * `releaseBuildInfra`); null without a config. `dir` holds the secret files and is removed after the build.
    */
   infra?: (runId: string) => Promise<BaseImageInfra | null>;
+  /** D94: the daemon operations for `infra` (runtimes/container/baseImageDaemon.ts), added to the default deps. */
+  daemon?: Pick<BaseImageDeps, 'pull' | 'resolvConf'>;
 }
 
 export class BaseImage {
@@ -220,7 +203,7 @@ export class BaseImage {
     this.image = opts.image ?? BASE_IMAGE;
     this.dir = join(opts.dataDir, 'aura', 'first-boot');
     this.dockerfile = opts.dockerfile ?? '/workspace/Dockerfile';
-    this.deps = opts.deps ?? defaultDeps;
+    this.deps = opts.deps ?? { ...defaultDeps, ...opts.daemon };
     this.infra = opts.infra;
     this.state = { image: this.image, phase: 'checking', progress: null };
   }

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { lifecyclePath } from '../types/manifest.js';
 import { MY_TOOLS_PATH, currentToolsMode, provisionAllowlist, toolchainMirrorBin } from '../builds/index.js';
-import { containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
+import { baseImageDaemonOps, containerHomeEnv, containerHomeMount } from '../runtimes/index.js';
 import { containerContextMounts } from '../runtimes/index.js';
 import { containerDnsArgs, containerInfraArgs, containerInfraMount, infraEnvFor, withNoProxy } from '../runtimes/index.js';
 import { baseImageBuildInfra, infraNoProxyExtra, infraSpawnView } from '../infra/index.js';
@@ -52,7 +52,7 @@ import {
   BUILDER_CACHE_PATH, BUILDER_CACHE_SUBPATH, builderProvisionEnv, builderProvisionShell, provisionBuilderTools,
 } from '../builds/index.js';
 import { BUILD_STAGING_DIR, buildSnapshotSubpath, buildSnapshotTarget, prepareServe, serveState, type ServeMode } from '../builds/index.js';
-import { BASE_IMAGE, BaseImage } from '../builds/index.js';
+import { BASE_IMAGE, BASE_IMAGE_BUILD_TIMEOUT_MS, BaseImage } from '../builds/index.js';
 import {
   checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders, lifecycleStatusRefusal,
   newLifecycleToken, relayStrictEnv, type HealthIdentityClass, type LifecycleStatus,
@@ -545,7 +545,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   public baseImage: Pick<BaseImage, 'whenReady'>;
 
   constructor(opts: SandboxRunnerOpts) {
-    this.baseImage    = new BaseImage({ dataDir: opts.dataDir, infra: (runId) => baseImageBuildInfra({ runId, dataDir: opts.dataDir }) });
+    this.baseImage    = new BaseImage({ dataDir: opts.dataDir, infra: (runId) => baseImageBuildInfra({ runId, dataDir: opts.dataDir }), daemon: baseImageDaemonOps({ pullTimeoutMs: BASE_IMAGE_BUILD_TIMEOUT_MS }) });
     this.toolchainDir = opts.toolchainDir;
     this.appsDir      = opts.appsDir;
     this.dataDir      = opts.dataDir;

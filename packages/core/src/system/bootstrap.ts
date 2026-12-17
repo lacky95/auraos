@@ -75,6 +75,7 @@ import { AdminAudit } from '../auth/AdminAudit.js';
 import { runUserIdMigrationAtBoot, userIdMigrationReidentifyRefusal } from '../auth/userIdMigration.js';
 import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
+import { baseImageDaemonOps } from '../runtimes/index.js';
 import { RuntimeRegistry } from '../runtimes/registry.js';
 import { removeSessionSecrets } from '../runtimes/spawn/sessionArgs.js';
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
@@ -82,7 +83,7 @@ import { SetupConfigStore } from '../setup/store.js';
 import { commitMasterKey, ensureNextMasterKey, masterKeyFile, masterKeyFromEnv, readMasterKeyFile } from '../context/seal.js';
 import { resealContextValues } from '../context/reseal.js';
 import { instanceTokenKeyFile, rotateInstanceTokenKey } from '../app-manager/InstanceTokens.js';
-import { BaseImage } from '../builds/index.js';
+import { BASE_IMAGE_BUILD_TIMEOUT_MS, BaseImage } from '../builds/index.js';
 
 const SYSTEM_KEY = Symbol.for('aura.system');
 /** Docker stops after 10 s; the kernel shutdown stays under it. */
@@ -181,7 +182,7 @@ export function bootSystem(options: BootOptions): SystemHandle {
     },
     // D4: the one `aura-base` image of this process (was BaseImage's own globalThis pin).
     // D94: its fallback build gets the release build's infrastructure inputs (proxy, CA, mirrors, BuildKit secrets, DNS-1).
-    baseImage: new BaseImage({ dataDir, infra: (runId) => baseImageBuildInfra({ runId, dataDir }) }),
+    baseImage: new BaseImage({ dataDir, infra: (runId) => baseImageBuildInfra({ runId, dataDir }), daemon: baseImageDaemonOps({ pullTimeoutMs: BASE_IMAGE_BUILD_TIMEOUT_MS }) }),
   };
   g[SYSTEM_KEY] = state;
   // 0. D94 IC-5: infrastructure before any outbound call (synchronous: nothing else ran yet).
