@@ -323,6 +323,8 @@ Planned next, and **not part of this release**:
 - **App-provided system services.** Apps that extend or replace the registry,
   events and the scheduler.
 
+[Full roadmap](https://aura.lakner.io/roadmap/)
+
 ## For agents
 
 If you are an AI agent working with or on AuraOS:
