@@ -119,18 +119,33 @@ export async function homesPlan(): Promise<core.HomePlanReport> {
   // D107-a: the same answer a start gets (re-checks home.private now). A refusal plans the App Home, so an instance
   // still holding a Private Home it is no longer authorized for shows as `moves` (diagnose flags it): fail closed.
   const privateHome = core.privateHomeForSpawn(() => mgr);
+  const envOf = new Map<string, Promise<{ env: 'app' | 'private'; sidecars?: string[] }>>();
   for (const inst of mgr.getAllInstances()) {
     if (inst.inPool) continue;
     const m = mgr.registry.getById(inst.appId);
     if (!m) continue;
     const owner = (inst as { owner?: string }).owner;
-    const homeEnvironment = owner ? await privateHome.homeEnvironmentFor(inst.appId, owner).catch(() => 'app' as const) : 'app';
+    // Only an instance the kernel started as its user (runAs user, as privateHomeTeardown reads it) and only while
+    // authorized now; memoized per app and owner within this report.
+    const key = `${inst.appId}\u0000${owner ?? ''}`;
+    if (owner && (inst as { runAs?: string }).runAs === 'user' && !envOf.has(key)) {
+      envOf.set(key, (async () => {
+        const env = await privateHome.homeEnvironmentFor(inst.appId, owner).catch(() => 'app' as const);
+        if (env !== 'private') return { env };
+        // The owner-environment sidecars authorized now (home.private.sidecar:<name>), named for the checks.
+        const names = ((m as { services?: Array<{ name?: string }> }).services ?? []).map((x) => x.name).filter((x): x is string => !!x);
+        const ok = await Promise.all(names.map((n) => privateHome.sidecarAuthorized(inst.appId, owner, n).catch(() => false)));
+        return { env, sidecars: names.filter((_, i) => ok[i]).sort() };
+      })());
+    }
+    const decided = owner && (inst as { runAs?: string }).runAs === 'user' ? await envOf.get(key)! : { env: 'app' as const };
+    const homeEnvironment = decided.env;
     rows.push({
       instanceId: inst.instanceId, appId: inst.appId,
       installationId: (await installationOf(inst.appId))?.installationId ?? null,
       environmentScope: m.environmentScope ?? 'global',
       ...((inst as { owner?: string }).owner ? { owner: (inst as { owner?: string }).owner } : {}),
-      ...(homeEnvironment === 'private' ? { homeEnvironment } : {}),
+      ...(homeEnvironment === 'private' ? { homeEnvironment, privateSidecars: decided.sidecars ?? [] } : {}),
       currentHostPath: (await mgr.appHomeOf(inst.instanceId))?.hostPath ?? null,
     });
   }

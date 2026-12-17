@@ -112,6 +112,8 @@ export interface HomePlanInstance {
    * the App Home. Never derived from the home it runs with (that is what the plan judges).
    */
   homeEnvironment?: 'app' | 'private';
+  /** With `private`: the owner-environment sidecars authorized now (`home.private.sidecar:<name>`), sorted. */
+  privateSidecars?: string[];
   /** The `/home/aura` source the instance runs with; null when unknown (started by an earlier release). */
   currentHostPath: string | null;
 }
@@ -126,6 +128,10 @@ export interface HomePlanRow {
   /** `same`, `moves` (H will mount another directory) or `denied` (fails closed under H). */
   change: 'same' | 'moves' | 'denied';
   denied?: string;
+  /** D107-a: `private` for an instance whose effective home environment is private (never for the Terminal). */
+  homeEnvironment?: 'private';
+  /** D107-a: its sidecars that may hold the same Private Home (authorized now); none other may. */
+  privateSidecars?: string[];
 }
 
 export interface HomePlanReport {
@@ -142,7 +148,8 @@ export function homePlan(dataDir: string, instances: readonly HomePlanInstance[]
   for (const inst of [...instances].sort((a, b) => a.appId.localeCompare(b.appId) || a.instanceId.localeCompare(b.instanceId))) {
     const userEnv = isUserEnvironment({ appId: inst.appId, ...(inst.homeEnvironment ? { homeEnvironment: inst.homeEnvironment } : {}) });
     const executionContext: ExecutionContext = userEnv ? 'user-environment' : 'application';
-    const base = { instanceId: inst.instanceId, appId: inst.appId, installationId: inst.installationId, executionContext, current: inst.currentHostPath };
+    const d107 = userEnv && inst.homeEnvironment === 'private' ? { homeEnvironment: 'private' as const, privateSidecars: [...(inst.privateSidecars ?? [])].sort() } : {};
+    const base = { instanceId: inst.instanceId, appId: inst.appId, installationId: inst.installationId, executionContext, current: inst.currentHostPath, ...d107 };
     try {
       const target = planHomeTarget(dataDir, {
         installationId: inst.installationId, environmentScope: inst.environmentScope, executionContext,

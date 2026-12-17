@@ -331,7 +331,7 @@ test('homePlan: today against the target, per instance', () => {
 
 test('homePlan: D107-a an instance whose effective home environment is private is a user environment', () => {
   const rep = homePlan('/data', [
-    { instanceId: 'p', appId: 'com.example.private', installationId: 'i3', environmentScope: 'user', owner: 'u1', homeEnvironment: 'private', currentHostPath: '/data/aura/home/u1' },
+    { instanceId: 'p', appId: 'com.example.private', installationId: 'i3', environmentScope: 'user', owner: 'u1', homeEnvironment: 'private', privateSidecars: ['terminal'], currentHostPath: '/data/aura/home/u1' },
     // The same Private Home without the effective `private` (not authorized, or `app`): planned to its App Home.
     { instanceId: 'q', appId: 'com.example.private2', installationId: 'i4', environmentScope: 'user', owner: 'u1', homeEnvironment: 'app', currentHostPath: '/data/aura/home/u1' },
     { instanceId: 'r', appId: 'com.example.private3', installationId: 'i5', environmentScope: 'user', owner: 'u1', currentHostPath: '/data/aura/home/u1' },
@@ -343,6 +343,8 @@ test('homePlan: D107-a an instance whose effective home environment is private i
   ]);
   // Its owner only: the Private Home planned is the owner's, never another user's.
   assert.deepEqual(rep.rows[0].target.owner, { kind: 'user', userId: 'u1' });
+  // The checks read which rows are D107-a and which sidecars may share the home; the rest carry neither.
+  assert.deepEqual(rep.rows.map((x) => [x.homeEnvironment ?? null, x.privateSidecars ?? null]), [['private', ['terminal']], [null, null], [null, null]]);
 });
 
 // ── user records v2 (I.2) ───────────────────────────────────────────────────
