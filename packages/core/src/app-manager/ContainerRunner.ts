@@ -714,7 +714,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     // A non-root app (stream A): its passwd and group, mounted read-only.
     if (isNonRootIdentity(ctx.identity)) writeIdentityFiles(this.dataDir, instanceId, ctx.identity, ctx.installationId ?? null);
     const args = this.buildDockerArgs(instanceId, appId, port, manifest, hostname, ctx, contextVolumes, term);
-    const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx);
+    const envFile = this.buildDockerEnvFile(instanceId, manifest, hostname, ctx, term);
     console.log(`[ContainerRunner] Spawning ${name} (app=${appId}) on port ${port}`);
 
     // Use spawnSync (not execSync with a joined string) so multi-word args
@@ -1103,7 +1103,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       '-e', `APP_INSTANCE_ID=${instanceId}`,
       '-e', `APP_PORT=${port}`,
       // A Terminal reaches the shell over its private network (spawn/networkArgs.ts, D89 B8).
-      '-e', `OS_API_BASE=${containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname, shellName: this.shellName() })}`,
+      '-e', `OS_API_BASE=${this.containerOsApiBase(term)}`,
       '-e', `AURA_LAYER_TAG=[ctnr]`,
       // prod = start from the app's build (it matches the sources), dev =
       // astro dev. Read by ASTRO_START_SHELL; also tells an adopted container
@@ -1188,14 +1188,23 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
    * granted, stream C); then the owner's installation settings (D117.8); last the instance token, the bearer for the
    * token-gated OS routes, so a Context key of that name can't replace it.
    */
-  private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext): string[] {
+  private buildDockerEnvFile(instanceId: string, manifest: AppManifest, hostname: string, ctx: InstanceSpawnContext, term: TermNetwork | null = null): string[] {
+    // A Terminal's OS_API_BASE names the shell on its private network (`<shell>.<term net>`), which the
+    // rendered NO_PROXY does not cover: without it every call to its own shell would go to the proxy.
+    const base = term ? this.containerOsApiBase(term) : this.osApiBase;
+    const shellHost = base !== this.osApiBase ? [new URL(base).hostname] : [];
     return envFileLines([
-      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name))])),
+      ...Object.entries(infraEnvFor(ctx.infra, [hostname, ...(manifest.services ?? []).map((svc) => sidecarAlias(instanceId, svc.name)), ...shellHost])),
       ...Object.entries(ctx.contextEnv ?? {}),
       // D117.8: the owner's installation settings (type-review), after every value the app or its user controls.
       ...Object.entries(ctx.installationEnv ?? {}),
       ...(ctx.instanceToken ? [['AURA_INSTANCE_TOKEN', ctx.instanceToken.token] as const] : []),
     ]);
+  }
+
+  /** The OS_API_BASE this container gets: a Terminal reaches the shell over its private network (spawn/networkArgs.ts, D89 B8). */
+  private containerOsApiBase(term: TermNetwork | null): string {
+    return containerShellBase({ osApiBase: this.osApiBase, term, shellHostname: this.shellHostname, shellName: this.shellName() });
   }
 
   private resolveEntrypoint(appDir: string, appId: string, manifest: AppManifest): string[] {

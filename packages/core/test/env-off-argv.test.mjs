@@ -210,3 +210,27 @@ test('OS sidecar create, seed and exec: no canary in any argv; each env file is 
     assert.ok(!fs.existsSync(c.envFile.path), `${c.args[0]}: the env file is removed after the call`);
   }
 });
+
+test('C13 P4: a Terminal on its private network gets its own OS_API_BASE host in NO_PROXY/no_proxy (else its shell calls go to the proxy)', () => {
+  const runner = new ContainerRunner(opts);
+  runner.ownedBy = { systemId: () => '11111111-2222-4333-8444-555555555555', scope: () => '6cd3d3e7' };
+  const fx = START_FIXTURES.find((f) => f.name === 'system-terminal-session-user');
+  const m = AppManifestSchema.parse({ name: 'Canary', version: '1.0.0', ...fx.manifest });
+  const instanceId = `${m.id}-1`;
+  const term = { name: 'aura-6cd3d3e7-term-default', subnet: '172.30.0.0/16' };
+  const infra = { digest: 'd', subpath: 'aura/infra/generated/abc', env: { HTTPS_PROXY: `http://${INFRA}:3128`, NO_PROXY: 'localhost,canary-shell', no_proxy: 'localhost,canary-shell' } };
+  const ctx = { appDir: fx.appDir, instanceDataDir: join(dataDir, 'inst-p4'), ...fx.ctx, infra };
+  const argv = runner.buildDockerArgs(instanceId, m.id, 4321, m, `aura-${instanceId}`, ctx, [], term);
+  const base = argv.find((a) => a.startsWith('OS_API_BASE=')).slice('OS_API_BASE='.length);
+  const host = new URL(base).hostname;
+  assert.equal(host, 'aura-6cd3d3e7-shell.aura-6cd3d3e7-term-default');
+  const lines = runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, term);
+  for (const k of ['NO_PROXY', 'no_proxy']) {
+    const v = lines.find((l) => l.startsWith(`${k}=`)).slice(k.length + 1).split(',');
+    assert.ok(v.includes(host), `${k} covers the Terminal's OS_API_BASE host: ${v}`);
+    assert.ok(v.includes(`aura-${instanceId}`) && v.includes('canary-shell'), `${k} keeps the render and the container name`);
+  }
+  // Without a private network the base is the plain one: NO_PROXY unchanged (no extra entry).
+  const plain = runner.buildDockerEnvFile(instanceId, m, `aura-${instanceId}`, ctx, null).find((l) => l.startsWith('NO_PROXY='));
+  assert.equal(plain, `NO_PROXY=localhost,canary-shell,aura-${instanceId}`);
+});
