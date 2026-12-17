@@ -20,7 +20,7 @@ import {
   KNOWN_LEGACY_HEALTH_APPS, checkHealthGuard, classifyHealthIdentity, healthIdentityRefusal, lifecycleHeaders,
   lifecycleStatusRefusal, lifecycleStrictMode, newLifecycleToken, resetLifecycleStrictModeForTests, setLifecycleStrictMode,
 } from '../dist/app-manager/lifecycleGate.js';
-import { ProotRunner, listenerOwnership } from '../dist/app-manager/ProotRunner.js';
+import { ProotRunner, listenerOwnership, waitPortReleased } from '../dist/app-manager/ProotRunner.js';
 import { inspectSpawned } from '../dist/app-manager/ContainerRunner.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -145,6 +145,29 @@ test('listenerOwnership: none, own (incl. a grandchild), foreign, unknown', asyn
     assert.equal(listenerOwnership(p2, other.pid), 'foreign');
     assert.equal(listenerOwnership(p2, process.pid), 'own');
   } finally { other.kill('SIGKILL'); await close(server); }
+});
+
+test('C13: after a kill, waitPortReleased waits for the exit and the listener release; bounded, never throws', async () => {
+  // The old tree still listens, then has exited but its socket lingers, then the port is free.
+  const seq = ['own', 'own', 'none', 'none'];
+  let calls = 0;
+  const owner = () => seq[Math.min(calls++, seq.length - 1)];
+  assert.equal(await waitPortReleased(4013, 123, () => calls >= 4, { owner, intervalMs: 1, timeoutMs: 2000 }), 'released');
+  assert.equal(calls, 4, 'waited for both the release (none) and the exit');
+  // Never released: gives up at the cap, no throw, no hang.
+  const t0 = Date.now();
+  assert.equal(await waitPortReleased(4013, 123, () => true, { owner: () => 'own', intervalMs: 5, timeoutMs: 60 }), 'timeout');
+  assert.ok(Date.now() - t0 < 1000);
+  // /proc can't tell: stop waiting at once.
+  assert.equal(await waitPortReleased(4013, 123, () => false, { owner: () => 'unknown', timeoutMs: 5000 }), 'unknown');
+  // Real tree: a detached group whose grandchild listens; after SIGKILL to the group the port is released.
+  const port = await freePort();
+  const child = spawn('bash', ['-c', `node -e "require('http').createServer((q,s)=>s.end('x')).listen(${port},'127.0.0.1')" & wait`], { detached: true, stdio: 'ignore' });
+  for (let i = 0; i < 100 && listenerOwnership(port, child.pid) !== 'own'; i++) await sleep(50);
+  assert.equal(listenerOwnership(port, child.pid), 'own');
+  process.kill(-child.pid, 'SIGKILL');
+  assert.equal(await waitPortReleased(port, child.pid, () => child.exitCode !== null || child.signalCode !== null), 'released');
+  assert.equal(listenerOwnership(port, child.pid), 'none');
 });
 
 test('inspectSpawned binds to the created container: its pid and its own address on the shared network', () => {

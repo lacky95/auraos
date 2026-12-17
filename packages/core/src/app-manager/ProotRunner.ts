@@ -604,6 +604,11 @@ export class ProotRunner implements SandboxRunner {
     killProcessGroup(spawned.process.pid, 'SIGTERM');
     await sleep(5000).catch(() => undefined);
     if (!spawned.process.killed) killProcessGroup(spawned.process.pid, 'SIGKILL');
+    // A restart reuses the port: resolve only once the old tree is gone and its listener released,
+    // else the next start's ownership check sees the old LISTEN socket as foreign (C13).
+    const child = spawned.process;
+    const released = await waitPortReleased(spawned.port, child.pid, () => child.exitCode !== null || child.signalCode !== null);
+    if (released !== 'released') console.warn(`[ProotRunner] ${instanceId}: port ${spawned.port} not confirmed released after kill (${released})`);
   }
 
   /** Immediate SIGKILL without grace period — for force-kill from process manager. */
@@ -714,6 +719,25 @@ function sleep(ms: number): Promise<void> {
 
 
 export type ListenerOwnership = 'none' | 'own' | 'foreign' | 'unknown';
+
+/**
+ * After a kill: wait (bounded, never throws) until the old process has exited and nothing
+ * listens on its port any more. `unknown` (/proc can't tell) stops waiting at once.
+ */
+export async function waitPortReleased(
+  port: number, rootPid: number | undefined, exited: () => boolean,
+  o: { timeoutMs?: number; intervalMs?: number; owner?: (port: number, rootPid: number | undefined) => ListenerOwnership } = {},
+): Promise<'released' | 'unknown' | 'timeout'> {
+  const { timeoutMs = 5000, intervalMs = 100, owner = listenerOwnership } = o;
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const listener = owner(port, rootPid);
+    if (listener === 'unknown') return 'unknown';
+    if (listener === 'none' && exited()) return 'released';
+    if (Date.now() >= deadline) return 'timeout';
+    await sleep(intervalMs);
+  }
+}
 
 /**
  * Who listens on TCP `port` in this network namespace (the one PRoot apps
