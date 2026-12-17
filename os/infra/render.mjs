@@ -16,7 +16,7 @@
 //   manifest.json     { v, digest, env, systemPaths, files }
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { canonicalJson } from './config.mjs';
 import { INFRA_ROOT, envFile, envSh, isEmptyRender, renderInfra } from './adapters/index.mjs';
@@ -105,34 +105,55 @@ export function digestsInCmdline(cmdline, into = new Set()) {
   return into;
 }
 
-const DOCKER_TIMEOUT_MS = 15_000;
+// The whole scan's budget: spawnSync blocks the caller (the shell's event loop on the kernel path).
+const SCAN_BUDGET_MS = 5_000;
+// Like ContainerRunner's WATCHER_ENV: a short-lived docker CLI needs no more than one Go thread.
+const DOCKER_ENV = { ...process.env, GOMAXPROCS: '1' };
 
 /**
  * The rendered digests a workload still mounts (Docker containers, all states, and PRoot processes),
- * or null when that can't be told (no docker, a daemon error, a timeout, no /proc): the caller then
- * prunes none of them. Never throws.
+ * or null when that can't be told completely (no docker, a daemon error, an answer that doesn't
+ * cover every container, over the time budget, an unreadable /proc): the caller then prunes none of
+ * them. Never throws.
  */
-export function digestsInUse({ docker = 'docker', proc = '/proc' } = {}) {
+export function digestsInUse({ docker = 'docker', proc = '/proc', budgetMs = SCAN_BUDGET_MS } = {}) {
   try {
+    const deadline = Date.now() + budgetMs;
     const out = new Set();
-    const run = (args) => spawnSync(docker, args, { encoding: 'utf8', timeout: DOCKER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+    const run = (args) => {
+      const left = deadline - Date.now();
+      if (left <= 0) return null;
+      const r = spawnSync(docker, args, { encoding: 'utf8', timeout: left, maxBuffer: 64 * 1024 * 1024, env: DOCKER_ENV });
+      return r.error || r.status === null ? null : r;
+    };
     const ps = run(['ps', '-aq', '--no-trunc']);
-    if (ps.error || ps.status !== 0) return null;
+    if (!ps || ps.status !== 0) return null;
     const ids = ps.stdout.split(/\s+/).filter(Boolean);
     if (ids.length) {
       const ins = run(['inspect', '--type', 'container', ...ids]);
-      if (ins.error || ins.status === null) return null;
-      // A container removed between ps and inspect is reported on stderr and gone (nothing to keep);
-      // any other failure means the answer is unknown.
-      if (ins.status !== 0 && !String(ins.stderr).split('\n').filter(Boolean).every((l) => /no such (container|object)/i.test(l))) return null;
-      const list = JSON.parse(ins.stdout || '[]');
+      if (!ins) return null;
+      const list = JSON.parse(ins.stdout);
       if (!Array.isArray(list)) return null;
+      // A container removed between ps and inspect is reported on stderr ("No such container", one
+      // line each) and gone (nothing to keep). The answer must cover every id; anything else is unknown.
+      if (ins.status === 0) {
+        if (list.length !== ids.length) return null;
+      } else {
+        const missing = String(ins.stderr).split('\n').filter((l) => l.trim());
+        if (!missing.length || !missing.every((l) => /no such (container|object)/i.test(l))) return null;
+        if (list.length + missing.length !== ids.length) return null;
+      }
       digestsInDockerInspect(list).forEach((d) => out.add(d));
     }
     const pids = readdirSync(proc).filter((e) => /^\d+$/.test(e));
     if (!pids.length) return null;
     for (const p of pids) {
-      try { digestsInCmdline(readFileSync(join(proc, p, 'cmdline'), 'latin1'), out); } catch { /* exited, or not ours to read */ }
+      let cmdline;
+      try { cmdline = readFileSync(join(proc, p, 'cmdline'), 'latin1'); } catch (e) {
+        if (e?.code === 'ENOENT' || e?.code === 'ESRCH') continue; // exited meanwhile
+        return null; // unreadable: the answer would be incomplete
+      }
+      digestsInCmdline(cmdline, out);
     }
     return out;
   } catch {
@@ -140,13 +161,18 @@ export function digestsInUse({ docker = 'docker', proc = '/proc' } = {}) {
   }
 }
 
+// A start in progress may have resolved `current` before its `docker run`/PRoot exists: a digest
+// dir younger than this is never pruned.
+const PRUNE_GRACE_MS = 10 * 60_000;
+
 /**
  * Renders the stored config of an infra dir into `generated/`. Returns
  * `{ digest|null, dir|null, changed }`. Older digest dirs are pruned except the previous one and
  * those a workload still mounts: `inUse` (a Set of digest names, injectable for tests) defaults to
- * digestsInUse(); null (unknown) keeps every digest dir.
+ * digestsInUse(scan) (`scan`: its { docker, proc } options, injectable for tests); null (unknown)
+ * keeps every digest dir. A digest dir younger than `graceMs` (10 min) is never pruned.
  */
-export function applyGenerated(dir, { systemBundle, noProxyExtra, inUse } = {}) {
+export function applyGenerated(dir, { systemBundle, noProxyExtra, inUse, scan, graceMs = PRUNE_GRACE_MS } = {}) {
   const gen = join(dir, 'generated');
   const store = readStore(dir);
   const r = store ? renderInfra(store.config, { root: INFRA_ROOT, files: store.files, systemBundle: systemBundle ?? readSystemBundle(), noProxyExtra }) : null;
@@ -173,9 +199,10 @@ export function applyGenerated(dir, { systemBundle, noProxyExtra, inUse } = {}) 
   renameSync(link, join(gen, 'current'));
   const stale = readdirSync(gen).filter((e) => e !== 'current' && e !== name && e !== prev);
   const isDigest = (e) => /^[0-9a-f]{64}$/.test(e);
-  const used = stale.some(isDigest) ? (inUse === undefined ? digestsInUse() : inUse) : new Set();
+  const young = (e) => { try { return Date.now() - statSync(join(gen, e)).mtimeMs < graceMs; } catch { return false; } };
+  const used = stale.some(isDigest) ? (inUse === undefined ? digestsInUse(scan) : inUse) : new Set();
   for (const e of stale) {
-    if (isDigest(e) && (used === null || used.has(e))) continue;
+    if (isDigest(e) && (used === null || used.has(e) || young(e))) continue;
     rmSync(join(gen, e), { recursive: true, force: true });
   }
   return { digest, dir: target, changed: true };

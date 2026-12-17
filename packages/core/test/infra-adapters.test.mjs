@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -156,12 +156,12 @@ test('generated dir prune: an in-use digest survives re-applies, unused old ones
   const f = exampleFixture();
   const dir = STORE.infraDir(tmp('aura-data-'));
   STORE.writeStore(dir, STORE.stageConfig(f.file));
-  const used = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set() }).digest.slice(7);
+  const used = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set(), graceMs: 0 }).digest.slice(7);
   const inUse = new Set([used]);
   const seen = [used];
   for (const n of [1, 2, 3]) {
     STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, n)));
-    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, inUse }).digest.slice(7));
+    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, inUse, graceMs: 0 }).digest.slice(7));
   }
   // kept: the in-use start digest, the previous and the current; the unused intermediate one is pruned
   assert.deepEqual(genDirs(dir), [used, seen[2], seen[3]].sort());
@@ -169,12 +169,12 @@ test('generated dir prune: an in-use digest survives re-applies, unused old ones
   // unknown (scan failed): nothing beyond the new and previous is pruned
   for (const n of [4, 5]) {
     STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, n)));
-    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: null }).digest.slice(7));
+    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: null, graceMs: 0 }).digest.slice(7));
   }
   assert.deepEqual(genDirs(dir), [used, seen[2], seen[3], seen[4], seen[5]].sort());
   // no longer in use: the old ones go again (current and previous stay)
   STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, 6)));
-  const last = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set() }).digest.slice(7);
+  const last = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set(), graceMs: 0 }).digest.slice(7);
   assert.deepEqual(genDirs(dir), [seen[5], last].sort());
   assert.equal(readlinkSync(join(dir, 'generated', 'current')), last, 'the current link is unchanged in kind');
 });
@@ -195,13 +195,20 @@ test('generated dir prune: docker inspect and /proc cmdline parsers find the mou
   assert.deepEqual([...R.digestsInCmdline('bash\0-l\0')], []);
 });
 
-test('generated dir prune: the scan says unknown when docker fails, and reads /proc otherwise', () => {
-  const bin = tmp('aura-fakedocker-');
-  const fake = (name, body) => { const p = join(bin, name); writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return p; };
+const fakeBin = () => { const bin = tmp('aura-fakedocker-'); return (name, body) => { const p = join(bin, name); writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return p; }; };
+const fakeProc = (digest) => {
   const proc = tmp('aura-proc-');
   mkdirSync(join(proc, '42'));
-  writeFileSync(join(proc, '42', 'cmdline'), `proot\0--bind=/data/aura/infra/generated/${'e'.repeat(64)}:/etc/aura/infra\0`);
+  writeFileSync(join(proc, '42', 'cmdline'), `proot\0--bind=/data/aura/infra/generated/${digest}:/etc/aura/infra\0`);
+  mkdirSync(join(proc, '43')); // exited meanwhile: no cmdline (ENOENT)
   mkdirSync(join(proc, 'self'));
+  return proc;
+};
+
+test('generated dir prune: the scan says unknown when docker fails or answers incompletely, and reads /proc otherwise', () => {
+  const fake = fakeBin();
+  const bin = tmp('aura-nodocker-');
+  const proc = fakeProc('e'.repeat(64));
   assert.equal(R.digestsInUse({ docker: join(bin, 'missing'), proc }), null, 'no docker: unknown');
   assert.equal(R.digestsInUse({ docker: fake('down', 'echo "Cannot connect" >&2; exit 1'), proc }), null, 'daemon error: unknown');
   const inspect = JSON.stringify([{ HostConfig: { Mounts: [{ VolumeOptions: { Subpath: `aura/infra/generated/${'f'.repeat(64)}` } }] } }]);
@@ -209,6 +216,50 @@ test('generated dir prune: the scan says unknown when docker fails, and reads /p
   assert.deepEqual([...R.digestsInUse({ docker: ok, proc })].sort(), ['e'.repeat(64), 'f'.repeat(64)]);
   assert.equal(R.digestsInUse({ docker: fake('bad', 'if [ "$1" = ps ]; then echo c1; else echo "[]"; echo "permission denied" >&2; exit 1; fi'), proc }), null, 'other inspect error: unknown');
   assert.deepEqual([...R.digestsInUse({ docker: fake('none', 'exit 0'), proc })], ['e'.repeat(64)], 'no containers: /proc only');
+  assert.equal(R.digestsInUse({ docker: fake('nostderr', 'if [ "$1" = ps ]; then echo c1; else echo "[]"; exit 1; fi'), proc }), null, 'failed inspect, empty stderr: unknown');
+  assert.equal(R.digestsInUse({ docker: fake('short', `if [ "$1" = ps ]; then echo c1; echo c2; else echo '${inspect}'; fi`), proc }), null, 'exit 0 but a container missing from the answer: unknown');
+  assert.equal(R.digestsInUse({ docker: fake('empty', 'if [ "$1" = ps ]; then echo c1; fi'), proc }), null, 'exit 0, empty stdout: unknown');
+  assert.equal(R.digestsInUse({ docker: fake('short2', `if [ "$1" = ps ]; then echo c1; echo c2; echo c3; else echo '${inspect}'; echo 'Error: No such container: c2' >&2; exit 1; fi`), proc }), null, 'answer + missing != ids: unknown');
+  assert.equal(R.digestsInUse({ docker: fake('slow', 'exec sleep 5'), proc, budgetMs: 200 }), null, 'over the budget: unknown');
+  const noProc = tmp('aura-proc-empty-');
+  assert.equal(R.digestsInUse({ docker: fake('none2', 'exit 0'), proc: noProc }), null, 'no /proc entries: unknown');
+  if (process.getuid?.() !== 0) {
+    const locked = fakeProc('e'.repeat(64));
+    writeFileSync(join(locked, '43', 'cmdline'), 'x'); chmodSync(join(locked, '43', 'cmdline'), 0);
+    assert.equal(R.digestsInUse({ docker: fake('none3', 'exit 0'), proc: locked }), null, 'an unreadable cmdline: unknown');
+  }
+});
+
+test('generated dir prune: the default scan path (fakes) keeps mounted digests; young dirs get a grace period', () => {
+  const f = exampleFixture();
+  const dir = STORE.infraDir(tmp('aura-data-'));
+  const fake = fakeBin();
+  const nodocker = { docker: fake('none', 'exit 0') };
+  STORE.writeStore(dir, STORE.stageConfig(f.file));
+  const first = R.applyGenerated(dir, { systemBundle: SYSTEM, scan: { ...nodocker, proc: fakeProc('0'.repeat(64)) }, graceMs: 0 }).digest.slice(7);
+  const inspect = JSON.stringify([{ HostConfig: { Mounts: [{ VolumeOptions: { Subpath: `aura/infra/generated/${first}` } }] } }]);
+  const scan = { docker: fake('ok', `if [ "$1" = ps ]; then echo c1; else echo '${inspect}'; fi`), proc: fakeProc('0'.repeat(64)) };
+  const seen = [first];
+  for (const n of [1, 2, 3]) {
+    STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, n)));
+    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, scan, graceMs: 0 }).digest.slice(7));
+  }
+  assert.deepEqual(genDirs(dir), [first, seen[2], seen[3]].sort(), 'the container-mounted digest stays, the unused one goes');
+  // A broken docker on the default path: nothing is pruned, the apply still succeeds.
+  STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, 4)));
+  const r = R.applyGenerated(dir, { systemBundle: SYSTEM, scan: { docker: fake('down', 'exit 1'), proc: scan.proc }, graceMs: 0 });
+  assert.equal(r.changed, true);
+  assert.deepEqual(genDirs(dir), [first, seen[2], seen[3], r.digest.slice(7)].sort());
+  // Grace: with the default 10 minutes every dir here is young, so nothing is pruned even though unused.
+  STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, 5)));
+  const g = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set() }).digest.slice(7);
+  assert.deepEqual(genDirs(dir), [first, seen[2], seen[3], r.digest.slice(7), g].sort(), 'young dirs are kept');
+  // Once old enough they go.
+  const old = new Date(Date.now() - 11 * 60_000);
+  for (const e of genDirs(dir)) utimesSync(join(dir, 'generated', e), old, old);
+  STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, 6)));
+  const h = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set() }).digest.slice(7);
+  assert.deepEqual(genDirs(dir), [g, h].sort());
 });
 
 test('apt: mirrors keep the path; the managed block replaces only itself', () => {
