@@ -4,7 +4,7 @@ import { Callout } from 'fumadocs-ui/components/callout';
 
 // AuraOS docs home. Built from fumadocs-ui primitives so theme, type, and
 // layout match the rest of the docs site automatically. The hero text is the
-// canonical AuraOS branding verbatim — the same strings open
+// canonical AuraOS branding verbatim; the same strings open
 // content/docs/introduction.mdx and the README, so they don't drift.
 export default function HomePage() {
   return (
