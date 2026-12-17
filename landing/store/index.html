@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The AuraOS Store: the official app catalogue for AuraOS.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#04080a">
+
+<title>AuraOS Store</title>
+<link rel="preconnect" href="https://nexus.aura.lakner.io">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap">
+<style>
+  /* The status bar is shared by every landing page (../index.html,
+     ../docs/, ../roadmap/, ../store/), copied by hand: keep them in sync. Below it, the
+     published site fills the rest of the viewport in a frame. The ground is
+     that site's own #04080a, so nothing white shows while the frame loads. */
+  :root {
+    --bg:#04080a; --surface:#0a1014;
+    --primary:#00aaff; --secondary:#88ddff; --human:#ffd166;
+    --text:#ccecff; --dim:#557788;
+    --border:rgba(0,170,255,.20);
+    --glow:0 0 4px #00aaff, 0 0 10px rgba(0,170,255,.22);
+    --aura-font-mono:"Courier New","Courier",monospace;
+    --aura-glow-primary:0 0 4px #00aaff, 0 0 8px rgba(0,170,255,.18);
+    --maxw:980px;
+  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; background:var(--bg); }
+  body { margin:0; color:var(--text); display:flex; flex-direction:column; overflow:hidden; }
+
+  /* status bar */
+  .statusbar { flex:none; position:relative; z-index:10; border-bottom:1px solid var(--border);
+    background:var(--surface);
+    font-family:var(--aura-font-mono); font-size:.75rem; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
+  .statusbar .in { max-width:var(--maxw); margin:0 auto; height:28px; padding:0 28px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .os-name { color:var(--primary); font-weight:bold; text-shadow:var(--aura-glow-primary);
+    white-space:nowrap; user-select:none; flex-shrink:0; text-decoration:none; }
+  .os-name:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
+  .os-ver { color:var(--dim); }
+  .chip { border:1px solid rgba(255,209,102,.4); color:var(--human); padding:2px 8px; font-size:.6rem;
+    letter-spacing:.16em; text-decoration:none; white-space:nowrap;
+    transition:border-color .18s ease, box-shadow .18s ease, color .18s ease; }
+  a.chip:hover { border-color:var(--human); box-shadow:0 0 10px rgba(255,209,102,.28); }
+  a.chip:focus-visible { outline:2px solid var(--human); outline-offset:3px; }
+  .bar-right { display:flex; align-items:center; gap:10px; }
+  .sep { color:var(--primary); text-shadow:var(--glow); user-select:none;
+    display:inline-flex; align-items:center; line-height:1; font-size:1.7em; }
+  .bar-link { color:var(--dim); text-decoration:none; letter-spacing:.08em;
+    transition:color .18s ease, text-shadow .18s ease; }
+  .bar-link:hover, .bar-link[aria-current="page"] { color:var(--primary); text-shadow:var(--aura-glow-primary); }
+  .bar-link:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
+  .icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--human);
+    transition:color .18s ease, filter .18s ease, transform .18s ease; }
+  .icon-btn svg { display:block; }
+  .icon-btn:hover { filter:drop-shadow(0 0 6px rgba(255,209,102,.65)); transform:translateY(-1px); }
+  .icon-btn:focus-visible { outline:2px solid var(--human); outline-offset:3px; }
+
+  /* the frame: every pixel under the bar */
+  .frame { flex:1 1 auto; min-height:0; display:block; width:100%; border:0; background:var(--bg);
+    transition:opacity .2s ease; }
+  /* A framed site that draws a status bar of its own (roadmap, store) slides
+     up under ours, so one bar shows. 29px is its height: 28px plus the border. */
+  .frame.tucked { margin-top:-29px; }
+  /* With JS on, the frame stays invisible until it has painted its first page. */
+  [data-frame="loading"] .frame { opacity:0; }
+  @media (prefers-reduced-motion:reduce) { .frame { transition:none; } }
+
+  @media (max-width:720px) { .statusbar .in .hide { display:none; } }
+  /* the wordmark is the way home on a phone */
+  @media (max-width:480px) { .statusbar .in { padding-inline:12px; } .bar-right { gap:7px; } .statusbar .in .hide-xs { display:none; } }
+  @media (max-width:360px) { .statusbar .in { padding-inline:8px; gap:8px; } .bar-right { gap:5px; } }
+</style>
+<script>document.documentElement.setAttribute("data-frame", "loading");</script>
+</head>
+<body>
+
+<header class="statusbar">
+  <div class="in">
+    <a class="os-name" href="../" aria-label="AuraOS Homepage">AURA<span class="os-ver">OS</span></a>
+    <nav class="bar-right" aria-label="AuraOS">
+      <a class="bar-link hide-xs" href="../">Start</a>
+      <span class="sep hide-xs" aria-hidden="true">·</span>
+      <a class="bar-link" href="../store/" aria-current="page">Store</a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a class="bar-link hide" href="../docs/">Docs</a>
+      <span class="sep hide" aria-hidden="true">·</span>
+      <a class="bar-link" href="../roadmap/">Roadmap</a>
+      <span class="sep hide" aria-hidden="true">·</span>
+      <a class="bar-link hide" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a class="chip" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub">Pre-alpha</a>
+      <a class="icon-btn" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub" aria-label="AuraOS on GitHub">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+    </nav>
+  </div>
+</header>
+
+<iframe class="frame tucked" id="frame" title="AuraOS Store" src="https://nexus.aura.lakner.io/"
+  referrerpolicy="strict-origin-when-cross-origin"></iframe>
+
+<script>
+  (function () {
+    var ORIGIN = "https://nexus.aura.lakner.io";
+    var frame = document.getElementById("frame");
+    function show() { document.documentElement.removeAttribute("data-frame"); }
+    frame.addEventListener("load", show);
+    /* a slow or refused load still ends with the frame visible */
+    setTimeout(show, 6000);
+
+    /* Deep link: the store routes by hash, so /store/#/connect opens
+       its #/connect view. */
+    var h = location.hash;
+    if (h.indexOf("#/") === 0) frame.src = ORIGIN + "/" + h;
+  })();
+</script>
+</body>
+</html>

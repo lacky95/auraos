@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap">
 <style>
   /* The status bar is shared by every landing page (../index.html,
-     ../docs/, ../roadmap/), copied by hand: keep them in sync. Below it, the
+     ../docs/, ../roadmap/, ../store/), copied by hand: keep them in sync. Below it, the
      published site fills the rest of the viewport in a frame. The ground is
      that site's own #04080a, so nothing white shows while the frame loads. */
   :root {
@@ -61,7 +61,7 @@
   /* the frame: every pixel under the bar */
   .frame { flex:1 1 auto; min-height:0; display:block; width:100%; border:0; background:var(--bg);
     transition:opacity .2s ease; }
-  /* A framed site that draws this same status bar itself (the roadmap) slides
+  /* A framed site that draws a status bar of its own (roadmap, store) slides
      up under ours, so one bar shows. 29px is its height: 28px plus the border. */
   .frame.tucked { margin-top:-29px; }
   /* With JS on, the frame stays invisible until it has painted its first page. */
@@ -69,7 +69,9 @@
   @media (prefers-reduced-motion:reduce) { .frame { transition:none; } }
 
   @media (max-width:720px) { .statusbar .in .hide { display:none; } }
-  @media (max-width:480px) { .statusbar .in { padding-inline:12px; } .bar-right { gap:7px; } }
+  /* the wordmark is the way home on a phone */
+  @media (max-width:480px) { .statusbar .in { padding-inline:12px; } .bar-right { gap:7px; } .statusbar .in .hide-xs { display:none; } }
+  @media (max-width:360px) { .statusbar .in { padding-inline:8px; gap:8px; } .bar-right { gap:5px; } }
 </style>
 <script>document.documentElement.setAttribute("data-frame", "loading");</script>
 </head>
@@ -79,9 +81,9 @@
   <div class="in">
     <a class="os-name" href="../" aria-label="AuraOS Homepage">AURA<span class="os-ver">OS</span></a>
     <nav class="bar-right" aria-label="AuraOS">
-      <a class="bar-link" href="../">Start</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a class="bar-link hide" href="https://nexus.aura.lakner.io">Store</a>
+      <a class="bar-link hide-xs" href="../">Start</a>
+      <span class="sep hide-xs" aria-hidden="true">·</span>
+      <a class="bar-link hide" href="../store/">Store</a>
       <span class="sep hide" aria-hidden="true">·</span>
       <a class="bar-link" href="../docs/" aria-current="page">Docs</a>
       <span class="sep" aria-hidden="true">·</span>
