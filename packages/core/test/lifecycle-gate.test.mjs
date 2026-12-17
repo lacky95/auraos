@@ -163,11 +163,15 @@ test('C13: after a kill, waitPortReleased waits for the exit and the listener re
   // Real tree: a detached group whose grandchild listens; after SIGKILL to the group the port is released.
   const port = await freePort();
   const child = spawn('bash', ['-c', `node -e "require('http').createServer((q,s)=>s.end('x')).listen(${port},'127.0.0.1')" & wait`], { detached: true, stdio: 'ignore' });
-  for (let i = 0; i < 100 && listenerOwnership(port, child.pid) !== 'own'; i++) await sleep(50);
-  assert.equal(listenerOwnership(port, child.pid), 'own');
-  process.kill(-child.pid, 'SIGKILL');
-  assert.equal(await waitPortReleased(port, child.pid, () => child.exitCode !== null || child.signalCode !== null), 'released');
-  assert.equal(listenerOwnership(port, child.pid), 'none');
+  try {
+    for (let i = 0; i < 300 && listenerOwnership(port, child.pid) !== 'own'; i++) await sleep(50);
+    assert.equal(listenerOwnership(port, child.pid), 'own');
+    process.kill(-child.pid, 'SIGKILL');
+    assert.equal(await waitPortReleased(port, child.pid, () => child.exitCode !== null || child.signalCode !== null), 'released');
+    assert.equal(listenerOwnership(port, child.pid), 'none');
+  } finally {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ }
+  }
 });
 
 test('inspectSpawned binds to the created container: its pid and its own address on the shared network', () => {
