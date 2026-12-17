@@ -9,9 +9,17 @@
 // and the user's (NPM_CONFIG_USERCONFIG, else ~/.npmrc), and pnpm_config_*
 // env, which outranks both. It still follows HTTP(S)_PROXY/NO_PROXY and the
 // CA env as fallbacks. So a system operation with no user of its own (the
-// image build, os/boot.sh, the builders) uses this npmrc as its user config;
-// a person's session keeps their own files, and the registry reaches pnpm
-// there only once IC-5 decides how (no env that would outrank their files).
+// image build, os/boot.sh, the builders) uses this npmrc as its user config.
+//   pnpm_config_registry  (owner C14 C2) the registry for pnpm in a workload
+//                         and a person's session (the System Terminal ships
+//                         pnpm): pnpm 12 has no system layer, so this env is
+//                         its only one. It outranks a ~/.npmrc or project
+//                         `registry=` for pnpm (scoped registries and auth
+//                         there still apply); a person overrides it in their
+//                         shell (`export pnpm_config_registry=…`) or with
+//                         --registry. The dependency builders drop it: there
+//                         the npmrc is the user config and an app's own
+//                         .npmrc wins (ContainerRunner builderInfraView).
 // Never into a home or an app tree. Credentials are secret files for the
 // builders only (infra_npmrc as a per-build user config, infra_npm_basic for
 // corepack); apps never get them (O4).
@@ -31,6 +39,7 @@ export function render(cfg, view) {
     lines.push(`registry=${r.url}`);
     for (const s of Object.keys(r.scopes ?? {}).sort()) lines.push(`${s}:registry=${r.scopes[s]}`);
     env.COREPACK_NPM_REGISTRY = r.url.replace(/\/+$/, '');
+    env.pnpm_config_registry = r.url;
   }
   // yarn classic reads no proxy env of its own: the npmrc carries it (credential-free).
   if (p?.http) lines.push(`proxy=${p.http}`);

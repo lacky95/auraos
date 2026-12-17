@@ -13,7 +13,7 @@
       "npmrc": "# AuraOS infrastructure configuration (D94): global layer, managed. ~/.npmrc and a project .npmrc win.\nregistry=https://artifactory.corp.example/api/npm/npm-remote/\n@corp:registry=https://artifactory.corp.example/api/npm/npm-local/\nproxy=http://proxy.corp.example:3128\nhttps-proxy=http://proxy.corp.example:3128\nnoproxy=.corp.example,10.0.0.0/8,artifactory.corp.example,localhost,127.0.0.1,::1,.localhost,aura-shell,aura-net,.aura-net\ncafile=/etc/aura/infra/ca-bundle.pem\n",
       "oci/mirrors": "docker.io\tartifactory.corp.example/docker-remote\nghcr.io\tartifactory.corp.example/ghcr-remote\n",
       "xdg/pip/pip.conf": "# AuraOS infrastructure configuration (D94): system layer, managed. User and venv pip.conf win.\n[global]\nindex-url = https://artifactory.corp.example/api/pypi/pypi-remote/simple\ncert = /etc/aura/infra/ca-bundle.pem\n",
-      "xdg/uv/uv.toml": "# AuraOS infrastructure configuration (D94): system layer, managed. ~/.config/uv/uv.toml and the project win.\nnative-tls = true\n\n[[index]]\nurl = \"https://artifactory.corp.example/api/pypi/pypi-remote/simple\"\ndefault = true\n"
+      "xdg/uv/uv.toml": "# AuraOS infrastructure configuration (D94): system layer, managed. ~/.config/uv/uv.toml and the project win.\nnative-tls = true\npython-downloads = \"manual\"\n\n[[index]]\nurl = \"https://artifactory.corp.example/api/pypi/pypi-remote/simple\"\ndefault = true\n"
     },
     "env": {
       "COREPACK_NPM_REGISTRY": "https://artifactory.corp.example/api/npm/npm-remote",
@@ -31,7 +31,8 @@
       "XDG_CONFIG_DIRS": "/etc/aura/infra/xdg:/etc/xdg",
       "http_proxy": "http://proxy.corp.example:3128",
       "https_proxy": "http://proxy.corp.example:3128",
-      "no_proxy": ".corp.example,10.0.0.0/8,artifactory.corp.example,localhost,127.0.0.1,::1,.localhost,aura-shell,aura-net,.aura-net"
+      "no_proxy": ".corp.example,10.0.0.0/8,artifactory.corp.example,localhost,127.0.0.1,::1,.localhost,aura-shell,aura-net,.aura-net",
+      "pnpm_config_registry": "https://artifactory.corp.example/api/npm/npm-remote/"
     },
     "systemPaths": {
       "/etc/apt/apt.conf.d/90aura-infra": "apt/apt.conf.d/90aura-infra",
@@ -89,12 +90,13 @@
     "files": {
       "npmrc": "# AuraOS infrastructure configuration (D94): global layer, managed. ~/.npmrc and a project .npmrc win.\nregistry=http://npm.internal/\n",
       "xdg/pip/pip.conf": "# AuraOS infrastructure configuration (D94): system layer, managed. User and venv pip.conf win.\n[global]\nindex-url = http://pypi.internal/simple\ntrusted-host = pypi.internal\n",
-      "xdg/uv/uv.toml": "# AuraOS infrastructure configuration (D94): system layer, managed. ~/.config/uv/uv.toml and the project win.\n\n[[index]]\nurl = \"http://pypi.internal/simple\"\ndefault = true\n"
+      "xdg/uv/uv.toml": "# AuraOS infrastructure configuration (D94): system layer, managed. ~/.config/uv/uv.toml and the project win.\npython-downloads = \"manual\"\n\n[[index]]\nurl = \"http://pypi.internal/simple\"\ndefault = true\n"
     },
     "env": {
       "COREPACK_NPM_REGISTRY": "http://npm.internal",
       "NPM_CONFIG_GLOBALCONFIG": "/etc/aura/infra/npmrc",
-      "XDG_CONFIG_DIRS": "/etc/aura/infra/xdg:/etc/xdg"
+      "XDG_CONFIG_DIRS": "/etc/aura/infra/xdg:/etc/xdg",
+      "pnpm_config_registry": "http://npm.internal/"
     },
     "systemPaths": {
       "/usr/local/etc/npmrc": "npmrc"

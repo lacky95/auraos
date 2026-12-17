@@ -370,6 +370,48 @@ test('pnpm: the rendered npmrc as a system operation\'s user config; a project .
   assert.equal(get().split('\n').pop(), 'https://proj.example/');
 });
 
+test('npm adapter (owner C14 C2): pnpm_config_registry = registries.npm.url for workloads and sessions; absent without a registry', () => {
+  const ex = A.renderInfra(cfgOf(CASES.example), VIEW);
+  assert.equal(ex.env.pnpm_config_registry, 'https://artifactory.corp.example/api/npm/npm-remote/');
+  assert.match(ex.files.npmrc, /^registry=https:\/\/artifactory\.corp\.example\/api\/npm\/npm-remote\/$/m, 'the same registry as npm\'s global layer');
+  assert.equal(A.renderInfra(cfgOf(CASES['proxy-only']), VIEW).env.pnpm_config_registry, undefined);
+  assert.equal(A.renderInfra(cfgOf(CASES['ca-replace']), { files: FILES }).env.pnpm_config_registry, undefined);
+});
+
+test('pnpm: in a session with no user configuration the render\'s env gives the registry; a shell export or --registry overrides', { skip: !have('pnpm') && 'no pnpm' }, (t) => {
+  const d = tmp('aura-tools-');
+  const r = A.renderInfra(cfgOf(CASES.example), VIEW);
+  const proj = join(d, 'proj'); mkdirSync(proj); writeFileSync(join(proj, 'package.json'), '{}');
+  const env = toolEnv(d, { pnpm_config_registry: r.env.pnpm_config_registry, NPM_CONFIG_GLOBALCONFIG: join(d, 'npmrc') });
+  const get = (e = env, args = []) => { const x = spawnSync('pnpm', ['config', 'get', 'registry', ...args], { cwd: proj, env: e, encoding: 'utf8' }); return `${x.stdout}${x.stderr}`.trim(); };
+  const first = get();
+  if (/Could not download/.test(first)) return t.skip('pnpm native binary not cached here');
+  assert.equal(first.split('\n').pop(), 'https://artifactory.corp.example/api/npm/npm-remote/');
+  assert.equal(get({ ...env, pnpm_config_registry: 'https://mine.example/' }).split('\n').pop(), 'https://mine.example/');
+  assert.equal(get(env, ['--registry', 'https://flag.example/']).split('\n').pop(), 'https://flag.example/');
+});
+
+test('pip: the rendered pip.conf is the XDG system layer; ~/.config/pip/pip.conf wins', { skip: !have('pip3') && 'no pip3' }, () => {
+  const d = tmp('aura-tools-');
+  const { tree } = R.renderTree(A.renderInfra(cfgOf(CASES.example), VIEW));
+  mkdirSync(join(d, 'xdg/pip'), { recursive: true });
+  writeFileSync(join(d, 'xdg/pip/pip.conf'), tree['xdg/pip/pip.conf']);
+  const env = toolEnv(d, { XDG_CONFIG_DIRS: join(d, 'xdg'), PIP_DISABLE_PIP_VERSION_CHECK: '1' });
+  const get = () => execFileSync('pip3', ['config', 'list'], { env }).toString();
+  assert.match(get(), /^global\.index-url='https:\/\/artifactory\.corp\.example\/api\/pypi\/pypi-remote\/simple'$/m);
+  mkdirSync(join(env.HOME, '.config/pip'), { recursive: true });
+  writeFileSync(join(env.HOME, '.config/pip/pip.conf'), '[global]\nindex-url = https://user.example/simple\n');
+  assert.match(get(), /^global\.index-url='https:\/\/user\.example\/simple'$/m);
+});
+
+test('uv.toml: python-downloads = "manual" only with an internal index; never an insecure host', () => {
+  const uv = (c, v = VIEW) => A.renderInfra(cfgOf(c), v).files['xdg/uv/uv.toml'] ?? '';
+  assert.match(uv(CASES.example), /^python-downloads = "manual"$/m);
+  assert.match(uv(CASES['http-index']), /^python-downloads = "manual"$/m);
+  assert.doesNotMatch(uv(CASES['ca-replace'], { files: FILES }), /python-downloads/, 'a CA alone changes no uv behaviour');
+  for (const c of Object.keys(CASES)) assert.doesNotMatch(uv(CASES[c], c === 'ca-replace' ? { files: FILES } : VIEW), /allow-insecure-host|extra-index-url/);
+});
+
 test('git: GIT_CONFIG_SYSTEM carries the CA and mirror rewrites; ~/.gitconfig wins', { skip: !have('git') && 'no git' }, () => {
   const d = tmp('aura-tools-');
   const { tree } = R.renderTree(A.renderInfra(cfgOf(CASES.example), VIEW));
@@ -437,9 +479,27 @@ test('Dockerfile: pnpm pinned, no agent CLI baked in, no silent install, buildx 
   assert.match(code, /^ARG PNPM_VERSION=\d+\.\d+\.\d+$/m);
   assert.match(code, /^ARG PNPM_INTEGRITY=sha512-[A-Za-z0-9+/]{86}==$/m);
   assert.match(code, /node \/run\/aura-pnpm\/install\.mjs "pnpm@\$\{PNPM_VERSION\}" "\$\{PNPM_INTEGRITY\}"/);
-  assert.equal((code.match(/aura-pnpm\/install\.mjs/g) ?? []).length, 1, 'pnpm is installed once (base), not again per stage');
+  // Once per image: the shell (base) and the app/Terminal image (aura-base, owner C14 C2); never per build stage.
+  const stageOf = (i) => [...code.slice(0, i).matchAll(/^FROM\s+\S+\s+AS\s+(\S+)$/gm)].pop()?.[1];
+  assert.deepEqual([...code.matchAll(/aura-pnpm\/install\.mjs/g)].map((m) => stageOf(m.index)), ['aura-base', 'base'], 'pnpm is installed in base and aura-base only');
   assert.doesNotMatch(code, /corepack prepare|corepack enable(?! yarn)/, 'D94-PNPM: corepack provides no pnpm');
   assert.match(code, /cli-plugins\/docker-buildx/);
+});
+
+test('Dockerfile (owner C14 C2): the Terminal image ships pnpm, pip and uv, pinned; npm/npx are Node\'s own', () => {
+  const code = DOCKERFILE.replace(/^#.*$/gm, '');
+  const stage = (n) => { const i = code.search(new RegExp(`^FROM\\s+\\S+\\s+AS\\s+${n}$`, 'm')); const j = code.slice(i + 1).search(/^FROM\s/m); return code.slice(i, j < 0 ? undefined : i + 1 + j); };
+  const base = stage('aura-base');
+  assert.match(code, /^ARG PIP_DEB_VERSION=\d[\w.+~-]*$/m);
+  assert.match(base, /python3-pip=\$\{PIP_DEB_VERSION\}/, 'pip: Debian\'s package at a pinned version');
+  assert.match(code, /^ARG UV_VERSION=\d+\.\d+\.\d+$/m);
+  for (const a of ['AMD64', 'ARM64']) assert.match(code, new RegExp(`^ARG UV_SHA256_${a}=[0-9a-f]{64}$`, 'm'));
+  assert.match(base, /aura_url "https:\/\/github\.com\/astral-sh\/uv\/releases\/download\/\$\{UV_VERSION\}\//, 'uv through registries.artifacts');
+  assert.match(base, /sha256sum -c -/, 'uv: the digest is checked before anything is installed');
+  assert.match(base, /\[ "\$\(uv --version \| cut -d' ' -f2\)" = "\$\{UV_VERSION\}" \]/);
+  assert.match(base, /\[ "\$\(pnpm --version\)" = "\$\{PNPM_VERSION\}" \]/);
+  assert.doesNotMatch(code, /\bnpm\b[^\n]*\bpnpm\b[^\n]*\b(ln|alias)\b|alias npm=|ln -s[^\n]*pnpm[^\n]*\/npm\b/, 'no npm alias or shim to pnpm');
+  assert.doesNotMatch(base, /npm (i|install) -g npm|corepack enable(?! yarn)/, 'npm/npx stay the Node image\'s own');
 });
 
 // ── D94-PNPM: pnpm through npm, pinned by version and sha512 ────────────────

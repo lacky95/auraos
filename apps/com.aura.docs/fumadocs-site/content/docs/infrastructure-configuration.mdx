@@ -80,14 +80,18 @@ or GitHub Enterprise. A missing key keeps its default.
 The config is rendered into `/data/aura/infra/generated/<digest>/` (an atomic `current` link,
 the previous render kept). Each tool gets it in its **system** layer, so a user's or a project's
 own settings still win: `~/.npmrc` and a project `.npmrc` over the global npmrc, `~/.gitconfig`
-over the system gitconfig, a venv's `pip.conf` over the system one.
+over the system gitconfig, a venv's `pip.conf` over the system one. One exception: pnpm 12 has no
+system layer, so its registry comes from the env `pnpm_config_registry`, which outranks a
+`registry=` line in `~/.npmrc` or a project `.npmrc` for pnpm (scoped registries and auth there
+still apply). To use another registry with pnpm, `export pnpm_config_registry=…` in your shell or
+pass `--registry`. Dependency builds drop it, so an app's own `.npmrc` wins there.
 
 | Consumer | What it gets |
 |---|---|
 | The shell and its kernel | The proxy (internal traffic to apps, sidecars and the shell itself stays direct), the CAs, every child process's env. A CA or proxy change applies live; a proxy configured for the first time needs `aura restart os` (the boot status says so). |
-| Apps (containers and PRoot) | Read-only at `/etc/aura/infra`: the CA bundle, npmrc, pip/uv and git config; env `HTTPS_PROXY`/`NO_PROXY` without credentials, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `NPM_CONFIG_GLOBALCONFIG`, `GIT_CONFIG_SYSTEM`. No manifest change. A granted Context key of the same name wins. Applies at an instance's next start. |
+| Apps (containers and PRoot) | Read-only at `/etc/aura/infra`: the CA bundle, npmrc, pip/uv and git config; env `HTTPS_PROXY`/`NO_PROXY` without credentials, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `NPM_CONFIG_GLOBALCONFIG`, `pnpm_config_registry`, `XDG_CONFIG_DIRS` (pip, uv), `GIT_CONFIG_SYSTEM`. No manifest change. A granted Context key of the same name wins. Applies at an instance's next start. |
 | OS sidecars | The proxy env, and their image through `registries.oci.mirrors`. |
-| The System Terminal | Like an app. pnpm reads no global npmrc: in a session it takes the registry from your `~/.npmrc` or the project's `.npmrc`. |
+| The System Terminal | Like an app. Its image ships npm and npx (Node's own), pnpm, pip and uv; with no user configuration each uses the configured registry, proxy and CA. uv uses the image's `python3` and downloads no interpreter on its own when an internal Python index is set (`python-downloads = "manual"`); an explicit `uv python install` downloads from upstream through the proxy. |
 | Capability installs | The proxy and CA env; downloads through `registries.artifacts.rewrites`. |
 | Nexus (oras, store index) | The proxy and CA; the store from `endpoints`. |
 | Image builds, the release builder and updates | Everything, including the credentials, as BuildKit secrets for the step that needs them. |

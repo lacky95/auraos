@@ -16,6 +16,17 @@
 # (registries.oci.mirrors["docker.io"]; the daemon pulls them, D94 §6.5).
 ARG DOCKER_IO_REGISTRY=docker.io
 
+# pnpm, pinned (no @latest) by version AND sha512 (owner decision D94-PNPM,
+# option C): npm installs it from registries.npm (the build's npmrc: registry,
+# credentials, proxy, CA) with `npm ci --ignore-scripts` from os/pnpm's lock.
+# os/pnpm/install.mjs fails the build unless the lock, PNPM_INTEGRITY below and
+# the registry's packument agree, and npm checks every tarball against the lock.
+# Not corepack: it reads the registry's version document, which a Nexus npm
+# proxy answers with a wrong dist.tarball. Declared once here: the same pin in
+# the shell image (base) and the app/Terminal image (aura-base, owner C14 C2).
+ARG PNPM_VERSION=12.18.0
+ARG PNPM_INTEGRITY=sha512-nXiC1dyCFH7PxOBiqjSDTgrQKWcQoYN6ERWuASEn02txCeMhrBWYod0KZVl2gbHpmRfhLtDXSerpEYeUM2O+sw==
+
 FROM scratch AS aura-infra-public
 
 # Valkey binaries come from the official image (see the base stage).
@@ -41,6 +52,14 @@ FROM ${DOCKER_IO_REGISTRY}/library/node:22.23.5-bookworm AS aura-base
 # (see apps/com.aura.terminal/tmux.conf). Without it in the image the terminal
 # silently falls back to a bare shell that dies with its PTY on every app
 # restart or code reload.
+#
+# pip (owner C14 C2): Debian's python3-pip, pinned to bookworm's version (apt
+# verifies the archive signature; the source is registries.apt through
+# build-env.sh). Its index, CA and proxy at runtime are the D94 python adapter's
+# system layer ($XDG_CONFIG_DIRS/pip/pip.conf); Debian's EXTERNALLY-MANAGED
+# marker stays (normal semantics: a venv, --user or --target). python3-venv is
+# not pinned: it is a metapackage that follows the image's python3 (bookworm).
+ARG PIP_DEB_VERSION=23.0.1+dfsg-1
 RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-env.sh \
     --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra \
     --mount=type=secret,id=infra_proxy --mount=type=secret,id=infra_proxy_http --mount=type=secret,id=infra_mtls \
@@ -55,6 +74,8 @@ RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-
     lsof \
     dnsutils \
     iproute2 \
+    python3-pip=${PIP_DEB_VERSION} \
+    python3-venv \
   && rm -rf /var/lib/apt/lists/*
 
 # Zot — OCI Distribution registry, baked in so com.aura.registry doesn't
@@ -73,6 +94,44 @@ RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-
  && curl -fsSL "$(aura_url "https://github.com/project-zot/zot/releases/download/${ZOT_VERSION}/zot-linux-${ARCH}-minimal")" -o /usr/local/bin/zot \
  && chmod +x /usr/local/bin/zot \
  && zot --version
+
+# uv (owner C14 C2): the upstream static release for the build's architecture,
+# pinned by version AND sha256 (the release's own .sha256, recorded here; the
+# build fails on any other digest). Downloaded through registries.artifacts
+# (aura_url), unpacked in the step's tmpfs. At runtime its index, CA and proxy
+# are the D94 python adapter's system layer ($XDG_CONFIG_DIRS/uv/uv.toml).
+ARG UV_VERSION=0.13.10
+ARG UV_SHA256_AMD64=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_SHA256_ARM64=14590f644805a6234ffe071154340669e38137f38e60aa9629690119704107d2
+RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-env.sh \
+    --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra \
+    --mount=type=secret,id=infra_proxy --mount=type=secret,id=infra_proxy_http --mount=type=secret,id=infra_mtls \
+    --mount=type=tmpfs,target=/run/aura-build \
+    . /run/aura-infra/build-env.sh \
+ && case "$(dpkg --print-architecture)" in \
+      amd64) UV_T=x86_64; UV_SUM=${UV_SHA256_AMD64} ;; \
+      arm64) UV_T=aarch64; UV_SUM=${UV_SHA256_ARM64} ;; \
+      *) echo "uv: no pinned release for $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac \
+ && curl -fsSL "$(aura_url "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-${UV_T}-unknown-linux-gnu.tar.gz")" -o /run/aura-build/uv.tgz \
+ && echo "${UV_SUM}  /run/aura-build/uv.tgz" | sha256sum -c - \
+ && tar -xzf /run/aura-build/uv.tgz -C /run/aura-build \
+ && install -m 0755 "/run/aura-build/uv-${UV_T}-unknown-linux-gnu/uv" "/run/aura-build/uv-${UV_T}-unknown-linux-gnu/uvx" /usr/local/bin/ \
+ && [ "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}" ]
+
+# pnpm (owner C14 C2): the same pinned install as the shell image (base stage,
+# global ARGs above). npm and npx are the image's Node's own (node:22), unchanged.
+ARG PNPM_VERSION
+ARG PNPM_INTEGRITY
+RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-env.sh \
+    --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra \
+    --mount=type=secret,id=infra_proxy --mount=type=secret,id=infra_proxy_http --mount=type=secret,id=infra_mtls \
+    --mount=type=tmpfs,target=/run/aura-build \
+    --mount=type=secret,id=infra_npmrc \
+    --mount=type=bind,source=os/pnpm,target=/run/aura-pnpm \
+    . /run/aura-infra/build-env.sh \
+ && node /run/aura-pnpm/install.mjs "pnpm@${PNPM_VERSION}" "${PNPM_INTEGRITY}" \
+ && [ "$(pnpm --version)" = "${PNPM_VERSION}" ]
 
 # Stream T2 (owner decision 2026-11-27): the System Terminal's session launcher. The Terminal container
 # starts it as root with only SETUID/SETGID (and no-new-privileges); it runs the Terminal server as the
@@ -256,15 +315,10 @@ RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-
  && install -m 0755 /tmp/proot-src/src/proot /usr/local/bin/proot \
  && rm -rf /tmp/proot-src
 
-# pnpm, pinned (no @latest) by version AND sha512 (owner decision D94-PNPM,
-# option C): npm installs it from registries.npm (the build's npmrc: registry,
-# credentials, proxy, CA) with `npm ci --ignore-scripts` from os/pnpm's lock.
-# os/pnpm/install.mjs fails the build unless the lock, PNPM_INTEGRITY below and
-# the registry's packument agree, and npm checks every tarball against the lock.
-# Not corepack: it reads the registry's version document, which a Nexus npm
-# proxy answers with a wrong dist.tarball. yarn stays on corepack as before.
-ARG PNPM_VERSION=12.18.0
-ARG PNPM_INTEGRITY=sha512-nXiC1dyCFH7PxOBiqjSDTgrQKWcQoYN6ERWuASEn02txCeMhrBWYod0KZVl2gbHpmRfhLtDXSerpEYeUM2O+sw==
+# pnpm: the pinned install (global ARGs at the top, D94-PNPM). yarn stays on
+# corepack as before.
+ARG PNPM_VERSION
+ARG PNPM_INTEGRITY
 RUN --mount=type=bind,source=os/infra/build-env.sh,target=/run/aura-infra/build-env.sh \
     --mount=type=bind,from=aura-infra-public,target=/etc/aura/infra \
     --mount=type=secret,id=infra_proxy --mount=type=secret,id=infra_proxy_http --mount=type=secret,id=infra_mtls \

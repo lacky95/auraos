@@ -15,7 +15,7 @@
 //   --worktree DIR    the checkout to check (default: the current directory); mounted rw at its own path
 //   --image IMG       default `self`: the image of the container this runs in (in aura-shell: the shell image,
 //                     the toolchain the suites are written for: node, pnpm (os/pnpm), valkey-server);
-//                     outside a container aura-base (node only: no pnpm, no valkey-server)
+//                     outside a container aura-base (node, pnpm, pip, uv: no valkey-server)
 //   --cpus N --memory BYTES|6g --pids N     the limits profile (DEFAULT_CHECK_LIMITS)
 //   --network none|bridge                   default none; bridge only for `pnpm install` through the registry
 //   --timeout SEC     default 2400; the container is killed after it
