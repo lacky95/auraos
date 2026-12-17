@@ -16,6 +16,11 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Orbitron:wght@600;700;800&family=Share+Tech+Mono&display=swap">
+<!-- landing:head (sync-nav.mjs) -->
+<link rel="icon" type="image/png" sizes="32x32" href="assets/favicon.png">
+<link rel="stylesheet" href="nav.css">
+<script src="nav.js"></script>
+<!-- /landing:head -->
 <style>
   /* scificn HUD · AuraOS "CYAN" theme (bridge-display blue). Tokens lifted from
      ThemeManager CYAN + the scificn bridge. Deliberate single dark world; every
@@ -59,39 +64,7 @@
   .agent { color:var(--primary); text-shadow:var(--glow); }
   .human { color:var(--human); text-shadow:var(--glow-human); }
 
-  /* status bar */
-  /* Mirrors the AuraOS shell's own status bar (StatusBar.astro): 28px tall,
-     surface ground, mono face at --aura-font-size-sm with .08em tracking. */
-  .statusbar { position:sticky; top:0; z-index:10; border-bottom:1px solid var(--border);
-    background:var(--surface); backdrop-filter:blur(6px);
-    font-family:var(--aura-font-mono); font-size:.75rem; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
-  .statusbar .in { max-width:var(--maxw); margin:0 auto; height:28px; padding:0 28px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
-  /* The shell wordmark, verbatim: AURA in primary + glow, OS dimmed. */
-  .os-name { color:var(--primary); font-weight:bold; text-shadow:var(--aura-glow-primary);
-    white-space:nowrap; user-select:none; flex-shrink:0; text-decoration:none; }
-  .os-name:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
-  .os-ver { color:var(--dim); }
-  .statusbar b { color:var(--secondary); font-weight:400; }
   .led { color:var(--primary); text-shadow:var(--glow); }
-  .chip { border:1px solid rgba(255,209,102,.4); color:var(--human); padding:2px 8px; font-size:.6rem;
-    letter-spacing:.16em; text-decoration:none; white-space:nowrap;
-    transition:border-color .18s ease, box-shadow .18s ease, color .18s ease; }
-  a.chip:hover { border-color:var(--human); box-shadow:0 0 10px rgba(255,209,102,.28); }
-  a.chip:focus-visible { outline:2px solid var(--human); outline-offset:3px; }
-  .bar-right { display:flex; align-items:center; gap:10px; }
-  /* U+00B7 middle dot, centred on the row rather than sitting on the baseline */
-  .sep { color:var(--primary); text-shadow:var(--glow); user-select:none;
-    display:inline-flex; align-items:center; line-height:1; font-size:1.7em; }
-  .bar-link { color:var(--dim); text-decoration:none; letter-spacing:.08em;
-    transition:color .18s ease, text-shadow .18s ease; }
-  .bar-link:hover, .bar-link[aria-current="page"] { color:var(--primary); text-shadow:var(--aura-glow-primary); }
-  .bar-link:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
-  /* amber, matching the PRE-ALPHA chip */
-  .icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--human);
-    transition:color .18s ease, filter .18s ease, transform .18s ease; }
-  .icon-btn svg { display:block; }
-  .icon-btn:hover { filter:drop-shadow(0 0 6px rgba(255,209,102,.65)); transform:translateY(-1px); }
-  .icon-btn:focus-visible { outline:2px solid var(--human); outline-offset:3px; }
 
 
   .tag { font-family:var(--mono); font-size:.7rem; letter-spacing:.2em; text-transform:uppercase; color:var(--primary); text-shadow:var(--glow); }
@@ -108,7 +81,7 @@
   .hero { padding:72px 0 56px; }
   .kicker { display:flex; align-items:center; gap:12px; margin-bottom:32px; font-family:var(--mono); font-size:.72rem; letter-spacing:.26em; text-transform:uppercase; color:var(--dim); }
   .diode { width:10px; height:10px; background:var(--primary); box-shadow:var(--glow); flex:none; clip-path:polygon(50% 0,100% 50%,50% 100%,0 50%); }
-  .wordmark { font-family:var(--disp); font-weight:800; font-size:clamp(3rem,12vw,6.4rem); line-height:1; letter-spacing:.06em; color:var(--text); text-shadow:0 0 30px rgba(0,170,255,.3); }
+  .wordmark { font-family:var(--disp); font-weight:800; font-size:min(clamp(3rem,12vw,6.4rem),16vw); line-height:1; letter-spacing:.06em; color:var(--text); text-shadow:0 0 30px rgba(0,170,255,.3); }
   .wordmark b { color:var(--primary); text-shadow:var(--glow); }
   .slogans { margin-top:26px; display:flex; flex-direction:column; gap:11px; }
   .slogan-1 { font-family:var(--body); font-weight:600; font-size:clamp(1.35rem,4.2vw,2.25rem); line-height:1.14; }
@@ -204,11 +177,29 @@
   .st.now li::before { content:"▸"; position:absolute; left:0; top:2px; color:var(--primary); font-size:.7rem; }
   .st.next li::before { content:"◇"; position:absolute; left:0; top:2px; color:var(--human); font-size:.7rem; }
 
-  footer { padding:44px 0 64px; border-top:1px solid var(--border); display:flex; justify-content:space-between; gap:18px; flex-wrap:wrap; align-items:center; }
-  .foot { display:flex; align-items:center; gap:12px; font-family:var(--mono); font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; color:var(--faint); }
-  .foot-links { display:flex; gap:12px; font-family:var(--mono); font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; }
-  .foot-links a { color:var(--dim); text-decoration:none; }
-  .foot-links a:hover { color:var(--primary); text-shadow:var(--glow); }
+  /* footer: the brand, then where to go next; no in-page anchors */
+  .site-foot { padding:48px 0 40px; border-top:1px solid var(--border);
+    display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,2fr); gap:36px 48px; }
+  .foot-mark { font-family:var(--disp); font-weight:800; font-size:1.25rem; letter-spacing:.06em;
+    color:var(--text); text-decoration:none; }
+  .foot-mark b { color:var(--primary); text-shadow:var(--glow); }
+  .foot-tag { margin-top:14px; font-family:var(--mono);
+    font-size:.72rem; letter-spacing:.14em; text-transform:uppercase; color:var(--faint); }
+  .foot-tag .diode { display:inline-block; vertical-align:-1px; margin-right:8px; }
+  .foot-about { margin-top:12px; max-width:34ch; font-size:.9rem; color:var(--dim); }
+  .foot-cols { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:28px 24px; }
+  .foot-h { font-family:var(--mono); font-size:.7rem; font-weight:400; letter-spacing:.2em;
+    text-transform:uppercase; color:var(--primary); text-shadow:var(--glow); margin-bottom:12px; }
+  .foot-cols ul { list-style:none; margin:0; padding:0; display:grid; gap:4px; }
+  .foot-cols a { display:inline-block; padding:4px 0; color:var(--dim); text-decoration:none;
+    font-size:.92rem; overflow-wrap:anywhere; transition:color .18s ease, text-shadow .18s ease; }
+  .foot-cols a:hover { color:var(--primary); text-shadow:var(--glow); }
+  .foot-cols a:focus-visible, .foot-mark:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
+  .ext { color:var(--faint); font-size:.85em; }
+  .foot-base { grid-column:1 / -1; padding-top:20px; border-top:1px solid var(--border);
+    display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 24px;
+    font-family:var(--mono); font-size:.68rem; letter-spacing:.12em; text-transform:uppercase; color:var(--faint); }
+  .foot-base a { color:var(--dim); }
 
   /* ── scroll reveal: sections open one by one, only when JS is on ── */
   [data-reveal="on"] .rv { opacity:0; transform:translateY(22px);
@@ -277,11 +268,16 @@
     .plist { grid-template-columns:1fr; }
     section { padding:46px 0; }
     .btn { flex:1 1 100%; justify-content:center; }
-    .statusbar .in .hide { display:none; }
+    .site-foot { grid-template-columns:minmax(0,1fr); gap:32px; }
   }
-  /* the wordmark is the way home on a phone */
-  @media (max-width:480px) { .statusbar .in { padding-inline:12px; } .bar-right { gap:7px; } .statusbar .in .hide-xs { display:none; } }
-  @media (max-width:360px) { .statusbar .in { padding-inline:8px; gap:8px; } .bar-right { gap:5px; } }
+  /* small phones: the 16px gutter, and terminal lines wrap instead of
+     running out of their box */
+  @media (max-width:480px) {
+    .wrap { padding:0 16px; }
+    .foot-cols { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .term-body { padding:18px 16px; }
+    .term-body pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+  }
 </style>
 </head>
 <body>
@@ -312,25 +308,31 @@
   })();
 </script>
 
-<header class="statusbar">
+<header class="statusbar" data-nav>
   <div class="in">
-    <a class="os-name" href="./" aria-label="AuraOS Homepage">AURA<span class="os-ver">OS</span></a>
-    <nav class="bar-right" aria-label="AuraOS">
-      <a class="bar-link" href="./" aria-current="page">Start</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a class="bar-link hide" href="store/">Store</a>
-      <span class="sep hide" aria-hidden="true">·</span>
-      <a class="bar-link hide" href="docs/">Docs</a>
-      <span class="sep hide" aria-hidden="true">·</span>
-      <a class="bar-link" href="roadmap/">Roadmap</a>
-      <span class="sep hide" aria-hidden="true">·</span>
-      <a class="bar-link hide" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a>
-      <span class="sep" aria-hidden="true">·</span>
+    <a class="os-name" href="./" aria-label="AuraOS home">AURA<span class="os-ver">OS</span></a>
+    <nav class="bar-nav" aria-label="AuraOS">
+      <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-menu" data-nav-toggle>
+        <svg class="ico-open" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1 3.5h14M1 8h14M1 12.5h14" stroke="currentColor" stroke-width="1.6"/></svg>
+        <svg class="ico-close" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6"/></svg>
+        <span>Menu</span>
+      </button>
+      <ul class="bar-links" id="site-menu" data-nav-menu>
+        <li><a class="bar-link" href="./" aria-current="page">Start</a></li>
+        <li><a class="bar-link" href="store/">Store</a></li>
+        <li><a class="bar-link" href="docs/">Docs</a></li>
+        <li><a class="bar-link" href="roadmap/">Roadmap</a></li>
+        <li class="m-only m-first"><a class="bar-link" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener">GitHub &#8599;</a></li>
+        <li class="m-only"><a class="bar-link" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0 license &#8599;</a></li>
+        <li class="d-only"><a class="bar-link" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a></li>
+      </ul>
+    </nav>
+    <div class="bar-end">
       <a class="chip" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub">Pre-alpha</a>
       <a class="icon-btn" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub" aria-label="AuraOS on GitHub">
         <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
       </a>
-    </nav>
+    </div>
   </div>
 </header>
 
@@ -500,20 +502,40 @@
 
   </div>
 
-  <footer>
-    <div class="foot"><span class="diode"></span> Created with <span class="agent">agents</span>, curated by <span class="human">humans</span></div>
-    <div class="foot-links">
-      <a href="docs/">Docs</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a href="roadmap/">Roadmap</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a href="#quickstart">Quick Start</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a href="store/">Store</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a>
-      <span class="sep" aria-hidden="true">·</span>
-      <a href="https://github.com/lacky95/auraos" target="_blank" rel="noopener">GitHub</a>
+  <footer class="site-foot">
+    <div class="foot-brand">
+      <a class="foot-mark" href="./" aria-label="AuraOS home">AURA<b>OS</b></a>
+      <p class="foot-tag"><span class="diode"></span> Created with <span class="agent">agents</span>, curated by <span class="human">humans</span></p>
+      <p class="foot-about">A self-hosted WebOS for humans and their agents. Open source, pre-alpha.</p>
+    </div>
+    <nav class="foot-cols" aria-label="Footer">
+      <div>
+        <h2 class="foot-h">AuraOS</h2>
+        <ul>
+          <li><a href="docs/">Docs</a></li>
+          <li><a href="roadmap/">Roadmap</a></li>
+          <li><a href="store/">Store</a></li>
+        </ul>
+      </div>
+      <div>
+        <h2 class="foot-h">Project</h2>
+        <ul>
+          <li><a href="https://github.com/lacky95/auraos" target="_blank" rel="noopener">Source on GitHub<span class="ext" aria-hidden="true">&nbsp;&#8599;</span></a></li>
+          <li><a href="https://github.com/lacky95/auraos/issues" target="_blank" rel="noopener">Issues<span class="ext" aria-hidden="true">&nbsp;&#8599;</span></a></li>
+          <li><a href="https://github.com/lacky95/auraos-store" target="_blank" rel="noopener">Store catalogue<span class="ext" aria-hidden="true">&nbsp;&#8599;</span></a></li>
+        </ul>
+      </div>
+      <div>
+        <h2 class="foot-h">Legal</h2>
+        <ul>
+          <li><a href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache License 2.0<span class="ext" aria-hidden="true">&nbsp;&#8599;</span></a></li>
+          <li><a href="https://github.com/lacky95/auraos-store/blob/main/POLICY.md" target="_blank" rel="noopener">Store policy<span class="ext" aria-hidden="true">&nbsp;&#8599;</span></a></li>
+        </ul>
+      </div>
+    </nav>
+    <div class="foot-base">
+      <span>Licensed under the <a href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache License 2.0</a></span>
+      <span>Pre-alpha: not for public networks</span>
     </div>
   </footer>
 </div>
