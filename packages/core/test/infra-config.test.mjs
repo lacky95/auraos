@@ -145,6 +145,30 @@ test('the Normal layout\'s runtime override: DNS only (no host path, no proxy, n
   assert.equal(existsSync(target), false, 'a Normal install without DNS removes a stale override');
 });
 
+test('write-data: a fresh volume gets a traversable 0755 state dir (the owner\'s home seed reaches /data/aura/home)', () => {
+  const mode = (p) => statSync(p).mode & 0o777;
+  // The Normal-layout fresh install: identity (secrets/ 0700) and bootstrap credentials (infra/import 0700) first.
+  const d = tmp('statedir');
+  const creds = join(d, 'creds');
+  mkdirSync(creds);
+  writeFileSync(join(creds, 'proxy'), 'u:p\n');
+  const data = join(d, 'data');
+  INST.writeData({ data, systemId: '0123abcd-0123-4abc-8def-0123456789ab', credentials: creds, systemMode: 'normal' });
+  assert.equal(mode(join(data, 'aura')), 0o755, 'not the 0700 of the first private subdirectory');
+  assert.equal(mode(join(data, 'aura', 'secrets')), 0o700);
+  assert.equal(mode(join(data, 'aura', 'infra', 'import')), 0o700);
+  // writeSystemIdentity alone (its own caller) as well.
+  const d2 = join(tmp('statedir2'), 'data');
+  INST.writeSystemIdentity(d2, '0123abcd-0123-4abc-8def-0123456789ab');
+  assert.equal(mode(join(d2, 'aura')), 0o755);
+  // An existing state dir is left as it is.
+  const d3 = join(tmp('statedir3'), 'data');
+  mkdirSync(join(d3, 'aura'), { recursive: true });
+  chmodSync(join(d3, 'aura'), 0o711);
+  INST.writeData({ data: d3, systemId: '0123abcd-0123-4abc-8def-0123456789ab', systemMode: 'normal' });
+  assert.equal(mode(join(d3, 'aura')), 0o711);
+});
+
 test('redactSecrets: userinfo, auth headers, npm auth, PEM keys and known values', () => {
   const pem = execFileSync('openssl', ['genpkey', '-algorithm', 'ed25519']).toString();
   const text = [
