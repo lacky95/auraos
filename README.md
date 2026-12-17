@@ -11,279 +11,362 @@ An extensible foundation for humans, applications, and AI agents across heteroge
 [aura.lakner.io](https://aura.lakner.io) ·
 [Docs](https://docs.aura.lakner.io) ·
 [Store](https://nexus.aura.lakner.io) ·
-[Store catalogue](https://github.com/lacky95/auraos-store) ·
 [Discord](https://discord.gg/TgapbYAZXW) ·
 Apache 2.0
 
 ![AuraOS](assets/aura-os.png)
 
-> [!NOTE]
-> **Status: Alpha in progress.** The first Alpha (`v0.1.0`) is a release
-> candidate under validation and has **not been released**. `main` is a
-> pre-Alpha development snapshot. It is not production-ready; see
-> [Alpha maturity & known limitations](#alpha-maturity--known-limitations).
+**AuraOS 0.1.0-alpha.1** is the first Alpha release, for developers, early
+adopters and contributors who want to install it, build on it and help shape
+it. Its current boundaries are listed under
+[Alpha maturity & known limitations](#alpha-maturity--known-limitations).
 
 ---
 
 ## What AuraOS is
 
-AuraOS is a foundation for building, composing and operating systems. It is
-not just a web desktop, a dashboard or an agent framework. It gives apps,
-services and AI agents one common model on the infrastructure they run on:
-identity, lifecycle, permissions, approvals, data, interfaces and
-distribution.
+AuraOS is an open platform for building, composing and operating systems. It
+is not just a web desktop, a dashboard or an agent framework. It gives
+applications, services and AI agents one common foundation: identity,
+lifecycle, permissions, approvals, data, interfaces and distribution, on
+infrastructure you run.
 
-- **A kernel and API** own identity, ownership, permissions, grants, secrets
-  and the app lifecycle. Every decision is made there, and the CLI, the API
-  and the desktop are all clients of it.
-- **Apps** are the unit of everything. An app can be a tool with a window, a
-  headless service, an agent, or an unchanged upstream container image
-  wrapped by a thin adapter. Each one runs in its own sandbox and gets only
-  what it declares and is granted.
-- **Runtimes** run the apps. They sit behind a contract, so the kernel
-  doesn't depend on any one execution technology.
-- **The desktop** in the browser is one way to present the system. It is not
-  the system itself.
+- **The Application Kernel** owns identity, ownership, permissions, grants,
+  secrets and the app lifecycle. Every decision is made there. The CLI, the
+  API and the desktop are all clients of it.
+- **Apps are the unit of everything.** An app can be a tool with a window, a
+  headless service, an agent, or an unchanged upstream container image behind
+  a thin adapter. Each one runs in its own sandbox and gets only what it
+  declares and the owner grants.
+- **Runtimes sit behind a contract.** The kernel depends on the Aura Runtime
+  Interface (ARI), not on one execution technology.
+- **Presentation is a layer.** The browser desktop is one way to use the
+  system, not the system itself.
 
 Humans and agents work on the same objects through the same contracts. An
-agent uses the same CLI, interfaces and approvals as a person, with its own
-identity, and the owner keeps the final say.
+agent uses the same CLI, interfaces and approvals as a person, and the owner
+keeps the final say on anything privileged.
 
-## What you can build with it
+### Why it exists
 
-- **A personal or team workbench.** Notes, editors, model servers and coding
-  agents run side by side as sandboxed apps, and they share data through
-  declared interfaces rather than ad-hoc glue.
-- **An agent workspace with guard rails.** Agents run as apps or capabilities
-  with their own identity. They discover tools through the Interface
-  Registry (including MCP), and privileged actions wait for the owner's
-  approval.
-- **A home for existing software.** Wrap off-the-shelf container images
-  (databases, dashboards, AI tools) as apps with sidecars, and upgrade them
-  as usual, because the upstream image stays unchanged.
-- **Your own app platform.** Scaffold, develop, patch, package and publish
-  apps through one CLI and the Nexus store, including private stores for
-  your customers.
+Tools, services and agents usually live in separate silos, connected by
+custom glue: ports, credentials, scripts and configuration. Agents either get
+full access to everything or stay inside one vendor's cloud. AuraOS replaces
+that glue with explicit contracts: what an app provides, what it needs, who
+may use it, and who approved it. Every part stays replaceable.
 
-### When to choose AuraOS, and when not to
+## What you can build
 
-Choose AuraOS when you want several tools, services and agents to live
-together under one identity, permission and approval model, and to discover
-and use each other through declared interfaces.
+AuraOS is general-purpose. These are representative directions the
+architecture is designed for, not a list of proven production deployments:
 
-If you need one tool, run it on its own. If you need a single container
-orchestrator, a plain dashboard or a standalone agent framework, a simpler
-dedicated tool will serve you better. AuraOS is worth its weight when
-composition, governance and coexistence of humans and agents matter.
+- **Custom application platforms.** Package your own apps with a manifest,
+  ship them through your own store, and run them under one identity and
+  permission model.
+- **Self-hosted operational environments.** Bring databases, dashboards,
+  model servers and internal tools together on your own hardware, with
+  lifecycle, logs and approvals in one place.
+- **Domain-specific solutions.** Compose existing services and purpose-built
+  apps into a focused system for one field or team.
+- **Extensible internal and enterprise tooling.** Install behind proxies and
+  internal mirrors, keep credentials in the vault, and adapt the system with
+  patches instead of forks.
+- **Developer platforms.** Scaffold, develop, patch, package and publish apps
+  from inside the system, with coding agents working in sandboxes beside you.
+- **Composition of existing services.** Wrap off-the-shelf container images
+  as apps with sidecars and connect them through declared interfaces. The
+  upstream image stays unchanged, so it still upgrades normally.
+- **Agent workspaces with guard rails.** Agents discover tools through the
+  Interface Registry and MCP, run in sandboxes, and wait for the owner on
+  anything privileged.
 
-## Core concepts
+### Is AuraOS a good fit?
 
-| Concept | In short |
-|---|---|
-| **App** | A directory with an `app.manifest.json` and a reverse-domain id (`com.example.notes`). Its shape is `activity` (a window), `activity-bg` (a window that keeps running) or `service` (headless). |
-| **Instance / Activity** | An instance is a running copy of an app; an activity is a window that shows one. |
-| **Sidecar** | An extra container next to an instance (a database, an agent, a foreign image), declared in the manifest and managed by AuraOS. |
-| **Runtime** | Runs an app's processes behind **ARI**, the Aura Runtime Interface. Two runtimes are built in: `container` and `proot`. |
-| **Capability** | A shared CLI tool (`git`, `node`, an agent CLI, …), installed once and granted per app. |
-| **Interface** | Something an app provides to others: REST/HTTP, MCP, WebSocket, events, KV. |
-| **Scope** | Where an app is installed: `system` (built-in, read-only), `global` or `user`. |
-| **Owner** | The person who runs the installation and approves privileged actions. |
+AuraOS fits when you want several apps, services and agents to share one
+identity, permission and approval model, to discover each other through
+declared interfaces, and to be installed, updated and governed the same way.
 
-### App, service and agent lifecycle
+It is also a sound place to start small. A single app on AuraOS already gets
+its own sandbox, origin, data and lifecycle, and it can grow into a larger
+system later without being rebuilt: you add apps, sidecars, interfaces and
+agents next to it. A plain container orchestrator or a standalone agent
+framework is the simpler choice when you need only scheduling or only an
+agent loop, and no shared identity, permissions or composition.
 
-Every app, whether it is a tool, a service or an agent, follows the same
-lifecycle: **discover** it in the store or scaffold it with `aura dev new`,
-**install** it into a scope (the owner reviews the permission diff),
-**start** it (the kernel checks its runtime, grants and requirements, and
-refuses with a clear reason instead of guessing), **run** and observe it
-(`aura ps`, `aura logs inst …`, the Process Manager), **update** or **patch** it,
-and **stop** or **remove** it. Agents are not a special case: an agent is an
+## Capabilities
+
+### Apps, services and agents
+
+Every app has a manifest (`app.manifest.json`) and a reverse-domain id. Its
+shape is an `activity` (a window), an `activity-bg` (a window that keeps
+running) or a `service` (headless). An agent is not a special case: it is an
 app or a capability with an identity, grants and approvals like any other.
 
-### Capabilities and interfaces
+They all follow one lifecycle:
 
-- **Capabilities** are tools an app can use. An app sees only the tools it
-  was granted, and grants take effect live.
+1. **Discover** an app in the store, or scaffold one with `aura dev new`.
+2. **Install** it into a scope. The owner approves the exact request.
+3. **Set it up** with an operating profile, if the app declares one.
+4. **Start** it. The kernel checks its runtime, grants and requirements, and
+   refuses with a named reason instead of guessing.
+5. **Run and observe** it with `aura ps`, logs and the Process Manager.
+6. **Update, patch or roll back** it.
+7. **Stop or remove** it.
+
+### Setup and operating profiles
+
+An app can declare operating profiles: everything it needs to run in a given
+mode, such as runtime capabilities, sidecars, configuration, secrets and its
+home environment. The Aura-owned setup framework resolves the profile, the
+owner's configuration and the system policy into one effective configuration,
+from a wizard in the app's window, the CLI or the API. A profile can request
+permissions but never grant them. Simple apps need none of this.
+
+### Interfaces and MCP
+
 - **The Interface Registry** is the system's phone book. Apps declare what
-  they *provide* and *consume*: REST/HTTP, **MCP**, WebSocket, events and KV.
-  Clients look them up and connect directly, and AuraOS stays out of the
-  data path. The registry is readable over HTTP, through the CLI
-  (`aura get iface`) and as an MCP server itself.
-- **MCP servers** ship with the system (for example the docs, the shell UI,
-  terminal sessions and the registry), and any app can add its own. MCP
-  interfaces can require an **interface grant**: a per-app allowlist of
-  tools.
+  they *provide* and *consume*: REST/HTTP, MCP, WebSocket, events and KV. It
+  is readable over HTTP, with `aura get iface`, and as an MCP server itself.
+- **Direct interfaces.** For ordinary interfaces, consumers look up the
+  address and connect directly. AuraOS stays out of the data path.
+- **Governed MCP.** An app can mark an MCP interface `access: grant`. Another
+  app then reaches it only through the shell's relay, with an interface grant
+  the owner approved with their password: the ticked tools, an expiry, revocable, and every call
+  checked and audited. A forwarding app gets only the intersection of its
+  caller's grant and its own.
+- **Built-in MCP servers** cover the docs, the registry, the Aura Shell, the
+  Webviewer and granted Terminal and Console tools. Any app can add its own.
 
-## Security model
+### Capabilities and Context
 
-AuraOS treats access as something that is granted, not assumed.
+- **Capabilities** are shared CLI tools (`git`, `node`, an agent CLI, and so
+  on), installed once and granted per app. Grants take effect live.
+- **Aura Context** holds environment variables and secrets. An app gets a key
+  only when it declares it and the owner grants it. Secrets stay in the vault:
+  an app gets a handle, and a value only after fresh approval.
 
-- **Identity.** An installation always requires sign-in: the owner account is
-  created with a one-time setup code that only the host can produce. Every
-  app instance gets its own credential, so the system knows which app is
-  calling.
-- **Owner approvals.** Installs, privileged grants, secret access and other
-  sensitive actions open a blocking approval dialog in the desktop, or wait
-  for `aura approve` on the host. Some require the owner's password again.
-- **Per-app origins.** Every app window runs on its own host name
-  (`{label}--{desktop host}`), so apps don't share cookies, storage or
-  scripts with the shell or with each other.
-- **Deny by default.** Apps get only the permissions, capabilities, Context
-  keys (environment variables and secrets) and interface grants they declare
-  *and* the owner grants. No app gets the Docker socket.
-- **Fail closed.** A missing runtime capability, an unmet requirement or an
-  unknown request is refused with a structured, actionable reason, never
-  silently downgraded or rerouted.
+### Runtimes and providers
 
-## Runtimes and providers
+AuraOS owns the contracts, and runtime providers own the implementation. Each
+runtime declares its version, settings, health and capabilities, and an app
+runs only on a runtime that has every capability it needs. Nothing silently
+falls back to another runtime.
 
-AuraOS owns the contracts, and runtime providers own the implementation.
-Runtimes plug in behind ARI. Each runtime declares its version, settings,
-health and capabilities, and an app runs only on a runtime that has every
-capability it needs. Nothing falls back to another runtime.
+This release ships Docker as the reference provider:
 
-Today there are two built-in runtimes on one host: `container` (a Docker
-container per app, the default) and `proot` (lightweight, ptrace-based,
-inside the AuraOS container). The abstraction exists so that further
-providers and heterogeneous infrastructure can be added later without
-changing the app model (see [Roadmap](#roadmap)).
+- **`container`** (the default): one Docker container per app, with its own
+  namespaces and resource limits.
+- **`proot`** (off unless the host is installed with `--proot`): a lighter
+  filesystem sandbox inside the shell container. It is not a security
+  boundary and is meant for trusted, lightweight apps.
 
-## Headless and presentation
+Further providers and heterogeneous infrastructure come next, behind the same
+contracts (see [Roadmap](#roadmap)).
 
-The kernel, the API and the CLI don't depend on the desktop. Services run
-headless, and apps with a UI present themselves through activities and
-windows. The browser desktop (launcher, dock, windows, workspaces, Process
-Manager, notifications and approvals) is the current presentation layer. The
-Alpha candidate adds a headless server composition next to the desktop one
-(not on `main` yet).
+### Headless and presentation
 
-## Extensibility
+The kernel is built to work without a presentation layer: services run
+headless, and apps with a UI present themselves through windows. The
+`desktop` composition adds the Web Shell: launcher, dock, windows,
+workspaces, notifications and approval dialogs. In this Alpha, AuraOS is
+administered from that desktop and its CLI. Production headless installations
+are on the [Roadmap](#roadmap).
 
-- **Develop apps.** `aura dev new` scaffolds an app, `aura jump` opens a
-  shell in its real environment, and `aura mount` attaches another app's
-  files live.
-- **Patches.** Change an installed app without forking it: `aura dev patch`
-  keeps your change as a versioned patch that survives upstream updates and
-  is marked "needs repair" when it no longer applies.
+### Extensibility
+
+- **Develop in place.** `aura dev new` scaffolds an app, `aura jump` opens a
+  shell in its real environment, and `aura mount` attaches another app's files
+  live.
+- **Patches, not forks.** App patches keep your changes to an app as a
+  versioned series that survives app updates and is marked "needs repair"
+  when it no longer applies. Activating one is an approved, bound request.
+  System patches change AuraOS itself the same way.
 - **Store.** **Nexus** installs, updates and publishes apps from Git, OCI
   registries, the [official catalogue](https://github.com/lacky95/auraos-store)
   or a local path. Browse it at [nexus.aura.lakner.io](https://nexus.aura.lakner.io).
-- **Setup and profiles.** The Alpha candidate (not on `main` yet) adds an
-  Aura-owned setup framework where an app can declare operating profiles
-  (for example personal or private use). Setup resolves the profile, the configuration
-  and the system policy into one effective configuration. A profile can
-  request permissions but never grant them.
+  Private, password-protected stores let you ship to your own customers.
 
-## Quick start
+## Security model
 
-This is the install flow on `main` today. A signed installer and release
-channel are planned for the Alpha release.
+- **Identity.** Sign-in is always required. The owner account is created with
+  a one-time setup code that only the host can produce. Every app instance
+  has its own credential, and a network address alone never makes a caller
+  the owner.
+- **Owner approvals.** Installs, privileged grants, secret reads, root
+  execution and patch activations open AuraOS's own approval dialog. Each
+  approval is bound to the exact request, used once, and expires.
+- **Per-app origins.** Every app window loads on its own host name, its App
+  Host, so apps can't read each other's pages or cookies, and a page reaches
+  AuraOS only through its own gateway.
+- **Deny by default.** Apps get only the permissions, capabilities, Context
+  keys and interface grants they declare *and* the owner grants. A request is
+  never a grant. Apps get their own App Home, and your Private Home stays
+  yours.
+- **Fail closed.** When AuraOS cannot decide (a runtime is missing, a check
+  fails, a setup is incomplete), it refuses with a structured reason and the
+  fix. It never runs an app with weaker isolation than it asked for.
+- **Signed releases.** The installer verifies a release's Ed25519 signature
+  before anything from it runs, and shows the fingerprint of every key it
+  trusts.
 
-Prerequisites: Docker with Compose v2, a current browser (Firefox and
-Chromium are tested), and about **10 GB** of free disk for the first build.
-Once it runs, AuraOS uses about 5.5 GB, and `docker builder prune` frees the
-build cache.
+**Privileged host exceptions.** A few components hold the host's Docker
+socket by design, which makes them equivalent to root on the host: the shell
+(the kernel), the session broker that starts Terminal and jump sessions, and
+the release builder, updater and release control used for install, update and
+recovery. Apps, sidecars and ordinary Terminal sessions never get the socket.
+A privileged sidecar exists only with the owner's approval, and an
+`aura master` session holds the socket only with the owner's fresh approval
+and only while it lasts. On SELinux hosts, the socket holders run unlabelled while app
+containers keep their own labels. Moving the kernel off the socket is planned
+work.
+
+## Install
+
+### Where to run it
+
+For a new installation, a **dedicated virtual machine** is the
+straightforward choice: it gives AuraOS host-level isolation, a defined
+resource boundary and a clean environment. AuraOS controls its host's Docker
+daemon, so give it a host whose only job is running AuraOS.
+
+### Requirements
+
+- Linux with Docker Engine 26.0.0 or later, running as root (rootless Docker
+  and Podman are not supported).
+- The Docker Compose plugin 2.24.4 or later, and buildx.
+- About 15 GB of free disk for Docker.
+- Node.js on the host is optional.
+- One AuraOS installation per Docker daemon.
+
+### Install a signed release
 
 ```bash
 git clone https://github.com/lacky95/auraos.git
 cd auraos
-docker compose up
+sh install.sh --check-only   # preflight only: names the fix for anything missing
+sh install.sh                # the newest signed release, Normal layout
 ```
 
-1. Open `http://localhost:3000`. An *AuraOS is starting* page shows the
-   first build's progress and switches to the desktop by itself.
-2. Create the owner account. `/setup` asks for a one-time code that only the
-   host can create (it works once and expires after 10 minutes):
+The installer verifies the release, builds it and starts it. It asks you to
+confirm the release key's fingerprint (unattended installs pass
+`--accept-shipped-key` or pin a key with `--trusted-key`) and where to publish
+port 3000 (`--bind`): `loopback` (this host only, the unattended default),
+`all`, or an IPv4 address. At the end it prints the exact command for the
+owner setup code, for example:
 
-   ```bash
-   docker exec -it aura-shell aura setup-code
-   ```
+```bash
+docker exec aura-<scope>-shell aura setup-code
+```
 
-3. Follow the *Welcome to AuraOS* checklist on the desktop. Open the launcher
-   with the `⣿` button in the dock.
+Open the desktop, enter the code (it works once and expires after 10
+minutes), and create the owner account. The *Welcome to AuraOS* checklist
+takes it from there.
 
-To reach AuraOS from another device, use the host's nip.io address (for
-example `http://10-0-0-2.nip.io:3000`), or put an HTTPS edge with your own
-domain in front of it. See
-[Installation](https://docs.aura.lakner.io/docs/installation) and
+Other options: `--developer` installs the Developer layout (a git checkout,
+for working on AuraOS itself), `--config <file>` installs behind a proxy,
+with a corporate CA or internal mirrors, and `--proot` enables the PRoot
+runtime. `sh install.sh --help` lists every option.
+
+**Reaching it.** For access from other devices, put an HTTPS reverse proxy
+with your own domain in front of AuraOS, or use the host's nip.io address on
+a trusted local network. Don't expose port 3000 directly to the internet.
+See [Installation](https://docs.aura.lakner.io/docs/installation) and
 [Reaching AuraOS](https://docs.aura.lakner.io/docs/reaching-auraos).
-
-## For agents
-
-If you are an AI agent working on or inside AuraOS:
-
-- `aura --help` and `aura <command> --help` are the source of truth for the
-  CLI. `aura info` shows your identity, home and tools.
-- `aura get apps`, `aura ps`, `aura get caps` and `aura get iface` show what
-  this installation actually has. Discover it, don't assume it.
-- The docs are available as an MCP server (`list_docs`, `search_docs`,
-  `get_doc`) through the Interface Registry.
-- Privileged actions wait for the owner's approval. A refusal names its
-  reason and, where there is one, the way forward.
-- This repository's [AGENTS.md](AGENTS.md) describes how to work on the
-  codebase.
 
 ## Alpha maturity & known limitations
 
-- **Not released.** The Alpha is a release candidate under validation.
-  Interfaces, the manifest and the CLI can still change, and no stability
-  guarantees apply yet.
-- **Single owner, single system.** One owner account per installation. The
-  host can add limited member accounts that reach only the apps granted to
-  them. Roles, groups, approval routing and SSO are not available.
-- **Trusted host required.** The AuraOS shell controls the host's Docker
-  daemon, so it effectively has root on the host. Run it on a machine you
-  control, and don't run untrusted apps.
-- **Isolation varies by runtime.** `container` uses Docker namespaces.
-  `proot` is a filesystem sandbox, not a security boundary. Neither is a
-  guarantee against a determined attacker.
-- **Network.** Outbound network (egress) policies are not enforced yet. Plain
-  HTTP (including nip.io) sends passwords unencrypted. Use an HTTPS edge for
-  anything beyond your local network.
-- **Validation.** Testing focuses on Linux hosts with Docker, and on
-  Chromium, Firefox and WebKit. Expect rough edges.
+The Alpha is a single-owner system. These are its current boundaries:
+
+- **One owner, one system.** Member accounts can only be provisioned on the
+  host and have only the grants given to them. Roles, groups, shared
+  instances, quotas and single sign-on are not available. Callers from
+  another AuraOS are refused.
+- **Agents in your System Terminal act as you.** Scoped agent identities are
+  planned.
+- **Updates and rollback.** In-place release switching, rollback and host
+  recovery are included but not yet validated end to end. To move to a newer
+  release, install it fresh with `install.sh`, and keep a copy of the data
+  volume before any switch. System patches are validated, approved and built,
+  but not yet activated.
+- **The app network is shared.** App and sidecar containers can reach each
+  other's servers directly on the internal network, without the shell's
+  checks. An app's own HTTP API must authenticate its callers; governed MCP
+  interfaces do this through the relay claim.
+- **Not every rule refuses yet.** Route enforcement is on by default for new
+  installations. A permission outside the enforced set is still granted with
+  a warning, and an interface's `permission` field is advisory.
+- **Governed interfaces cover MCP only.** REST and WebSocket interfaces have
+  no interface grants yet, and the egress permissions `network.internet` and
+  `network.local` are declarations, not enforced policy.
+- **PRoot shares the shell's kernel and namespaces.** Run untrusted apps on
+  the container runtime. `aura jump`, closed installs and cross-app mounts are
+  refused on PRoot.
+- **Supported hosts.** Linux with rootful Docker Engine. Podman, rootless
+  Docker and Docker Desktop on macOS or Windows are not validated.
+
+Details are in the [documentation](https://docs.aura.lakner.io).
 
 ## Roadmap
 
-These are planned or under design. **None of them is part of the Alpha.**
+Planned next, and **not part of this release**:
 
-- **Multi-user and SSO.** Users, roles, groups, approval routing, shared
-  instances and an optional OIDC sign-in.
-- **Production headless.** Headless installations fully administered
+- **Multi-user and SSO.** Members, roles, groups, approval routing, shared
+  instances, quotas and optional OIDC sign-in.
+- **Production headless.** Headless installations administered entirely
   through the CLI and API, including remotely.
 - **Multi-system connections.** Paired, revocable connections between
   independent AuraOS systems, with access to authorized remote apps.
 - **Heterogeneous infrastructure.** More runtime and resource providers
   behind the existing contracts, so apps can run across different
   infrastructure.
-- **Infrastructure integration.** Enforceable egress policies, mTLS and
-  vault-backed credentials.
-- **App-provided system services.** A full event system and scheduler, and
-  apps that extend or replace system services.
-- **Central interface authorization and MCP governance** beyond today's
-  per-app interface grants, plus a full agent CLI.
+- **Runtime security boundary.** The kernel no longer holding the Docker
+  socket, and per-app network isolation.
+- **Infrastructure integration.** Enforced egress policies, per-app and
+  per-user mTLS, and vault-backed infrastructure credentials.
+- **Central interface authorization** across MCP, REST and WebSocket, plus a
+  full agent CLI.
+- **App-provided system services.** Apps that extend or replace the registry,
+  events and the scheduler.
 
-## Documentation
+## For agents
 
-Full docs are at **[docs.aura.lakner.io](https://docs.aura.lakner.io)**. They
-also ship inside the system as the Aura Docs app, and agents can read them
-over MCP. They cover installation, core concepts, the app contract, App
-Hosts, approvals, security options, runtimes, interfaces, sidecars, Nexus,
-and the SDK and CLI references.
+If you are an AI agent working with or on AuraOS:
 
-Questions and feedback: [Discord](https://discord.gg/TgapbYAZXW).
+- `aura --help` and `aura <command> --help` are the source of truth. `aura
+  info` shows your identity, home and tools.
+- `aura get apps`, `aura ps`, `aura get caps` and `aura get iface` show what
+  this installation actually has. Discover it, don't assume it.
+- The docs are an MCP server (`list_docs`, `search_docs`, `get_doc`), listed
+  in the Interface Registry.
+- Privileged actions wait for the owner. A refusal names its reason and, where
+  there is one, the way forward.
+- [AGENTS.md](AGENTS.md) describes the architecture and how to work on this
+  codebase.
+
+## Get involved
+
+Install it, build an app, wrap a service you already run, or connect your
+agent through MCP. Tell us what works and what doesn't, and help shape what
+comes next.
+
+- **Docs:** [docs.aura.lakner.io](https://docs.aura.lakner.io), also built in
+  as the Aura Docs app and readable by agents over MCP.
+- **Community:** [Discord](https://discord.gg/TgapbYAZXW).
+- **Code:** issues and pull requests on this repository.
+  [AGENTS.md](AGENTS.md) explains the architecture and its principles.
 
 ## Repo layout
 
 ```
-packages/core       kernel: AppManager, runtimes, Interface Registry, Context,
-                    Nexus, permissions, scopes, updater
-packages/shell      the desktop and every /api route
+packages/core       Application Kernel: app manager, runtimes (ARI), Interface
+                    Registry, Context, Nexus, permissions, scopes, releases
+packages/shell      server layer and Web Shell: every /api route, App Hosts
 packages/app-sdk    OsClient, lifecycle handlers, runtime adapters
 packages/aura-cli   the `aura` CLI (host and inside every sandbox)
 packages/ui         shared UI components (@aura/ui)
 packages/kv-store   key-value store (Valkey)
 apps/               system and reference apps
+install.sh          the installer
 landing/            aura.lakner.io
 ```
 
