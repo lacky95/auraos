@@ -40,7 +40,8 @@
  * Kept as ES5-style source in a string because it is injected verbatim as a
  * <script>; do not reference anything outside the IIFE.
  */
-/** `parent` is the JS expression for the shell window, `target` for its postMessage origin. */
+/** `parent` is the JS expression for the shell window, `target` for its postMessage origin.
+ *  Its `editable(focused())` rule has a TypeScript twin, shellField.ts `shellFieldFocused`: change both (parity test). */
 export const nativeKeyboardJs = (parent: string, target: string, guard: string): string => String.raw`(function(){try{
 if(window.__auraNativeKb)return;window.__auraNativeKb=true;
 var P=${parent}||window,on=false,muted=[],ATTR='data-aura-inputmode',blurTimer=null;
@@ -63,3 +64,4 @@ post({type:'aura.keyboard.hello'});
 
 // The shell's own document (KeyboardOverlay): the top window reports to itself at its own origin.
 export const NATIVE_KEYBOARD_JS = nativeKeyboardJs('window.parent', "'*'", '');
+

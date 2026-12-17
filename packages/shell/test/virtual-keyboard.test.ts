@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { Window } from 'happy-dom';
 import { SYNTHETIC_RECEIVER_JS } from '../src/lib/keyboard/receiverScript.ts';
 import { NATIVE_KEYBOARD_JS } from '../src/lib/keyboard/nativeKeyboardScript.ts';
+import { shellFieldFocused } from '../src/lib/keyboard/shellField.ts';
+import { readFileSync } from 'node:fs';
 import { parseCombo, keyForChar, layoutById, displayFor, LAYOUTS } from '../src/components/shell/keyboard/layouts.ts';
 
 function setup(html: string) {
@@ -339,4 +341,66 @@ test('device keyboard: no field reports on a mouse (fine-pointer) screen', async
   (doc.getElementById('i') as unknown as HTMLInputElement).focus();
   await tick();
   assert.equal(fields().length, 0);
+});
+
+// ── Auto and the shell's own stale field report (C15, packet B) ─────────────
+
+test('shellFieldFocused: a text field of the document has the focus now (the script\'s own editable rule)', () => {
+  const win = new Window({ url: 'http://localhost/' });
+  const doc = win.document;
+  doc.body.innerHTML = '<input id="t" type="text"><input id="p" type="password"><input id="c" type="checkbox"><input id="r" type="text" readonly>'
+    + '<textarea id="a"></textarea><div id="e" contenteditable="true">x</div><dialog id="d" tabindex="-1"><button id="b">b</button></dialog>';
+  const at = (id: string) => { (doc.getElementById(id) as unknown as HTMLElement).focus(); return shellFieldFocused(doc as unknown as Document); };
+  assert.equal(at('t'), true);
+  assert.equal(at('p'), true);
+  assert.equal(at('a'), true);
+  assert.equal(at('e'), true);
+  assert.equal(at('c'), false, 'a checkbox is no text field');
+  assert.equal(at('r'), false, 'read-only');
+  assert.equal(at('b'), false, 'a button');
+  assert.equal(at('d'), false, 'the dialog itself');
+  (doc.activeElement as unknown as HTMLElement | null)?.blur();
+  assert.equal(shellFieldFocused(doc as unknown as Document), false, 'nothing focused (body)');
+});
+
+test('shellFieldFocused keeps parity with the injected script\'s editable(focused()) rule', async () => {
+  const html = '<input id="t" type="text"><input id="n" type="number"><input id="m" type="email"><input id="u"><input id="p" type="password">'
+    + '<input id="c" type="checkbox"><input id="rd" type="radio"><input id="r" type="text" readonly><input id="x" type="text" disabled>'
+    + '<textarea id="a"></textarea><textarea id="ar" readonly></textarea><div id="e" contenteditable="true">x</div><button id="b">b</button><div id="d" tabindex="-1">d</div>';
+  const ids = ['t', 'n', 'm', 'u', 'p', 'c', 'rd', 'r', 'x', 'a', 'ar', 'e', 'b', 'd'];
+  for (const id of ids) {
+    const { doc, tick, fields } = setupNative(html);
+    await tick();
+    (doc.getElementById(id) as unknown as HTMLElement).focus();
+    const now = shellFieldFocused(doc as unknown as Document);
+    await tick();
+    assert.equal(fields().some((m) => m.focused === true), now, `#${id}: the script's report and the TS rule agree`);
+  }
+});
+
+test('Auto: the owner dialog\'s instant focus on its first field (showModal, then the dialog) is stale by the time its report arrives', async () => {
+  // ownerDialog.ts: showModal() focuses the first field, then dlg.focus() takes the focus, in one task. The script
+  // reports "focused" at that instant and "left" 200 ms later; the shell sees the first report only after both moves.
+  const { win, doc, tick, fields } = setupNative('<dialog id="d" tabindex="-1"><input id="s" type="password"><button id="b">x</button></dialog>');
+  const atDispatch: boolean[] = [];
+  win.addEventListener('message', (ev) => {
+    const d = (ev as unknown as MessageEvent).data as { type?: string; focused?: boolean };
+    if (d?.type === 'aura.keyboard.field' && d.focused) atDispatch.push(shellFieldFocused(doc as unknown as Document));
+  });
+  (doc.getElementById('s') as unknown as HTMLElement).focus();
+  (doc.getElementById('d') as unknown as HTMLElement).focus();
+  await tick(260);
+  assert.deepEqual(fields().map((m) => m.focused), [true, false], 'the script reports the instant and the leave');
+  assert.deepEqual(atDispatch, [false], 'at dispatch no field has the focus: Auto must not open (and so has nothing to close in the guard)');
+  // A field that keeps the focus (an unguarded password dialog focuses its field; the owner taps one) still counts.
+  (doc.getElementById('s') as unknown as HTMLElement).focus();
+  await tick();
+  assert.deepEqual(atDispatch, [false, true]);
+});
+
+test('KeyboardOverlay: Auto opens on the shell\'s own field report only while its field still has the focus', () => {
+  const overlay = readFileSync(new URL('../src/components/shell/keyboard/KeyboardOverlay.astro', import.meta.url), 'utf8');
+  assert.match(overlay, /import \{ shellFieldFocused \} from '..\/..\/..\/lib\/keyboard\/shellField\.ts'/);
+  // Inside the `focused` branch, before anything (fieldOwner, the open) is touched; frames' reports are unchanged.
+  assert.match(overlay, /if \(d\.focused\) \{\s*(?:\/\/[^\n]*\n\s*)*if \(ev\.source === window && !shellFieldFocused\(document\)\) return;\s*fieldOwner = ev\.source;/);
 });
