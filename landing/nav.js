@@ -1,7 +1,7 @@
-/* The phone menu of the shared status bar (nav.css, sync-nav.mjs).
-   Loaded in <head> without defer: it marks the page as having JS before the
-   bar renders, so the menu is collapsed from the first paint. Without JS the
-   links wrap under the wordmark instead. */
+/* The phone menu of the shared status bar (nav.css, sync-nav.mjs). The source
+   only: sync-nav.mjs inlines it into every page's <head>. Running there, before
+   the bar renders, it marks the page as having JS, so the menu is collapsed
+   from the first paint. Without JS the links wrap under the wordmark instead. */
 (function () {
   document.documentElement.setAttribute("data-nav-js", "");
 

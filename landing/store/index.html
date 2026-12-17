@@ -9,10 +9,148 @@
 
 <title>AuraOS Store</title>
 <link rel="preconnect" href="https://nexus.aura.lakner.io">
-<!-- landing:head (sync-nav.mjs) -->
+<!-- landing:head (sync-nav.mjs: favicon, nav.css and nav.js inlined) -->
 <link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon.png">
-<link rel="stylesheet" href="../nav.css">
-<script src="../nav.js"></script>
+<style>
+/* The status bar every landing page shares (index.html, docs/, roadmap/, store/).
+   The markup comes from sync-nav.mjs, the menu behaviour from nav.js. This file
+   is the source only: sync-nav.mjs inlines it into every page, which never
+   loads it, so the pages work when only the HTML is deployed.
+
+   It mirrors the AuraOS shell's own status bar (StatusBar.astro): 28px tall,
+   surface ground, mono face at --aura-font-size-sm with .08em tracking, the
+   AURA/OS wordmark verbatim. Its tokens are its own, so it looks the same
+   whatever the page around it defines. */
+
+.statusbar {
+  --nb-surface:#0a1014; --nb-primary:#00aaff; --nb-human:#ffd166; --nb-dim:#557788;
+  --nb-border:rgba(0,170,255,.20); --nb-border-2:rgba(0,170,255,.42);
+  --nb-glow:0 0 4px #00aaff, 0 0 10px rgba(0,170,255,.22);
+  --nb-glow-text:0 0 4px #00aaff, 0 0 8px rgba(0,170,255,.18);
+  position:sticky; top:0; z-index:10; flex:none;
+  border-bottom:1px solid var(--nb-border); background:var(--nb-surface);
+  font-family:"Courier New","Courier",monospace; font-size:.75rem; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--nb-dim);
+}
+.statusbar .in { max-width:980px; margin:0 auto; height:28px; padding:0 28px;
+  display:flex; align-items:center; gap:12px; }
+
+/* AURA in primary + glow, OS dimmed */
+.os-name { color:var(--nb-primary); font-weight:bold; text-shadow:var(--nb-glow-text);
+  white-space:nowrap; user-select:none; flex-shrink:0; text-decoration:none; }
+.os-ver { color:var(--nb-dim); }
+/* the page you are on, next to the wordmark: phones only */
+.bar-here { display:none; color:var(--nb-primary); white-space:nowrap; }
+
+.bar-nav { margin-left:auto; display:flex; align-items:center; }
+.bar-links { list-style:none; margin:0; padding:0; display:flex; align-items:center; gap:10px; }
+.bar-links li { display:flex; align-items:center; gap:10px; }
+/* U+00B7 middle dot, centred on the row rather than sitting on the baseline */
+.bar-links li + li::before, .bar-end::before {
+  content:"\00B7"; color:var(--nb-primary); text-shadow:var(--nb-glow); user-select:none;
+  display:inline-flex; align-items:center; line-height:1; font-size:1.7em; }
+.bar-links .m-only { display:none; }
+.bar-link { color:var(--nb-dim); text-decoration:none; white-space:nowrap;
+  transition:color .18s ease, text-shadow .18s ease; }
+.bar-link:hover, .bar-link[aria-current="page"] { color:var(--nb-primary); text-shadow:var(--nb-glow-text); }
+
+.bar-end { display:flex; align-items:center; gap:10px; }
+.chip { border:1px solid rgba(255,209,102,.4); color:var(--nb-human); padding:2px 8px; font-size:.6rem;
+  letter-spacing:.16em; text-decoration:none; white-space:nowrap;
+  transition:border-color .18s ease, box-shadow .18s ease; }
+.chip:hover { border-color:var(--nb-human); box-shadow:0 0 10px rgba(255,209,102,.28); }
+/* amber, matching the PRE-ALPHA chip */
+.icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--nb-human);
+  transition:filter .18s ease, transform .18s ease; }
+.icon-btn svg { display:block; }
+.icon-btn:hover { filter:drop-shadow(0 0 6px rgba(255,209,102,.65)); transform:translateY(-1px); }
+
+.menu-btn { display:none; }
+
+.statusbar a:focus-visible, .menu-btn:focus-visible { outline:2px solid var(--nb-primary); outline-offset:3px; }
+.statusbar .chip:focus-visible, .statusbar .icon-btn:focus-visible { outline-color:var(--nb-human); }
+
+/* ── phones ────────────────────────────────────────────────────────────────
+   A 44px bar (a full touch target): wordmark, the current page, Menu. Every
+   link moves into the menu, GitHub and the license included. */
+@media (max-width:720px) {
+  .statusbar .in { height:44px; padding:0 16px; gap:10px; }
+  .bar-here { display:inline; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .bar-here::before { content:"/ "; color:var(--nb-dim); }
+  .bar-end, html .statusbar .bar-links li.d-only { display:none; }
+
+  /* without JS (no data-nav-js) the links simply wrap under the wordmark */
+  html:not([data-nav-js]) .statusbar .in { height:auto; min-height:44px; padding:8px 16px; flex-wrap:wrap; }
+  html:not([data-nav-js]) .bar-nav { margin-left:0; flex-basis:100%; }
+  html:not([data-nav-js]) .bar-links { flex-wrap:wrap; gap:6px 10px; }
+  html:not([data-nav-js]) .bar-links .m-only { display:flex; }
+
+  html[data-nav-js] .menu-btn {
+    display:inline-flex; align-items:center; gap:8px; height:44px; margin-right:-10px; padding:0 10px;
+    background:none; border:0; color:var(--nb-primary); cursor:pointer;
+    font:inherit; letter-spacing:inherit; text-transform:inherit; }
+  .menu-btn svg { display:block; }
+  .menu-btn .ico-close { display:none; }
+  .menu-btn[aria-expanded="true"] .ico-open { display:none; }
+  .menu-btn[aria-expanded="true"] .ico-close { display:block; }
+
+  html[data-nav-js] .bar-links {
+    position:absolute; top:100%; left:0; right:0; display:none;
+    flex-direction:column; align-items:stretch; gap:0; padding:6px 0 10px;
+    background:var(--nb-surface); border-bottom:1px solid var(--nb-border-2);
+    box-shadow:0 18px 32px rgba(0,0,0,.55);
+    max-height:calc(100vh - 44px); max-height:calc(100dvh - 44px); overflow-y:auto; }
+  html[data-nav-js] .statusbar[data-open] .bar-links { display:flex; }
+  html[data-nav-js] .bar-links li { display:block; }
+  html[data-nav-js] .bar-links li::before { content:none; }
+  html[data-nav-js] .bar-links .m-only { display:block; }
+  html[data-nav-js] .bar-links .m-first { margin-top:6px; padding-top:6px; border-top:1px solid var(--nb-border); }
+  html[data-nav-js] .bar-link { display:flex; align-items:center; min-height:44px; padding:0 16px 0 14px;
+    border-left:2px solid transparent; font-size:.85rem; }
+  html[data-nav-js] .bar-link[aria-current="page"] { border-left-color:var(--nb-primary); background:rgba(0,170,255,.06); }
+  html[data-nav-js] .bar-link:focus-visible { outline-offset:-2px; }
+}
+</style>
+<script>
+/* The phone menu of the shared status bar (nav.css, sync-nav.mjs). The source
+   only: sync-nav.mjs inlines it into every page's <head>. Running there, before
+   the bar renders, it marks the page as having JS, so the menu is collapsed
+   from the first paint. Without JS the links wrap under the wordmark instead. */
+(function () {
+  document.documentElement.setAttribute("data-nav-js", "");
+
+  function init() {
+    var bar = document.querySelector("[data-nav]");
+    if (!bar) return;
+    var btn = bar.querySelector("[data-nav-toggle]");
+    var list = bar.querySelector("[data-nav-menu]");
+    var phone = window.matchMedia("(max-width:720px)");
+
+    function isOpen() { return btn.getAttribute("aria-expanded") === "true"; }
+    function set(open) {
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) bar.setAttribute("data-open", ""); else bar.removeAttribute("data-open");
+    }
+
+    btn.addEventListener("click", function () { set(!isOpen()); });
+    list.addEventListener("click", function (e) { if (e.target.closest("a")) set(false); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && isOpen()) { set(false); btn.focus(); }
+    });
+    document.addEventListener("click", function (e) { if (isOpen() && !bar.contains(e.target)) set(false); });
+    bar.addEventListener("focusout", function (e) {
+      if (e.relatedTarget && !bar.contains(e.relatedTarget)) set(false);
+    });
+    /* a click into a framed site never reaches this document; the window blurs */
+    window.addEventListener("blur", function () { set(false); });
+    var wide = function (e) { if (!e.matches) set(false); };
+    if (phone.addEventListener) phone.addEventListener("change", wide); else phone.addListener(wide);
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
+</script>
 <!-- /landing:head -->
 <style>
   /* The shared status bar (../nav.css) on top; below it the published site

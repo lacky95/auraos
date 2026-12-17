@@ -32,17 +32,23 @@ python3 -m http.server 8080   # → http://localhost:8080/landing/
 
 ## Shared navigation
 
-Every page has the same status bar, from three files:
+Every page has the same status bar, kept in three source files:
 
 - `sync-nav.mjs` holds the markup. It writes the bar and the
-  `<!-- landing:head -->` block (favicon, `nav.css`, `nav.js`) into each page
-  with that page's relative paths and its `aria-current="page"` entry. After a
-  change run `node landing/sync-nav.mjs`; `--check` exits 1 if a page is out
-  of date. Adding a page: add it to `PAGES` (and `LINKS`), give it both
-  markers, run the script.
+  `<!-- landing:head -->` block into each page with that page's relative
+  paths and its `aria-current="page"` entry. The head block is the favicon
+  link plus `nav.css` and `nav.js` **inlined**. After a change run
+  `node landing/sync-nav.mjs`; `--check` exits 1 if a page is out of date.
+  Adding a page: add it to `PAGES` (and `LINKS`), give it both markers, run
+  the script.
 - `nav.css` is its look, with its own tokens.
-- `nav.js` is the phone menu. It loads in `<head>` without `defer`, so the
-  menu is collapsed from the first paint.
+- `nav.js` is the phone menu. Inlined in `<head>`, it runs before the bar
+  renders, so the menu is collapsed from the first paint.
+
+The pages never load `nav.css` or `nav.js`: the deployment has copied only the
+HTML before, and a linked stylesheet that 404s leaves the bar unstyled, with
+the Menu button showing at every width. Inlined, each page is complete on its
+own.
 
 Above 720px the bar is the shell's 28px status bar: wordmark, then Start,
 Store, Docs, Roadmap, Apache 2.0, the Pre-alpha chip and GitHub. At 720px and
@@ -74,9 +80,19 @@ close it too. Without JS the links wrap under the wordmark instead.
 
 ## Deploy
 
-Copy the whole `landing/` folder (pages, `nav.css`, `nav.js`, `assets/`) to the
-web root of `aura.lakner.io`; its `assets/` merges with the web root's, which
-already holds `aura-os.png`. `sync-nav.mjs` and this README need not go. The proxy in front of it
+Copy to the web root of `aura.lakner.io`:
+
+| From | To |
+|---|---|
+| `landing/index.html` | `/index.html` |
+| `landing/docs/index.html` | `/docs/index.html` |
+| `landing/roadmap/index.html` | `/roadmap/index.html` |
+| `landing/store/index.html` | `/store/index.html` |
+| `landing/assets/favicon.png` | `/assets/favicon.png` (next to `aura-os.png`) |
+
+The pages need nothing else; `nav.css`, `nav.js`, `sync-nav.mjs` and this README
+stay in the repo. Without the favicon the pages still work, only the tab icon is
+missing. The proxy in front of it
 sets `default-src 'self'` with no `frame-src`, which blocks the frames. Its
 CSP needs:
 
