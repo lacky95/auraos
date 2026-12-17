@@ -215,6 +215,7 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
     import { postToFrame } from '../../../lib/appFrame.ts';
     import { isHostNestedSender, onAuraChannel, replyTo } from '../../../lib/auraChannelShell.ts';
     import { initDialogHost } from '../../../lib/keyboard/dialogHost.ts';
+    import { shellFieldFocused } from '../../../lib/keyboard/nativeKeyboardScript.ts';
     import { openShellDialog, refuseDuringShellDialog } from '../../../lib/shellDialog.ts';
 
   const el = document.getElementById('virtual-keyboard') as HTMLElement | null;
@@ -456,6 +457,8 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
       }
       if (!st.$autoOpen.get() || !matchMedia('(pointer: coarse)').matches) return;
       if (d.focused) {
+        // The shell's own report counts only while its field still has the focus (a stale one: shellFieldFocused).
+        if (ev.source === window && !shellFieldFocused(document)) return;
         fieldOwner = ev.source;
         cancelLeft();
         if (!st.$open.get()) { autoOpened = true; st.$open.set(true); }
