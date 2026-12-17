@@ -135,7 +135,7 @@
   reason: Audit row 15, D69/T2 - the Terminal session host starts from --cap-drop ALL + NNP and adds only SETUID/SETGID, dropped by its launcher.
 
 - check: patterns/container-privilege
-  file: packages/core/src/sessions/SessionBroker.ts
+  file: packages/core/src/runtimes/container/sessionBroker.ts
   match: "'--privileged', '--pid=host', '--cgroupns=host', '--network', 'none'"
   privilege: privileged,host-namespace
   reason: Audit row 5, D74/J.2 - the session broker must setns into app namespaces and create mounts; --network none, reachable only via the socket; sessions it spawns get the app's own confinement (diagnose/jump-isolation).
