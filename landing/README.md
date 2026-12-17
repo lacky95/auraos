@@ -21,3 +21,16 @@ python3 -m http.server 8080   # → http://localhost:8080/landing/
   plus the `og:image` meta.
 - **Text** tracks `VISION.md`. Update both together.
 - Fonts come from Google Fonts; everything else is inline.
+
+## Docs page (`docs/index.html`, served at `/docs/`)
+
+- The landing's status bar on top (copied by hand, keep it in sync), and below
+  it the published docs at `https://docs.aura.lakner.io` in a frame that fills
+  the rest of the viewport. `/docs/#/docs/quick-start/` opens that docs page.
+- The ground is `#04080a`, the docs' own `--aura-color-bg`, and the frame
+  stays invisible until its first load, so nothing white flashes.
+- **Deploy:** copy the whole `landing/` folder (with `docs/`) to the web root.
+  The proxy in front of `aura.lakner.io` sets `default-src 'self'` with no
+  `frame-src`, which blocks the frame: its CSP needs
+  `frame-src https://docs.aura.lakner.io`. The docs host (GitHub Pages) sends
+  no `X-Frame-Options` or `frame-ancestors`, so it allows the embedding.
