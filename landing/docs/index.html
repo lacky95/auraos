@@ -13,10 +13,10 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&display=swap">
 <style>
-  /* The status bar is the landing page's (../index.html), copied by hand: keep
-     the two in sync. Below it, the published docs fill the rest of the
-     viewport in a frame. The ground is the docs' own --aura-color-bg, so
-     nothing white shows while the frame loads. */
+  /* The status bar is shared by every landing page (../index.html,
+     ../docs/, ../roadmap/), copied by hand: keep them in sync. Below it, the
+     published site fills the rest of the viewport in a frame. The ground is
+     that site's own #04080a, so nothing white shows while the frame loads. */
   :root {
     --bg:#04080a; --surface:#0a1014;
     --primary:#00aaff; --secondary:#88ddff; --human:#ffd166;
@@ -32,7 +32,7 @@
   body { margin:0; color:var(--text); display:flex; flex-direction:column; overflow:hidden; }
 
   /* status bar */
-  .statusbar { flex:none; z-index:10; border-bottom:1px solid var(--border);
+  .statusbar { flex:none; position:relative; z-index:10; border-bottom:1px solid var(--border);
     background:var(--surface);
     font-family:var(--aura-font-mono); font-size:.75rem; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); }
   .statusbar .in { max-width:var(--maxw); margin:0 auto; height:28px; padding:0 28px; display:flex; justify-content:space-between; align-items:center; gap:12px; }
@@ -50,7 +50,7 @@
     display:inline-flex; align-items:center; line-height:1; font-size:1.7em; }
   .bar-link { color:var(--dim); text-decoration:none; letter-spacing:.08em;
     transition:color .18s ease, text-shadow .18s ease; }
-  .bar-link:hover, .bar-link[aria-current] { color:var(--primary); text-shadow:var(--aura-glow-primary); }
+  .bar-link:hover, .bar-link[aria-current="page"] { color:var(--primary); text-shadow:var(--aura-glow-primary); }
   .bar-link:focus-visible { outline:2px solid var(--primary); outline-offset:3px; }
   .icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--human);
     transition:color .18s ease, filter .18s ease, transform .18s ease; }
@@ -58,60 +58,65 @@
   .icon-btn:hover { filter:drop-shadow(0 0 6px rgba(255,209,102,.65)); transform:translateY(-1px); }
   .icon-btn:focus-visible { outline:2px solid var(--human); outline-offset:3px; }
 
-  /* the docs frame: every pixel under the bar */
-  .docs { flex:1 1 auto; min-height:0; display:block; width:100%; border:0; background:var(--bg);
+  /* the frame: every pixel under the bar */
+  .frame { flex:1 1 auto; min-height:0; display:block; width:100%; border:0; background:var(--bg);
     transition:opacity .2s ease; }
+  /* A framed site that draws this same status bar itself (the roadmap) slides
+     up under ours, so one bar shows. 29px is its height: 28px plus the border. */
+  .frame.tucked { margin-top:-29px; }
   /* With JS on, the frame stays invisible until it has painted its first page. */
-  [data-frame="loading"] .docs { opacity:0; }
-  @media (prefers-reduced-motion:reduce) { .docs { transition:none; } }
+  [data-frame="loading"] .frame { opacity:0; }
+  @media (prefers-reduced-motion:reduce) { .frame { transition:none; } }
 
-  @media (max-width:720px) {
-    .statusbar .in { padding:0 16px; }
-    .statusbar .in .hide { display:none; }
-  }
+  @media (max-width:720px) { .statusbar .in .hide { display:none; } }
+  @media (max-width:480px) { .statusbar .in { padding-inline:12px; } .bar-right { gap:7px; } }
 </style>
 <script>document.documentElement.setAttribute("data-frame", "loading");</script>
 </head>
 <body>
 
-<div class="statusbar">
+<header class="statusbar">
   <div class="in">
-    <a class="os-name" href="../" title="AuraOS home">AURA<span class="os-ver">OS</span></a>
-    <nav class="bar-right">
+    <a class="os-name" href="../" aria-label="AuraOS Homepage">AURA<span class="os-ver">OS</span></a>
+    <nav class="bar-right" aria-label="AuraOS">
+      <a class="bar-link" href="../">Start</a>
+      <span class="sep" aria-hidden="true">·</span>
       <a class="bar-link hide" href="https://nexus.aura.lakner.io">Store</a>
       <span class="sep hide" aria-hidden="true">·</span>
-      <a class="bar-link" href="./" aria-current="page">Docs</a>
+      <a class="bar-link" href="../docs/" aria-current="page">Docs</a>
+      <span class="sep" aria-hidden="true">·</span>
+      <a class="bar-link" href="../roadmap/">Roadmap</a>
       <span class="sep hide" aria-hidden="true">·</span>
       <a class="bar-link hide" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a>
-      <span class="sep hide" aria-hidden="true">·</span>
+      <span class="sep" aria-hidden="true">·</span>
       <a class="chip" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub">Pre-alpha</a>
       <a class="icon-btn" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub" aria-label="AuraOS on GitHub">
         <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
       </a>
     </nav>
   </div>
-</div>
+</header>
 
-<iframe class="docs" id="docs" title="AuraOS documentation" src="https://docs.aura.lakner.io/"
+<iframe class="frame" id="frame" title="AuraOS documentation" src="https://docs.aura.lakner.io/"
   referrerpolicy="strict-origin-when-cross-origin"></iframe>
 
 <script>
   (function () {
-    var DOCS = "https://docs.aura.lakner.io";
-    var frame = document.getElementById("docs");
+    var ORIGIN = "https://docs.aura.lakner.io";
+    var frame = document.getElementById("frame");
     function show() { document.documentElement.removeAttribute("data-frame"); }
     frame.addEventListener("load", show);
     /* a slow or refused load still ends with the frame visible */
     setTimeout(show, 6000);
 
-    /* Deep link: /docs/#/docs/quick-start/ opens that page of the docs site.
-       Only paths on the docs origin are accepted. */
+    /* Deep link: /docs/#/docs/quick-start/ opens that page of the framed
+       site. Only paths on its origin are accepted. */
     var h = location.hash;
     if (h.indexOf("#/") === 0) {
       try {
-        var u = new URL(h.slice(1), DOCS);
-        if (u.origin === DOCS) frame.src = u.href;
-      } catch (e) { /* malformed: keep the docs home */ }
+        var u = new URL(h.slice(1), ORIGIN);
+        if (u.origin === ORIGIN) frame.src = u.href;
+      } catch (e) { /* malformed: keep the start page */ }
     }
   })();
 </script>
