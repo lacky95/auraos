@@ -147,6 +147,70 @@ test('generated dir: atomic current link, re-apply idempotent, previous kept, no
 const writeCfg = (f, text) => { const p = join(f.dir, 'infra2.yaml'); writeFileSync(p, text); return p; };
 const writeSys = () => { const p = join(tmp(), 'sys.pem'); writeFileSync(p, SYSTEM); return p; };
 
+// C13: a running workload keeps the digest it was started with (6B.IC) mounted, so the prune
+// keeps every digest still in use, and keeps all of them when that can't be told.
+const proxyCfg = (f, n) => writeCfg(f, EXAMPLE.replace('proxy.corp.example:3128', `proxy${n}.corp.example:3128`));
+const genDirs = (dir) => readdirSync(join(dir, 'generated')).filter((e) => e !== 'current').sort();
+
+test('generated dir prune: an in-use digest survives re-applies, unused old ones go, an unknown scan keeps all', () => {
+  const f = exampleFixture();
+  const dir = STORE.infraDir(tmp('aura-data-'));
+  STORE.writeStore(dir, STORE.stageConfig(f.file));
+  const used = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set() }).digest.slice(7);
+  const inUse = new Set([used]);
+  const seen = [used];
+  for (const n of [1, 2, 3]) {
+    STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, n)));
+    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, inUse }).digest.slice(7));
+  }
+  // kept: the in-use start digest, the previous and the current; the unused intermediate one is pruned
+  assert.deepEqual(genDirs(dir), [used, seen[2], seen[3]].sort());
+  assert.ok(existsSync(join(dir, 'generated', used, 'ca-bundle.pem')), 'the mounted render is intact');
+  // unknown (scan failed): nothing beyond the new and previous is pruned
+  for (const n of [4, 5]) {
+    STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, n)));
+    seen.push(R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: null }).digest.slice(7));
+  }
+  assert.deepEqual(genDirs(dir), [used, seen[2], seen[3], seen[4], seen[5]].sort());
+  // no longer in use: the old ones go again (current and previous stay)
+  STORE.writeStore(dir, STORE.stageConfig(proxyCfg(f, 6)));
+  const last = R.applyGenerated(dir, { systemBundle: SYSTEM, inUse: new Set() }).digest.slice(7);
+  assert.deepEqual(genDirs(dir), [seen[5], last].sort());
+  assert.equal(readlinkSync(join(dir, 'generated', 'current')), last, 'the current link is unchanged in kind');
+});
+
+test('generated dir prune: docker inspect and /proc cmdline parsers find the mounted digests', () => {
+  const h = (c) => c.repeat(64);
+  const inspect = [
+    { Id: 'a', HostConfig: { Mounts: [{ Type: 'volume', Source: 'aura-app-data', Target: '/etc/aura/infra', ReadOnly: true, VolumeOptions: { Subpath: `aura/infra/generated/${h('a')}` } }, { Type: 'volume', Source: 'home', Target: '/home/aura' }] }, Mounts: [{ Type: 'volume', Name: 'aura-app-data', Source: '/var/lib/docker/volumes/aura-app-data/_data', Destination: '/etc/aura/infra' }] },
+    { Id: 'b', HostConfig: { Binds: [`/data/aura/infra/generated/${h('b')}:/etc/aura/infra:ro`], Mounts: null } },
+    { Id: 'c', HostConfig: { Mounts: [{ Type: 'volume', VolumeOptions: { Subpath: 'aura/infra/generated/current' } }] } },
+    { Id: 'd', HostConfig: {} },
+  ];
+  assert.deepEqual([...R.digestsInDockerInspect(inspect)].sort(), [h('a'), h('b')]);
+  assert.deepEqual([...R.digestsInDockerInspect(null)], []);
+  const cmd = ['proot', '-r', '/rootfs', `--bind=/data/aura/infra/generated/${h('c')}:/etc/aura/infra`, '--bind=/etc/hosts:/etc/hosts', 'sh', ''].join('\0');
+  assert.deepEqual([...R.digestsInCmdline(cmd)], [h('c')]);
+  assert.deepEqual([...R.digestsInCmdline(['node', 'x', `aura/infra/generated/${h('d')}0`].join('\0'))], [], 'not a digest name');
+  assert.deepEqual([...R.digestsInCmdline('bash\0-l\0')], []);
+});
+
+test('generated dir prune: the scan says unknown when docker fails, and reads /proc otherwise', () => {
+  const bin = tmp('aura-fakedocker-');
+  const fake = (name, body) => { const p = join(bin, name); writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 }); return p; };
+  const proc = tmp('aura-proc-');
+  mkdirSync(join(proc, '42'));
+  writeFileSync(join(proc, '42', 'cmdline'), `proot\0--bind=/data/aura/infra/generated/${'e'.repeat(64)}:/etc/aura/infra\0`);
+  mkdirSync(join(proc, 'self'));
+  assert.equal(R.digestsInUse({ docker: join(bin, 'missing'), proc }), null, 'no docker: unknown');
+  assert.equal(R.digestsInUse({ docker: fake('down', 'echo "Cannot connect" >&2; exit 1'), proc }), null, 'daemon error: unknown');
+  const inspect = JSON.stringify([{ HostConfig: { Mounts: [{ VolumeOptions: { Subpath: `aura/infra/generated/${'f'.repeat(64)}` } }] } }]);
+  const ok = fake('ok', `if [ "$1" = ps ]; then echo c1; echo c2; else echo '${inspect}'; echo 'Error: No such container: c2' >&2; exit 1; fi`);
+  assert.deepEqual([...R.digestsInUse({ docker: ok, proc })].sort(), ['e'.repeat(64), 'f'.repeat(64)]);
+  assert.equal(R.digestsInUse({ docker: fake('bad', 'if [ "$1" = ps ]; then echo c1; else echo "[]"; echo "permission denied" >&2; exit 1; fi'), proc }), null, 'other inspect error: unknown');
+  assert.deepEqual([...R.digestsInUse({ docker: fake('none', 'exit 0'), proc })], ['e'.repeat(64)], 'no containers: /proc only');
+});
+
 test('apt: mirrors keep the path; the managed block replaces only itself', () => {
   const m = { 'deb.debian.org': 'https://m.corp/debian-remote/', 'security.debian.org': 'https://m.corp/sec' };
   const deb822 = 'Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bookworm bookworm-updates\n\nTypes: deb\nURIs: http://deb.debian.org/debian-security\n';

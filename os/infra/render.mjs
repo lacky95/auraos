@@ -3,7 +3,8 @@
 // non-secret output for the stored config, in /data/aura/infra/generated/<digest>/
 // with an atomic `current` symlink. Re-applying the same config is a no-op
 // (same digest, nothing written); no config removes `current`. The previous
-// digest dir is kept for rollback, older ones are pruned. Dependency-free:
+// digest dir is kept for rollback, older ones are pruned unless a workload still
+// mounts them (a running workload keeps its start digest until restart, 6B.IC). Dependency-free:
 // os/boot.sh runs it before `pnpm install` (and before the kernel exists).
 //
 //   node os/infra/render.mjs apply [--data /data] [--system-bundle FILE]
@@ -13,6 +14,7 @@
 //   env               KEY=value lines (non-secret)
 //   env.sh            the same as `export` lines
 //   manifest.json     { v, digest, env, systemPaths, files }
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
@@ -76,11 +78,75 @@ export function renderedDirs(dir) {
 
 export const currentOf = (gen) => { try { return readlinkSync(join(gen, 'current')); } catch { return null; } };
 
+// A rendered dir as a workload mounts it: a container's volume subpath (`aura/infra/generated/<hex>`,
+// infraArgs.ts containerInfraMount) or a PRoot bind (`<data>/aura/infra/generated/<hex>:/etc/aura/infra`).
+const GENERATED_REF = /aura\/infra\/generated\/([0-9a-f]{64})(?![0-9a-f])/g;
+const refsIn = (text, into) => { for (const m of String(text).matchAll(GENERATED_REF)) into.add(m[1]); return into; };
+
+/**
+ * The digest names the containers of a `docker inspect` (its parsed JSON array) still mount: every
+ * container, stopped ones too (docker may restart them). Looks at HostConfig.Mounts (the
+ * `--mount type=volume,volume-subpath=…` spec: VolumeOptions.Subpath), HostConfig.Binds and the
+ * resolved Mounts; naming a digest anywhere there keeps it (over-retention is harmless).
+ */
+export function digestsInDockerInspect(list) {
+  const out = new Set();
+  for (const c of Array.isArray(list) ? list : []) {
+    for (const m of c?.HostConfig?.Mounts ?? []) { refsIn(m?.VolumeOptions?.Subpath ?? '', out); refsIn(m?.Source ?? '', out); }
+    for (const b of c?.HostConfig?.Binds ?? []) refsIn(b, out);
+    for (const m of c?.Mounts ?? []) refsIn(m?.Source ?? '', out);
+  }
+  return out;
+}
+
+/** The digest names a process command line (`/proc/<pid>/cmdline`, NUL-separated) mounts: a PRoot `--bind=…/generated/<hex>:…`. */
+export function digestsInCmdline(cmdline, into = new Set()) {
+  for (const arg of String(cmdline).split('\0')) if (arg.includes('aura/infra/generated/')) refsIn(arg, into);
+  return into;
+}
+
+const DOCKER_TIMEOUT_MS = 15_000;
+
+/**
+ * The rendered digests a workload still mounts (Docker containers, all states, and PRoot processes),
+ * or null when that can't be told (no docker, a daemon error, a timeout, no /proc): the caller then
+ * prunes none of them. Never throws.
+ */
+export function digestsInUse({ docker = 'docker', proc = '/proc' } = {}) {
+  try {
+    const out = new Set();
+    const run = (args) => spawnSync(docker, args, { encoding: 'utf8', timeout: DOCKER_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+    const ps = run(['ps', '-aq', '--no-trunc']);
+    if (ps.error || ps.status !== 0) return null;
+    const ids = ps.stdout.split(/\s+/).filter(Boolean);
+    if (ids.length) {
+      const ins = run(['inspect', '--type', 'container', ...ids]);
+      if (ins.error || ins.status === null) return null;
+      // A container removed between ps and inspect is reported on stderr and gone (nothing to keep);
+      // any other failure means the answer is unknown.
+      if (ins.status !== 0 && !String(ins.stderr).split('\n').filter(Boolean).every((l) => /no such (container|object)/i.test(l))) return null;
+      const list = JSON.parse(ins.stdout || '[]');
+      if (!Array.isArray(list)) return null;
+      digestsInDockerInspect(list).forEach((d) => out.add(d));
+    }
+    const pids = readdirSync(proc).filter((e) => /^\d+$/.test(e));
+    if (!pids.length) return null;
+    for (const p of pids) {
+      try { digestsInCmdline(readFileSync(join(proc, p, 'cmdline'), 'latin1'), out); } catch { /* exited, or not ours to read */ }
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Renders the stored config of an infra dir into `generated/`. Returns
- * `{ digest|null, dir|null, changed }`.
+ * `{ digest|null, dir|null, changed }`. Older digest dirs are pruned except the previous one and
+ * those a workload still mounts: `inUse` (a Set of digest names, injectable for tests) defaults to
+ * digestsInUse(); null (unknown) keeps every digest dir.
  */
-export function applyGenerated(dir, { systemBundle, noProxyExtra } = {}) {
+export function applyGenerated(dir, { systemBundle, noProxyExtra, inUse } = {}) {
   const gen = join(dir, 'generated');
   const store = readStore(dir);
   const r = store ? renderInfra(store.config, { root: INFRA_ROOT, files: store.files, systemBundle: systemBundle ?? readSystemBundle(), noProxyExtra }) : null;
@@ -105,7 +171,13 @@ export function applyGenerated(dir, { systemBundle, noProxyExtra } = {}) {
   rmSync(link, { force: true });
   symlinkSync(name, link);
   renameSync(link, join(gen, 'current'));
-  for (const e of readdirSync(gen)) if (e !== 'current' && e !== name && e !== prev) rmSync(join(gen, e), { recursive: true, force: true });
+  const stale = readdirSync(gen).filter((e) => e !== 'current' && e !== name && e !== prev);
+  const isDigest = (e) => /^[0-9a-f]{64}$/.test(e);
+  const used = stale.some(isDigest) ? (inUse === undefined ? digestsInUse() : inUse) : new Set();
+  for (const e of stale) {
+    if (isDigest(e) && (used === null || used.has(e))) continue;
+    rmSync(join(gen, e), { recursive: true, force: true });
+  }
   return { digest, dir: target, changed: true };
 }
 
