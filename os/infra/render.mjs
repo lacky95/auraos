@@ -16,7 +16,7 @@
 //   manifest.json     { v, digest, env, systemPaths, files }
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { canonicalJson } from './config.mjs';
 import { INFRA_ROOT, envFile, envSh, isEmptyRender, renderInfra } from './adapters/index.mjs';
@@ -123,12 +123,13 @@ export function digestsInUse({ docker = 'docker', proc = '/proc', budgetMs = SCA
     const run = (args) => {
       const left = deadline - Date.now();
       if (left <= 0) return null;
-      const r = spawnSync(docker, args, { encoding: 'utf8', timeout: left, maxBuffer: 64 * 1024 * 1024, env: DOCKER_ENV });
+      const r = spawnSync(docker, args, { encoding: 'utf8', timeout: left, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: DOCKER_ENV });
       return r.error || r.status === null ? null : r;
     };
     const ps = run(['ps', '-aq', '--no-trunc']);
     if (!ps || ps.status !== 0) return null;
     const ids = ps.stdout.split(/\s+/).filter(Boolean);
+    if (!ids.every((i) => /^[0-9a-f]{64}$/.test(i))) return null; // not a container id list: unknown
     if (ids.length) {
       const ins = run(['inspect', '--type', 'container', ...ids]);
       if (!ins) return null;
@@ -147,7 +148,9 @@ export function digestsInUse({ docker = 'docker', proc = '/proc', budgetMs = SCA
     }
     const pids = readdirSync(proc).filter((e) => /^\d+$/.test(e));
     if (!pids.length) return null;
+    // (A /proc mounted with hidepid would hide other users' pids silently; the shell's /proc is not.)
     for (const p of pids) {
+      if (Date.now() > deadline) return null; // over budget: unknown
       let cmdline;
       try { cmdline = readFileSync(join(proc, p, 'cmdline'), 'latin1'); } catch (e) {
         if (e?.code === 'ENOENT' || e?.code === 'ESRCH') continue; // exited meanwhile
@@ -185,7 +188,10 @@ export function applyGenerated(dir, { systemBundle, noProxyExtra, inUse, scan, g
   const name = digest.slice('sha256:'.length);
   const target = join(gen, name);
   const prev = currentOf(gen);
-  if (prev === name && existsSync(target)) return { digest, dir: target, changed: false };
+  // The grace counts from when a digest last became (or stayed) current, not when it was first rendered:
+  // a reverted config (A -> B -> A) reuses an old dir that a start may have just resolved.
+  const touch = () => { try { const now = new Date(); utimesSync(target, now, now); } catch { /* best effort */ } };
+  if (prev === name && existsSync(target)) { touch(); return { digest, dir: target, changed: false }; }
   mkdirSync(gen, { recursive: true, mode: 0o755 });
   if (!existsSync(target)) {
     const tmp = join(gen, `.tmp-${process.pid}`);
@@ -193,6 +199,7 @@ export function applyGenerated(dir, { systemBundle, noProxyExtra, inUse, scan, g
     writeTree(tmp, tree);
     renameSync(tmp, target);
   }
+  touch();
   const link = join(gen, `.current-${process.pid}`);
   rmSync(link, { force: true });
   symlinkSync(name, link);
