@@ -117,22 +117,16 @@ See [Installation](https://docs.aura.lakner.io/docs/installation) and
 
 ## What you can build with AuraOS
 
-AuraOS provides a common foundation for building, composing and operating systems — from personal workspaces and specialized applications to organizational platforms and interconnected system environments.
+AuraOS provides a common foundation for composing and operating systems, from personal workspaces to organizational platforms and multi-system landscapes.
 
-- **Personal workspaces.** Bring applications, files, knowledge, services and AI assistants together in a unified, self-hosted environment.
-- **Team and departmental workspaces.** Compose tools, knowledge bases, dashboards and specialized applications into dedicated environments for teams, departments or business units.
-- **Cloud IDEs and developer platforms.** Build browser-based development environments with editors, terminals, development tools, isolated runtimes and coding agents. Develop, patch, package and distribute applications from within the system.
-- **AI and agent platforms.** Bring AI agents, model servers, knowledge sources and tools together under a common identity, permission and approval model.
-- **Operational and infrastructure environments.** Combine databases, monitoring, dashboards, automation services and operational tools under a common lifecycle and management model.
-- **Domain-specific solutions.** Compose existing software and purpose-built applications into specialized systems for legal, engineering, research, IT operations, business administration or other domains.
-- **Internal and enterprise platforms.** Build extensible internal tooling that fits existing infrastructure, private registries, network environments and organizational requirements. Adapt applications through patches rather than maintaining permanent forks.
-- **Custom application platforms.** Build and distribute your own application ecosystem with manifests, private or public stores, shared capabilities, declared interfaces and a common system foundation.
-- **Integrated software environments.** Bring existing containerized software into AuraOS without rewriting it. Wrap upstream images as applications or sidecars and connect them through declared interfaces while preserving their upstream lifecycle.
-- **Organizational and multi-system landscapes.** Establish independent system environments for departments, customers, projects or network segments, each with its own administrative and operational boundaries. The long-term architecture extends this model towards authorized connections between independent AuraOS systems and heterogeneous infrastructure.
+- **Personal & team workspaces.** Bring apps, files, knowledge bases, dashboards and AI assistants together in dedicated, self-hosted environments.
+- **Cloud IDEs & developer platforms.** Run browser-based development environments with editors, terminals, isolated runtimes and coding agents, and build, patch and distribute apps from within the system.
+- **AI & agent platforms.** Connect AI agents, model servers, knowledge sources and tools under a common identity, permission and human-approval model.
+- **Operational, enterprise & domain-specific platforms.** Compose existing software, databases, monitoring, automation and specialized applications for engineering, research, legal, business or IT operations. Integrate with existing infrastructure and adapt applications without permanent forks.
+- **Custom application ecosystems.** Package and distribute your own apps with manifests, declared interfaces, shared capabilities and private or public Nexus stores. Integrate existing container images without rewriting them.
+- **Multi-system landscapes.** Establish independent environments for departments, customers, projects or network segments, with future support for authorized connections across AuraOS instances.
 
-These are not separate AuraOS products. They are different ways to compose, extend and deploy the same underlying platform.
-
-The [Roadmap](#roadmap) outlines how this foundation will evolve towards broader multi-user, multi-system and infrastructure integration.
+Different systems, different purposes: one common foundation.
 
 ### Is AuraOS a good fit?
 
@@ -373,7 +367,7 @@ landing/            aura.lakner.io
 
 ## License
 
-[Apache License 2.0](LICENSE) — Copyright 2026 Lukas Lakner.
+[Apache License 2.0](LICENSE). Copyright 2026 Lukas Lakner.
 
 ## Acknowledgments & References
 
