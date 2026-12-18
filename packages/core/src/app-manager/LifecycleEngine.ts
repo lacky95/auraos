@@ -294,7 +294,12 @@ export interface LifecycleModules {
    * U step 9 before step 11: the release records, handed in by the composition root (release/activate.ts):
    * the release an activation held into `running` switched from, and whether an app's code differs between two releases.
    */
-  releaseCode?: { heldFrom(running: string): string | null; changed(from: string, to: string, appId: string): boolean };
+  releaseCode?: {
+    heldFrom(running: string): string | null;
+    changed(from: string, to: string, appId: string): boolean;
+    /** The manifest `version` of `appId` in release `release` (null: unknown). Step 11 compares it with the new one. */
+    appVersion?(release: string, appId: string): string | null;
+  };
   /** The modules built after the engine (read at call time, never in the constructor). */
   late: () => {
     setup: SetupEngine | null;
@@ -1419,6 +1424,11 @@ export class LifecycleEngine {
         }
         const manifest = this.registry.getById(o.appId);
         if (manifest) {
+          // U step 11 (run 20261217-220832-vm4 onupdate-drain): the version the survivor RUNS, so the accept-writes
+          // switch sees a changed version and calls onUpdate (switchRunning). Unset, every adopted system app was
+          // only restarted after a release switch and onUpdate never ran.
+          const version = this.adoptedVersion(o, manifest);
+          if (version) inst.version = version;
           inst.pid = module.adoption.adopt(o.instanceId).pid;
           // Wire the crash handler so a dying adopted instance is detected
           // (`adopt` starts the runtime's exit watch that fires this).
@@ -1506,6 +1516,20 @@ export class LifecycleEngine {
     if (!running || !this.releaseCode) return false;
     const ran = o.release ?? this.releaseCode.heldFrom(running);
     return !!ran && ran !== running && this.releaseCode.changed(ran, running, o.appId);
+  }
+
+  /**
+   * The app version an adopted survivor runs: for a system app on another release's code (its `aura.release` label,
+   * else the release an activation held into the running one switched from) that release's manifest version;
+   * otherwise the current manifest's (the same code). Unknown (the old release's record is gone): null, so step 11
+   * restarts it as before instead of guessing a version.
+   */
+  private adoptedVersion(o: RuntimeSurvivor, manifest: AppManifest & { scopeId?: string }): string | null {
+    const running = this.runningReleaseId();
+    if (!running || manifest.scopeId !== 'system' || o.preview) return manifest.version ?? null;
+    const ran = o.release ?? this.releaseCode?.heldFrom(running) ?? null;
+    if (!ran || ran === running) return manifest.version ?? null;
+    return this.releaseCode?.appVersion?.(ran, o.appId) ?? null;
   }
 
   /** The services switched onto the running release at this boot (step 11 skips them). */

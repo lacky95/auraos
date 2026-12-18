@@ -59,7 +59,7 @@ import { ScopeRegistry } from '../scopes/ScopeRegistry.js';
 import { userHomeSubpath } from '../scopes/home.js';
 import type { ScopedManifest } from '../scopes/types.js';
 import { layout as releaseLayout } from '../release/paths.js';
-import { appChangedBetween, heldActivationFrom } from '../release/activate.js';
+import { appChangedBetween, heldActivationFrom, releaseAppVersion } from '../release/activate.js';
 import { CONTRACT_AUDIT_ACTIONS } from '../contract/types.js';
 import { ContextStore } from '../context/ContextStore.js';
 import { migratePhase5Context, type ContextMigrationApp, type ContextMigrationDeps } from '../context/migratePhase5.js';
@@ -852,6 +852,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     releaseCode: {
       heldFrom: (running) => heldActivationFrom(dataDir, running),
       changed: (from, to, appId) => appChangedBetween(dataDir, from, to, appId),
+      appVersion: (release, appId) => releaseAppVersion(dataDir, release, appId),
     },
     // Built below (read at call time, never in the constructor).
     late: () => ({ setup, activities, supervisor, sessions }),

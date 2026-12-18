@@ -136,6 +136,19 @@ export function appChangedBetween(dataDir: string, from: string, to: string, app
 }
 
 /**
+ * The manifest `version` of system app `appId` in release `id` (its read-only tree: apps/<appId>/app.manifest.json),
+ * null when the release is not complete on disk or the manifest has none. U step 11: the version an adopted survivor
+ * on that release's code runs, compared with the new release's to decide on onUpdate.
+ */
+export function releaseAppVersion(dataDir: string, id: string, appId: string): string | null {
+  if (!RELEASE_ID_RE.test(id) || !/^[a-z0-9][a-z0-9._-]*$/i.test(appId)) return null;
+  const dir = layout(dataDir).release(id);
+  try { readFileSync(join(dir, COMPLETE_MARKER)); } catch { return null; }
+  const v = readJson<{ version?: unknown }>(join(dir, 'apps', appId, 'app.manifest.json'))?.version;
+  return typeof v === 'string' && v ? v : null;
+}
+
+/**
  * The release a survivor without an `aura.release` label (spawned before the label existed) last ran: the one an
  * activation held INTO `running` switched from (writes-held `{ from, to: running }`); null otherwise (unknown: kept).
  * A best guess for the transition only: an unlabelled survivor whose earlier step-11 switch never happened still

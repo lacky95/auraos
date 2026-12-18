@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ROOT } from './release-fixtures.mjs';
-import { appChangedBetween, changedApps, heldActivationFrom } from '../dist/release/activate.js';
+import { appChangedBetween, changedApps, heldActivationFrom, releaseAppVersion } from '../dist/release/activate.js';
 import { LifecycleEngine } from '../dist/app-manager/LifecycleEngine.js';
 import { PortAllocator } from '../dist/app-manager/PortAllocator.js';
 import { ContainerRunner } from '../dist/app-manager/ContainerRunner.js';
@@ -89,8 +89,9 @@ function fakeEngine(records, { data, running = BID, manifests = MANIFESTS, disab
     modulesWith: LifecycleEngine.prototype.modulesWith, adoptFrom: LifecycleEngine.prototype.adoptFrom,
     runningReleaseId: () => running,
     // As the composition root hands them in (system/compose.ts).
-    releaseCode: { heldFrom: (r) => heldActivationFrom(data, r), changed: (f, t, a) => appChangedBetween(data, f, t, a) },
+    releaseCode: { heldFrom: (r) => heldActivationFrom(data, r), changed: (f, t, a) => appChangedBetween(data, f, t, a), appVersion: (r, a) => releaseAppVersion(data, r, a) },
     staleReleaseService: LifecycleEngine.prototype.staleReleaseService,
+    adoptedVersion: LifecycleEngine.prototype.adoptedVersion,
     releaseSwitchSurvivors: new Set(), releaseSwitched: new Set(), releaseSwitchPending: new Set(),
     stop: async (id, o) => { calls.push(`stop ${id} ${o.reason}`); fake.instances.delete(id); },
     forceKill: (id) => { calls.push(`kill ${id}`); },
@@ -273,4 +274,47 @@ test('the health gate sees the switched service: status lists it until its new i
   assert.deepEqual(switching.waiting, ['com.aura.registry (switching)'], 'the updater\'s rollback reason names the service');
   assert.equal(ACT.healthFromStatus(st({ 'com.aura.registry': { state: 'creating' } }), { since }).ok, false);
   assert.equal(ACT.healthFromStatus(st({ 'com.aura.registry': { state: 'resumed', readyAt: 'x' } }), { since }).ok, true);
+});
+
+// U step 11 (run 20261217-220832-vm4 onupdate-drain): an adopted survivor carries the version it RUNS, so the
+// accept-writes switch (appBuilds switchRunning) sees A's version != B's and calls onUpdate. Before, adopted instances
+// had no version at all: every changed system app was only restarted after a release switch, onUpdate never ran.
+function putManifest(data, id, appId, version) {
+  const dir = join(data, 'releases', id, 'apps', appId);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'app.manifest.json'), JSON.stringify({ id: appId, ...(version ? { version } : {}) }));
+}
+test('releaseAppVersion: the app manifest version in a complete release; null when unknown', () => {
+  const data = dataRoot({ held: false });
+  try {
+    putManifest(data, AID, 'com.aura.counter', '0.1.0');
+    putManifest(data, BID, 'com.aura.registry', '');
+    assert.equal(releaseAppVersion(data, AID, 'com.aura.counter'), '0.1.0');
+    assert.equal(releaseAppVersion(data, BID, 'com.aura.registry'), null, 'no version');
+    assert.equal(releaseAppVersion(data, BID, 'com.aura.counter'), null, 'no manifest');
+    assert.equal(releaseAppVersion(data, 'main-gone-33333333', 'com.aura.counter'), null, 'release gone');
+    assert.equal(releaseAppVersion(data, AID, '../../x'), null, 'not an app id');
+    rmSync(join(data, 'releases', AID, '.complete'));
+    assert.equal(releaseAppVersion(data, AID, 'com.aura.counter'), null, 'incomplete release');
+  } finally { rmSync(data, { recursive: true, force: true }); }
+});
+
+test('adoption: a survivor on another release\'s code gets THAT release\'s app version (label, else the hold); on the running release, a user app or the Developer layout: the manifest\'s', async () => {
+  const data = dataRoot();
+  const manifests = { ...MANIFESTS, 'com.aura.counter': { componentType: 'activity', version: '9.9.1' }, 'io.user.app': { componentType: 'activity', scopeId: 'user', version: '2.0.0' } };
+  const versionOf = async (r, o = {}) => {
+    const e = fakeEngine([r], { data, manifests, ...o });
+    await e.adopt();
+    return e.fake.instances.get(r.instanceId)?.version;
+  };
+  try {
+    putManifest(data, AID, 'com.aura.counter', '0.1.0');
+    putManifest(data, BID, 'com.aura.counter', '9.9.1');
+    assert.equal(await versionOf(rec('com.aura.counter-3', 'com.aura.counter', { release: AID })), '0.1.0', 'labelled A, running B');
+    assert.equal(await versionOf(rec('com.aura.counter-3', 'com.aura.counter')), '0.1.0', 'unlabelled: the hold A -> B names A');
+    assert.equal(await versionOf(rec('com.aura.counter-3', 'com.aura.counter', { release: BID })), '9.9.1', 'already on B');
+    assert.equal(await versionOf(rec('io.user.app-1', 'io.user.app', { release: AID })), '2.0.0', 'a user app is no release\'s code');
+    assert.equal(await versionOf(rec('com.aura.counter-3', 'com.aura.counter', { release: AID }), { running: null }), '9.9.1', 'Developer layout');
+    assert.equal(await versionOf(rec('com.aura.counter-3', 'com.aura.counter', { release: 'main-gone-33333333' })), undefined, 'the old release is gone: unknown, never guessed');
+  } finally { rmSync(data, { recursive: true, force: true }); }
 });
