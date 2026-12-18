@@ -113,7 +113,7 @@ CMD ["sh", "/workspace/os/boot.sh"]
 `;
 
 /** A source repo shaped like AuraOS with signed release v<version>. */
-export function auraSource(key, { version = '0.1.0', extra } = {}) {
+export function auraSource(key, { version = '0.1.0', extra, release: releaseOpts } = {}) {
   const dir = makeRepo();
   write(dir, 'package.json', `${JSON.stringify({ name: 'aura', version: '0.0.1', private: true, engines: { node: '>=22.23.4' } }, null, 2)}\n`);
   write(dir, 'Dockerfile', DOCKERFILE);
@@ -130,6 +130,6 @@ export function auraSource(key, { version = '0.1.0', extra } = {}) {
   write(dir, 'apps/com.example.raw/app.manifest.json', '{"id":"com.example.raw","runtime":"raw"}\n');
   if (extra) extra(dir);
   commitAll(dir, 'aura');
-  const r = release(dir, version, key);
+  const r = release(dir, version, key, releaseOpts);
   return { dir, ...r };
 }

@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { ROOT, commitAll, git, release, throwawayKey, tmp, trustOf, write } from './release-fixtures.mjs';
 import { auraSource, fakeDocker } from './release-builder-fixtures.mjs';
+import * as ACT from '../../../os/release/activate.mjs';
 
 const B = await import(join(ROOT, 'os/release/builder.mjs'));
 const LOCK = await import(join(ROOT, 'os/release/lock.mjs'));
@@ -40,6 +41,33 @@ function setup(opts = {}) {
 
 const err = async (p) => { try { await p; } catch (e) { return e; } assert.fail('expected a refusal'); };
 const stagingDirs = (L) => (existsSync(L.releases) ? readdirSync(L.releases).filter((n) => n.startsWith('.staging-')) : []);
+
+test('a signed security update keeps its advisories in the record: the D71 rollback confirmation names them (run 20261217-220832-vm4)', async () => {
+  const s = setup({ release: { securityUpdate: true, severity: 'high', advisories: ['AURA-E2E-1'] } });
+  const r = await s.go({ firstInstall: true });
+  assert.equal(r.ok, true);
+  const rec = JSON.parse(readFileSync(join(s.L.release(r.id), 'release.json'), 'utf8'));
+  assert.deepEqual({ securityUpdate: rec.meta.securityUpdate, severity: rec.meta.severity, advisories: rec.meta.advisories },
+    { securityUpdate: true, severity: 'high', advisories: ['AURA-E2E-1'] });
+  // The rule reads them: a rollback to an older release is confirmed by the advisory id, not by a made-up name.
+  const older = { version: '0.0.9', channel: 'signed', provenance: 'upstream-signed', meta: { signed: true, metaDigest: 'sha256:y', securityUpdate: false } };
+  const id0 = '0.0.9-aaaaaaaaaaaa-11111111';
+  mkdirSync(s.L.release(id0), { recursive: true });
+  writeFileSync(join(s.L.release(id0), 'release.json'), JSON.stringify({ id: id0, ...older }));
+  writeFileSync(join(s.L.release(id0), '.complete'), '');
+  const sec = (c) => ACT.rollbackSecurity(s.data, { from: r.id, to: id0, confirmInsecure: c });
+  assert.deepEqual(sec(undefined).advisories, ['AURA-E2E-1']);
+  assert.match(sec(undefined).reason, /AURA-E2E-1/);
+  assert.equal(sec(undefined).allowed, false);
+  assert.equal(sec('AURA-E2E-1').allowed, true);
+});
+
+test('a signed release without advisories records none (no empty list)', async () => {
+  const s = setup();
+  const r = await s.go({ firstInstall: true });
+  const rec = JSON.parse(readFileSync(join(s.L.release(r.id), 'release.json'), 'utf8'));
+  assert.equal('advisories' in rec.meta, false);
+});
 
 test('a signed release builds into a read-only, complete release with its record and the first pointer', async () => {
   const s = setup();

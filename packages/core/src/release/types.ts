@@ -116,7 +116,7 @@ export interface ReleaseComponents {
 }
 
 export type ReleaseMetaSummary =
-  | { signed: true; keyId: string; metaDigest: string; securityUpdate: boolean; severity?: SecuritySeverity }
+  | { signed: true; keyId: string; metaDigest: string; securityUpdate: boolean; severity?: SecuritySeverity; advisories?: string[] }
   /** `main`: unsigned, so a `securityUpdate` claim is never honoured (D71). */
   | { signed: false; metaDigest: null; securityUpdate: false };
 

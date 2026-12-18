@@ -896,7 +896,9 @@ export async function build(o) {
       channel,
       maturity: sel.maturity ?? null,
       meta: signed
-        ? { signed: true, keyId: sel.keyId, metaDigest: sel.metaDigest, securityUpdate: sel.meta.securityUpdate === true, ...(sel.meta.severity ? { severity: sel.meta.severity } : {}) }
+        ? { signed: true, keyId: sel.keyId, metaDigest: sel.metaDigest, securityUpdate: sel.meta.securityUpdate === true, ...(sel.meta.severity ? { severity: sel.meta.severity } : {}),
+          // D71 rollback rule (activate.mjs rollbackSecurity): the owner confirms a rollback past this fix by naming these.
+          ...(Array.isArray(sel.meta.advisories) && sel.meta.advisories.length ? { advisories: [...sel.meta.advisories] } : {}) }
         // main channel: unsigned, so a securityUpdate claim is never honoured (D71)
         : { signed: false, metaDigest: null, securityUpdate: false },
       provenance,
