@@ -30,6 +30,17 @@ type BuildResult = Awaited<ReturnType<core.AppManager['buildApp']>> & { restarte
 const isRunning = (appId: string) =>
   core.getAppManager().getInstancesByApp(appId).some((i) => i.state === 'resumed' || i.state === 'started');
 
+/**
+ * True when one owner runs several live instances of the app. A versioned update (updateInstance) drains them all
+ * and starts ONE per owner without restoring windows; the plain restart keeps every window of an owner (restart.ts).
+ * So such an app takes the plain restart on a release switch and does not collapse its instances' windows.
+ */
+export function ownerRunsSeveral(instances: ReadonlyArray<{ owner?: string }>): boolean {
+  const seen = new Set<string>();
+  for (const i of instances) { const o = i.owner ?? ''; if (seen.has(o)) return true; seen.add(o); }
+  return false;
+}
+
 /** Move a running app onto what is now on disk, unless it must keep running. */
 async function switchRunning(appId: string): Promise<Pick<BuildResult, 'restarted' | 'restartNote'>> {
   if (!isRunning(appId)) return { restartNote: 'not running — starts from the build next time' };
@@ -38,7 +49,8 @@ async function switchRunning(appId: string): Promise<Pick<BuildResult, 'restarte
   const mgr = core.getAppManager();
   const toVersion = mgr.getManifest(appId)?.version;
   const fromVersion = mgr.getInstancesByApp(appId).find((i) => !i.inPool && !i.preview && i.version)?.version;
-  if (toVersion && fromVersion && fromVersion !== toVersion) {
+  const live = mgr.getInstancesByApp(appId).filter((i) => !i.inPool && !i.preview && i.state !== 'destroyed' && i.state !== 'error');
+  if (toVersion && fromVersion && fromVersion !== toVersion && !ownerRunsSeveral(live)) {
     const out = await mgr.updateInstance(appId, { fromVersion, toVersion, switchCode: async () => { /* already on disk */ } });
     if (!out.ok) return { restartNote: `update ${fromVersion} → ${toVersion} failed: ${out.error.message}` };
     return keepsRunning(appId) || (out.instanceId && !out.hookCalled && mgr.getInstance(out.instanceId)?.version === fromVersion)
