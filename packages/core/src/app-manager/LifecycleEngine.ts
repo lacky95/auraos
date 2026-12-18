@@ -1427,7 +1427,7 @@ export class LifecycleEngine {
           // U step 11 (run 20261217-220832-vm4 onupdate-drain): the version the survivor RUNS, so the accept-writes
           // switch sees a changed version and calls onUpdate (switchRunning). Unset, every adopted system app was
           // only restarted after a release switch and onUpdate never ran.
-          const version = this.adoptedVersion(o, manifest);
+          const version = this.adoptedVersion?.(o, manifest);
           if (version) inst.version = version;
           inst.pid = module.adoption.adopt(o.instanceId).pid;
           // Wire the crash handler so a dying adopted instance is detected
