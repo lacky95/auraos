@@ -1521,7 +1521,8 @@ export class LifecycleEngine {
   /**
    * The app version an adopted survivor runs: for a system app on another release's code (its `aura.release` label,
    * else the release an activation held into the running one switched from) that release's manifest version;
-   * otherwise the current manifest's (the same code). Unknown (the old release's record is gone): null, so step 11
+   * otherwise the current manifest's (an unlabelled survivor with no hold is assumed to run it: equal versions, a
+   * restart as before). A labelled one whose old release is gone: null, so step 11
    * restarts it as before instead of guessing a version.
    */
   private adoptedVersion(o: RuntimeSurvivor, manifest: AppManifest & { scopeId?: string }): string | null {
