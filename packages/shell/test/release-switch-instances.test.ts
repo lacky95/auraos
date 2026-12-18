@@ -1,6 +1,6 @@
 // A release switch of a system app that changed version goes through updateInstance (onUpdate), which drains every
-// instance and starts one per owner without restoring windows. An owner with several live instances (a multi-instance
-// app such as the counter) takes the plain restart instead, which keeps all of that owner's windows.
+// instance and starts one per owner without re-opening windows. An owner with several live instances (a multi-instance
+// app such as the counter) takes the plain restart instead, which re-opens that owner's windows on its one instance.
 //
 //   node tools/run-tests.mjs --only=shell
 import { test } from 'node:test';

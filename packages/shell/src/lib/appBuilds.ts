@@ -32,8 +32,9 @@ const isRunning = (appId: string) =>
 
 /**
  * True when one owner runs several live instances of the app. A versioned update (updateInstance) drains them all
- * and starts ONE per owner without restoring windows; the plain restart keeps every window of an owner (restart.ts).
- * So such an app takes the plain restart on a release switch and does not collapse its instances' windows.
+ * and starts ONE per owner without re-opening any window; the plain restart also merges an owner's instances into one
+ * but re-opens their windows on it (up to maxActivitiesPerInstance, restart.ts). So such an app takes the plain
+ * restart on a release switch (as before C17). Same live filter as LifecycleEngine.liveUserInstances (~:1669).
  */
 export function ownerRunsSeveral(instances: ReadonlyArray<{ owner?: string }>): boolean {
   const seen = new Set<string>();
