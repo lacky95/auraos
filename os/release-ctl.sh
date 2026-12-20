@@ -15,6 +15,15 @@
 #   retry                      clear the crash-loop guard's hold of the current release (release-entry.sh,
 #                              after writes were accepted) and restart the shell on it: the owner's choice
 #   env [<id>]                 (re)write aura/release/compose.env for a release (default: current)
+#   env --redeclare --confirm redeclare [--orphan-runtime --confirm-orphan <previous systemId>]
+#                              a COPY of an installation, after `aura system reidentify`: AURA_SYSTEM_ID,
+#                              AURA_SCOPE, COMPOSE_PROJECT_NAME and AURA_APP_DATA_VOLUME re-derived from this
+#                              volume's aura/system.json (AURA_APP_DATA_VOLUME=<this /data volume> required).
+#                              Refused (exit 3, nothing written) on the original: while any container (any
+#                              state), volume or network labelled with the previously declared systemId exists,
+#                              or a container labelled for another installation uses this volume; on an invalid
+#                              system.json; on a data volume labelled for another systemId. --orphan-runtime with
+#                              the previous systemId typed again leaves those resources behind (they are listed).
 #   up                         start the shell of the current release (compose up of its own
 #                              docker-compose.release.yml with compose.env, plus the install's
 #                              aura/release/compose.infra.yml when install.sh --config wrote one, and
@@ -54,7 +63,7 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 # /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
 link_release() {
   REL="$DATA/releases/$1"
@@ -201,8 +210,12 @@ function writeEnv(id) {
   if (!rec?.images?.shell || !rec?.images?.base) die(1, `release ${id} names no images (release.json images)`);
   const prev = readEnvFile();
   const ident = identity(prev);
-  const volume = process.env.AURA_APP_DATA_VOLUME ?? prev.AURA_APP_DATA_VOLUME ?? ownDataVolume();
+  const own = ownDataVolume();
+  const volume = process.env.AURA_APP_DATA_VOLUME ?? prev.AURA_APP_DATA_VOLUME ?? own;
   if (!volume) die(1, 'cannot tell the data volume: set AURA_APP_DATA_VOLUME=aura-<scope>-app-data');
+  // R-4 (3.4): the declared data volume is the one this container holds at /data, when both are known (a copy
+  // never runs on a declaration that names another installation's volume).
+  if (own && volume !== own) die(3, `the deployment declares the data volume ${volume} but this container's /data is ${own} (fail closed)`);
   const project = ident ? `aura-${ident.scope}` : (process.env.COMPOSE_PROJECT_NAME ?? prev.COMPOSE_PROJECT_NAME ?? volume.replace(/_aura-app-data$/, ''));
   if (ident && (process.env.COMPOSE_PROJECT_NAME ?? project) !== project) die(3, `COMPOSE_PROJECT_NAME must be ${project} for systemId ${ident.systemId} (D121 O3)`);
   const env = {
@@ -218,6 +231,81 @@ function writeEnv(id) {
   for (const [k, v] of Object.entries(env)) if (!/^[A-Za-z0-9_.:@\/+-]*$/.test(String(v))) die(1, `refusing a compose.env value for ${k}`);
   writeFileDurable(COMPOSE_ENV, Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''), { mode: 0o644 });
   return env;
+}
+
+// ── R-4: redeclare a copy's deployment after `aura system reidentify` ───────────
+// The one writer of compose.env re-derives the identity lines from system.json; reidentify stays data-only. The
+// mismatch it leaves (identity() above, kernel D-9) is what protects a mistaken reidentify of the ORIGINAL, so the
+// redeclare refuses wherever the original may still exist: any resource labelled with the previously declared
+// systemId (containers of any state, volumes, networks), or a container labelled for another installation that uses
+// this data volume. `--orphan-runtime` with the previous systemId typed again leaves them behind (listed).
+const SELF = hostname();
+/** `docker <a>` lines, or a fail-closed refusal: a resource list that cannot be read never counts as empty. */
+function dockerLines(a, what) {
+  const r = docker(a);
+  if (r.status !== 0) die(1, `cannot list ${what} (docker ${a[0]} ${a[1]}): nothing was written`);
+  return r.stdout.split('\n').map((x) => x.trim()).filter(Boolean);
+}
+/** Containers (any state), volumes and networks labelled aura.system-id=<id>, as printable lines. */
+function labelledResources(id) {
+  const f = ['--filter', `label=aura.system-id=${id}`];
+  return [
+    ...dockerLines(['ps', '-a', ...f, '--format', '{{.ID}} {{.Names}} {{.State}}'], 'containers').filter((l) => !SELF || !l.startsWith(SELF.slice(0, 12))).map((l) => `container ${l}`),
+    ...dockerLines(['volume', 'ls', ...f, '--format', '{{.Name}}'], 'volumes').map((l) => `volume ${l}`),
+    ...dockerLines(['network', 'ls', ...f, '--format', '{{.Name}}'], 'networks').map((l) => `network ${l}`),
+  ];
+}
+function redeclare() {
+  const known = new Set(['--redeclare', '--confirm', '--orphan-runtime', '--confirm-orphan']);
+  const opt = {};
+  for (let i = 0; i < rest.length; i += 1) {
+    const a = rest[i];
+    const eq = a.indexOf('=');
+    const key = eq > 0 ? a.slice(0, eq) : a;
+    if (!known.has(key)) die(64, `env --redeclare: unknown argument ${a} (env --redeclare --confirm redeclare [--orphan-runtime --confirm-orphan <previous systemId>])`);
+    if (key === '--confirm' || key === '--confirm-orphan') {
+      const v = eq > 0 ? a.slice(eq + 1) : rest[++i];
+      if (!v) die(64, `env --redeclare: ${key} needs a value`);
+      opt[key] = v;
+    } else opt[key] = true;
+  }
+  if (opt['--confirm'] !== 'redeclare') die(64, 'env --redeclare needs the typed confirmation: --confirm redeclare');
+  const sys = readJson(join(DATA, 'aura', 'system.json'));
+  const next = sys?.systemId;
+  if (typeof next !== 'string' || !SYSTEM_ID_RE.test(next)) die(3, 'aura/system.json is missing or not a valid system identity: nothing was written');
+  const prev = readEnvFile();
+  const before = prev.AURA_SYSTEM_ID || null;
+  if (before !== null && !SYSTEM_ID_RE.test(before)) die(3, 'compose.env declares an AURA_SYSTEM_ID that is not a canonical systemId: nothing was written');
+  if (process.env.AURA_SYSTEM_ID && process.env.AURA_SYSTEM_ID !== next) die(3, `AURA_SYSTEM_ID=${process.env.AURA_SYSTEM_ID} in the environment disagrees with aura/system.json (${next}): nothing was written`);
+  const scope = scopeOf(next);
+  if (before === next) {
+    console.log(`release-ctl: env --redeclare: compose.env already declares systemId ${next} (scope ${scope}); nothing to do${prev.AURA_SCOPE === scope && prev.COMPOSE_PROJECT_NAME === `aura-${scope}` ? '' : ' (release-ctl.sh env rewrites its derived lines)'}`);
+    return;
+  }
+  const volume = process.env.AURA_APP_DATA_VOLUME;
+  if (!volume) die(3, 'env --redeclare needs AURA_APP_DATA_VOLUME=<the volume at /data> (named explicitly): nothing was written');
+  const own = ownDataVolume();
+  if (!own) die(3, 'cannot tell which volume this container holds at /data (docker inspect of this container): nothing was written');
+  if (volume !== own) die(3, `AURA_APP_DATA_VOLUME=${volume} is not the volume that holds this system.json (/data is ${own}): nothing was written`);
+  const lab = docker(['volume', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', own]);
+  if (lab.status !== 0) die(1, `cannot read the labels of ${own} (docker volume inspect): nothing was written`);
+  const holder = lab.stdout.trim();
+  if (holder && holder !== '<no value>' && holder !== next) die(3, `the data volume ${own} is labelled aura.system-id=${holder}, not ${next}: a copy never runs on another installation's volume (nothing was written)`);
+  // Containers of ANY kind (shell, instance, sidecar, helper), stopped included, that use this volume.
+  const users = dockerLines(['ps', '-a', '--filter', `volume=${own}`, '--format', '{{.ID}} {{.Names}} {{.State}} {{.Label "aura.system-id"}}'], 'the containers using the data volume')
+    .filter((l) => !SELF || !l.startsWith(SELF.slice(0, 12)))
+    .filter((l) => { const sid = l.split(' ')[3]; return sid && sid !== '<no' && sid !== next; });
+  if (users.length) die(3, `the data volume ${own} is used by a container of another installation (this looks like the original; nothing was written):\n  ${users.map((l) => `container ${l}`).join('\n  ')}`);
+  const left = before ? labelledResources(before) : [];
+  if (left.length) {
+    if (!opt['--orphan-runtime']) die(3, `resources labelled with the previously declared systemId ${before} exist: this may be the ORIGINAL installation (nothing was written). Reidentify and redeclare the copy instead, or remove them, or pass --orphan-runtime --confirm-orphan ${before} to leave them behind:\n  ${left.join('\n  ')}`);
+    if (opt['--confirm-orphan'] !== before) die(3, `--orphan-runtime needs the typed confirmation --confirm-orphan ${before} (the previously declared systemId): nothing was written`);
+    console.error(`release-ctl: --orphan-runtime: leaving behind ${left.length} resource(s) of systemId ${before} (never touched by this installation again):\n  ${left.join('\n  ')}`);
+  }
+  const env = { ...prev, AURA_SYSTEM_ID: next, AURA_SCOPE: scope, COMPOSE_PROJECT_NAME: `aura-${scope}`, AURA_APP_DATA_VOLUME: own };
+  for (const [k, v] of Object.entries(env)) if (!/^[A-Za-z0-9_.:@\/+-]*$/.test(String(v))) die(1, `refusing a compose.env value for ${k}`);
+  writeFileDurable(COMPOSE_ENV, Object.entries(env).map(([k, v]) => `${k}=${v}\n`).join(''), { mode: 0o644 });
+  console.log(`release-ctl: env --redeclare: ${COMPOSE_ENV} declares systemId ${next} (scope ${scope}, project aura-${scope}, data volume ${own})${before ? `; was ${before}` : ''}`);
 }
 
 function composeUp(id, env) {
@@ -316,6 +404,7 @@ switch (cmd) {
     switchTo(args[0], 'use');
     break;
   case 'env': {
+    if (flags.has('--redeclare')) { redeclare(); break; }
     const id = args[0] ?? readJson(L.pointer)?.current;
     if (!id) die(1, 'no release given and no pointer');
     assertReleaseId(id);
@@ -366,6 +455,6 @@ switch (cmd) {
     break;
   }
   default:
-    die(64, `unknown command ${cmd ?? ''}: status | rollback | use <id> | retry | env [<id>] | up | keys | trust-key | revoke-key`);
+    die(64, `unknown command ${cmd ?? ''}: status | rollback | use <id> | retry | env [<id>] | env --redeclare | up | keys | trust-key | revoke-key`);
 }
 NODE

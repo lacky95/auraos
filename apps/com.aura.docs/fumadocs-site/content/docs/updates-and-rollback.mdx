@@ -56,7 +56,9 @@ refused; past another security fix only with `--confirm-insecure <advisories>`, 
 
 **Host recovery**, for a shell that no longer starts: the release images carry `/os/release-ctl.sh`, which runs
 with only the data volume and the Docker socket (`status`, `rollback`, `use <id>`, `up`). It never restores
-data.
+data. On a copy of an installation, after `aura system reidentify`, `env --redeclare --confirm redeclare` (with
+`AURA_APP_DATA_VOLUME` naming the volume at `/data`) declares the copy's new identity in `compose.env`; it refuses
+while resources of the previous identity exist on the daemon ([CLI reference](/docs/cli-reference)).
 
 ## System patches
 
