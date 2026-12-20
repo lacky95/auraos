@@ -48,8 +48,7 @@ import { RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, writeRespawnRecor
 import {
   moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeToolsStatus,
 } from '../runtimes/ari.js';
-import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
-import { scopeWitnessesFromEnv } from '../runtimes/container/ownership.js';
+import { BUILTIN_RUNTIMES, scopeWitnessesFromEnv } from '../runtimes/builtins/index.js';
 import { runningRelease } from '../runtimes/index.js';
 import { ensureSwitchBuilds, replaceDeveloperSurvivors as replaceDevSurvivors, restartScope, type DeveloperSurvivor } from './developerSurvivors.js';
 import type { DeveloperMount } from '../runtimes/spawn/systemTreeArgs.js';

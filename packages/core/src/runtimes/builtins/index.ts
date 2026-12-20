@@ -9,7 +9,10 @@ import type { RuntimeModule } from '../ari.js';
 import { containerRuntime, type ContainerRunnerSurface } from '../container/index.js';
 import type { HostToolStore, ToolsMode } from '../hostTools.js';
 import type { GuardAudit } from '../container/guard.js';
-import type { ScopeWitnessInput } from '../container/ownership.js';
+import { scopeWitnessesFromEnv, type ScopeWitnessInput } from '../container/ownership.js';
+
+/** R-4 B: the scope witnesses from the kernel's environment, for the composition point (the container runtime's guard). */
+export { scopeWitnessesFromEnv };
 import { prootRuntime } from '../proot/index.js';
 
 /** What the built-ins are made from, handed in by the composition point (today's runners). */
