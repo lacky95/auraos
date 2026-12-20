@@ -206,7 +206,9 @@ export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false }: { 
 /** The strict audit before a build/activation, as a refusal response (null = audited, go on). */
 async function keyAuditRefusal(deps: ReleaseAdminDeps): Promise<Response | null> {
   try { await auditKeySet(deps, { strict: true }); return null; } catch (err) {
-    return json({ ok: false, error: 'key-audit-failed', message: `${(err as Error).message}. Nothing was built or switched: a change of the release keys is used only after it is audited.` }, 503);
+    // The cause (the audit store's error text) goes to the log only, never into the answer.
+    console.warn(`[release] key-set audit refused: ${(err as Error).message}`);
+    return json({ ok: false, error: 'key-audit-failed', message: 'The release key set could not be audited. Nothing was built or switched: a change of the release keys is used only after it is audited.' }, 503);
   }
 }
 
