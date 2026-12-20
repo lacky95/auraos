@@ -50,7 +50,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync,
+  appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync,
+  statSync, unlinkSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -252,17 +253,22 @@ export function keysLogSince(dataRoot, offset = 0) {
  *                          (keys.log) wrote since; detail names the keys and those commands
  *   release.keys-baseline  no record yet (the first boot with this audit): the set as found
  * The detection does not depend on HOW a file changed: an edit by hand is audited like a command.
+ * `planId` is derived from the input (the last record, the keys.log size, the set on disk), not the
+ * clock: a retry after a part-way failure (record not advanced) repeats a row under the SAME plan id,
+ * a duplicate, never a gap. `record` is null when nothing changed (no event, same set, same keys.log
+ * size): the record is not rewritten on every status read.
  */
 export function keyAuditPlan(dataRoot, { trustedTree, releaseId = null, now = new Date() } = {}) {
   const prev = readJson(layout(dataRoot).keyAudit);
   const state = trustState(dataRoot, trustedTree, releaseId);
   const log = keysLogSince(dataRoot, Number(prev?.logSize) || 0);
   const record = { v: 1, at: nowIso(now), ...state, logSize: log.size };
+  const planId = createHash('sha256').update(JSON.stringify({ prevAt: prev?.at ?? null, prevLogSize: prev?.logSize ?? null, state, logSize: log.size })).digest('hex').slice(0, 16);
   const view = (s) => ({ keys: s.keys.map((k) => k.keyId), revoked: s.revoked, ...(s.invalid.length ? { invalid: s.invalid } : {}) });
   if (!prev || prev.v !== 1) {
     const events = [{ action: 'release.keys-baseline', detail: { release: releaseId, releaseKeys: view(state.release), operatorKeys: view(state.operator), ...(log.entries.length ? { hostCommands: log.entries } : {}) } }];
     record.recent = events.map((e) => ({ at: record.at, ...e }));
-    return { events, record };
+    return { events, record, planId };
   }
   const events = [];
   const rel = keyDirDiff(prev.release, state.release);
@@ -275,14 +281,19 @@ export function keyAuditPlan(dataRoot, { trustedTree, releaseId = null, now = ne
     const { changed, ...d } = op;
     events.push({ action: 'release.trusted-keys', detail: { source: 'host (aura/release/trusted-keys)', ...d, keys: view(state.operator).keys, revokedNow: state.operator.revoked, hostCommands: log.entries, ...(log.more ? { moreHostCommands: log.more } : {}), ...(log.truncated ? { logTruncated: true } : {}) } });
   }
+  const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  if (!events.length && Number(prev.logSize) === log.size && same(prev.release, state.release) && same(prev.operator, state.operator)) {
+    return { events, record: null, planId };
+  }
   // The recent events stay in the record too: a data restore (rollback --restore-data) rolls the audit stream back
   // with kv/, but not aura/release/, so the record keeps what the restored stream lost (forensics; never re-audited).
   record.recent = [...(Array.isArray(prev.recent) ? prev.recent : []), ...events.map((e) => ({ at: record.at, ...e }))].slice(-KEY_AUDIT_RECENT);
-  return { events, record };
+  return { events, record, planId };
 }
 
-/** Writes the audited key set (after the plan's events are recorded). */
+/** Writes the audited key set (after the plan's events are recorded); null (nothing changed) writes nothing. */
 export function writeKeyAuditRecord(dataRoot, record) {
+  if (!record) return;
   mkdirSync(dirname(layout(dataRoot).keyAudit), { recursive: true });
   writeJsonDurable(layout(dataRoot).keyAudit, record);
 }
@@ -291,7 +302,8 @@ export function writeKeyAuditRecord(dataRoot, record) {
  * The host's key commands (release-ctl.sh trust-key|revoke-key): the file change plus a keys.log
  * line naming the operator; the shell's key-set audit records both (at its next boot, build,
  * activation or status read). `pem` is checked to be an Ed25519 public key first (nothing invalid
- * is ever written); a revoke takes a key id or fingerprint.
+ * is ever written); a revoke takes a key id or fingerprint. A revoked.txt that does not parse
+ * refuses the trust (its revoked ids are unknown: fail closed, as currentTrust does).
  */
 export function trustKey(dataRoot, { pem, by = 'host', reason = null, trustedTree = null, now = new Date() }) {
   // Never a private key (createPublicKey derives a public key from one): the signing key must not land on the data volume.
@@ -299,6 +311,10 @@ export function trustKey(dataRoot, { pem, by = 'host', reason = null, trustedTre
   const k = parsePublicKey(pem);
   const L = layout(dataRoot);
   const st = trustState(dataRoot, trustedTree);
+  for (const [where, s] of [['operator aura/release/trusted-keys', st.operator], ["the running release's os/release-keys", st.release]]) {
+    const bad = s.invalid.find((x) => x.file === 'revoked.txt');
+    if (bad) refuse('bad-revoked', `${where}/revoked.txt does not parse (${bad.reason}): the revoked keys are unknown, nothing was trusted; fix the file first`);
+  }
   if (st.operator.revoked.includes(k.keyId) || st.release.revoked.includes(k.keyId)) refuse('key-revoked', `key ${k.keyId} is revoked on this install: a revoked key is never trusted again`);
   mkdirSync(L.trustedKeys, { recursive: true });
   const file = `operator-${k.keyId}.pub`;
@@ -323,7 +339,13 @@ export function revokeKey(dataRoot, { ref, by = 'host', reason = null, now = new
 function appendKeysLog(dataRoot, entry) {
   const f = layout(dataRoot).keysLog;
   mkdirSync(dirname(f), { recursive: true });
-  appendFileSync(f, `${JSON.stringify(entry)}\n`);
+  // A hand edit that left no trailing newline: start a new line, never glue this entry to it.
+  let sep = '';
+  if (existsSync(f) && statSync(f).size > 0) {
+    const fd = openSync(f, 'r');
+    try { const b = Buffer.alloc(1); readSync(fd, b, 0, 1, statSync(f).size - 1); if (b[0] !== 0x0a) sep = '\n'; } finally { closeSync(fd); }
+  }
+  appendFileSync(f, `${sep}${JSON.stringify(entry)}\n`);
 }
 
 /** The signed metadata of a release from the mirror's tag, verified with `trust` and bound to the record. */

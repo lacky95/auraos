@@ -265,3 +265,12 @@ test('verifier CLI: JSON result and exit codes', () => {
   r = run('fingerprint', join(keys, 'k.pub'));
   assert.equal(JSON.parse(r.stdout).keys[0].keyId, k.keyId);
 });
+
+test('parsePublicKey never accepts a private key (createPublicKey would derive the public key from it)', async () => {
+  const { generateKeyPairSync } = await import('node:crypto');
+  const { privateKey } = generateKeyPairSync('ed25519');
+  assert.equal(code(() => V.parsePublicKey(privateKey.export({ type: 'pkcs8', format: 'pem' }))), 'bad-key');
+  const dir = tmp('privpub-');
+  write(dir, 'k.pub', privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  assert.equal(code(() => V.addKeyDir(V.emptyTrust(), dir)), 'bad-key', 'the trust set fails closed');
+});

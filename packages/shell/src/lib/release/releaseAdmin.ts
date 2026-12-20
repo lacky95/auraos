@@ -75,7 +75,7 @@ export interface ActivationModule {
   readWritesHeld(dataRoot: string): core.WritesHeldMarker | null;
   changedApps(from: ReleaseRecordView | null, to: ReleaseRecordView | null): string[];
   /** R-2 K1, the key-set audit (absent on releases before it): the events to record, then the record to write. */
-  keyAuditPlan?(dataRoot: string, o: { trustedTree: string | null; releaseId: string | null }): { events: Array<{ action: string; detail: Record<string, unknown> }>; record: unknown };
+  keyAuditPlan?(dataRoot: string, o: { trustedTree: string | null; releaseId: string | null }): { events: Array<{ action: string; detail: Record<string, unknown> }>; record: unknown; planId?: string };
   writeKeyAuditRecord?(dataRoot: string, record: unknown): void;
 }
 
@@ -164,6 +164,8 @@ let keyAuditChain: Promise<unknown> = Promise.resolve();
 /** After a failed audit the non-strict callers (status reads) wait this long: no row per poll while the record cannot be written. */
 const KEY_AUDIT_BACKOFF_MS = 60_000;
 let keyAuditFailedAt = 0;
+/** A non-strict caller (boot, status read, rollback) waits at most this long: a hung audit store never blocks the recovery path. */
+const KEY_AUDIT_TIMEOUT_MS = 5_000;
 /** Tests: forget a previous failure (the back-off is process state). */
 export function resetKeyAuditBackoff(): void { keyAuditFailedAt = 0; }
 
@@ -174,11 +176,16 @@ export function resetKeyAuditBackoff(): void { keyAuditFailedAt = 0; }
  * a status read, and before a build or an activation uses the set (strict there: an unaudited change is
  * not used; the record advances only after the rows are written, so a failure re-audits, never loses one).
  * Serialized: two concurrent callers never audit the same change twice. A failure part-way can repeat a row at
- * the retry (same `plan` id in its detail: a duplicate, never a gap). Not atomic with its use: a host change
- * between this audit and the build's own read of the set is audited at the next call (accepted for Alpha).
+ * the retry (same `plan` id in its detail, derived from the input state by keyAuditPlan: a duplicate, never a gap).
+ * A non-strict caller gives up after `timeoutMs` (the audit itself goes on in the chain; strict callers wait for it).
+ * Not atomic with its use: a host change between this audit and the build's own read of the set is audited at
+ * the next call (accepted for Alpha).
  * Returns the number of rows written.
  */
-export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false }: { strict?: boolean } = {}): Promise<number> {
+export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false, timeoutMs = KEY_AUDIT_TIMEOUT_MS }: { strict?: boolean; timeoutMs?: number } = {}): Promise<number> {
+  if (!deps.recordAudit) return 0;
+  // Checked before queueing too: behind a hung audit, a status poll in the back-off returns at once.
+  if (!strict && keyAuditFailedAt && Date.now() - keyAuditFailedAt < KEY_AUDIT_BACKOFF_MS) return 0;
   const run = async (): Promise<number> => {
     if (!deps.recordAudit) return 0;
     if (!strict && keyAuditFailedAt && Date.now() - keyAuditFailedAt < KEY_AUDIT_BACKOFF_MS) return 0;
@@ -187,20 +194,26 @@ export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false }: { 
     const tree = deps.trustedTree();
     const releaseId = tree ? act.status(deps.dataDir).pointer?.current ?? null : null;
     const plan = act.keyAuditPlan(deps.dataDir, { trustedTree: tree, releaseId });
-    const planId = (plan.record as { at?: string } | null)?.at ?? null;
+    // The input-derived id (stable across a retry); an older module without it: the plan's timestamp.
+    const planId = plan.planId ?? (plan.record as { at?: string } | null)?.at ?? null;
     for (const e of plan.events) await deps.recordAudit(e.action, { target: 'system', detail: { ...e.detail, plan: planId } });
-    act.writeKeyAuditRecord(deps.dataDir, plan.record);
+    if (plan.record) act.writeKeyAuditRecord(deps.dataDir, plan.record);
     keyAuditFailedAt = 0;
     return plan.events.length;
   };
   const p = keyAuditChain.then(run, run);
   keyAuditChain = p.catch(() => undefined);
-  try { return await p; } catch (err) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const bounded = strict ? p : Promise.race([p, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
+    timer.unref?.();
+  })]);
+  try { return await bounded; } catch (err) {
     keyAuditFailedAt = Date.now();
     if (strict) throw new KeyAuditError(`the release key set could not be audited: ${(err as Error).message}`);
     console.warn(`[release] key-set audit failed: ${(err as Error).message}`);
     return 0;
-  }
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 /** The strict audit before a build/activation, as a refusal response (null = audited, go on). */

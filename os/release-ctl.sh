@@ -350,8 +350,7 @@ switch (cmd) {
     const by = process.env.AURA_OPERATOR || process.env.SUDO_USER || process.env.USER || 'host';
     const reason = values.reason ?? null;
     const unknown = rest.filter((a) => a.startsWith('--') && !a.startsWith('--reason='));
-    if (unknown.length || args.length !== 1) die(64, `${cmd}: one ${cmd === 'trust-key' ? 'key file (or -)' : 'key id'} and only --reason=TEXT (got ${rest.join(' ')})`);
-    if (!args[0]) die(64, `usage: release-ctl.sh ${cmd} ${cmd === 'trust-key' ? '<file.pub|->' : '<keyId|fingerprint>'} [--reason=TEXT]`);
+    if (unknown.length || args.length !== 1 || !args[0]) die(64, `usage: release-ctl.sh ${cmd} ${cmd === 'trust-key' ? '<file.pub|->' : '<keyId|fingerprint>'} [--reason=TEXT] (one ${cmd === 'trust-key' ? 'key file' : 'key id'}, no other flag; got: ${rest.join(' ')})`);
     try {
       if (cmd === 'trust-key') {
         const pem = readFileSync(args[0] === '-' ? 0 : args[0], 'utf8');

@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
@@ -93,7 +93,9 @@ test('build: the change is audited BEFORE the build starts; a failing audit refu
   f.failAudit = true;
   const refused = await postBuild(ctx, f.deps, {});
   assert.equal(refused.status, 503);
-  assert.equal((await refused.json() as { error: string }).error, 'key-audit-failed');
+  const body = await refused.json() as { error: string; message: string };
+  assert.equal(body.error, 'key-audit-failed');
+  assert.doesNotMatch(JSON.stringify(body), /audit store down/, 'the cause goes to the log, never into the answer');
   assert.equal(f.builds, 0, 'nothing built with an unaudited trust change');
   assert.ok(f.ownerAudits.includes('release.build'), 'the refused build is audited');
   f.failAudit = false;
@@ -158,4 +160,47 @@ test('after a failure, status reads back off (no row per poll); a strict caller 
   f.failAudit = false;
   assert.equal(await auditKeySet(f.deps), 0, 'backing off');
   assert.equal(await auditKeySet(f.deps, { strict: true }), 1);
+});
+
+test('a hung audit store: non-strict callers (status, rollback) give up after the timeout and then back off', async () => {
+  const f = fake();
+  await auditKeySet(f.deps);
+  A.trustKey(f.data, { pem: pem() });
+  let release: () => void = () => undefined;
+  const real = f.deps.recordAudit!;
+  f.deps.recordAudit = (action, opts) => new Promise<void>((resolve) => { release = () => { void real(action, opts).then(resolve); }; });
+  const t0 = Date.now();
+  assert.equal(await auditKeySet(f.deps, { timeoutMs: 50 }), 0);
+  assert.ok(Date.now() - t0 < 2_000, 'bounded');
+  const rb = Date.now();
+  const r = await postRollback(ctx, f.deps, {});
+  assert.notEqual(r.status, 503);
+  assert.ok(Date.now() - rb < 2_000, 'the rollback is not blocked behind the hung audit (back-off)');
+  // the store answers: the queued audit completes once, a strict caller sees it
+  release();
+  assert.equal(await auditKeySet(f.deps, { strict: true }), 0, 'already audited by the released run');
+  assert.equal(f.rows.filter((x) => x.action === 'release.trusted-keys').length, 1);
+});
+
+test('the plan id is stable across a part-way failure (the duplicate row carries the same id); no change, no record write', async () => {
+  const f = fake();
+  await auditKeySet(f.deps);
+  A.trustKey(f.data, { pem: pem() });
+  writeFileSync(join(f.data, 'aura/release/trusted-keys/hand.pub'), pem());
+  // a two-row plan (the release keys change too); the store fails after the first row
+  writeFileSync(join(f.data, 'releases', AID, 'os/release-keys/extra.pub'), pem());
+  let n = 0;
+  const real = f.deps.recordAudit!;
+  f.deps.recordAudit = async (action, opts) => { await real(action, opts); if (++n === 1) throw new Error('store down after the first row'); };
+  assert.equal(await auditKeySet(f.deps), 0);
+  f.deps.recordAudit = real;
+  assert.equal(await auditKeySet(f.deps, { strict: true }), 2);
+  const changed = f.rows.filter((x) => x.action === 'release.keys-changed');
+  assert.equal(changed.length, 2, 'the first row repeats at the retry');
+  assert.equal(changed[0]!.detail!['plan'], changed[1]!.detail!['plan'], 'under the same plan id');
+  const rec = join(f.data, 'aura/release/keys-audited.json');
+  const { mtimeMs } = statSync(rec);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(await auditKeySet(f.deps, { strict: true }), 0);
+  assert.equal(statSync(rec).mtimeMs, mtimeMs, 'not rewritten when nothing changed');
 });

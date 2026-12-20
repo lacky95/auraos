@@ -191,3 +191,64 @@ test('the record keeps the recent events (they survive a data restore of the aud
   const rec = JSON.parse(readFileSync(LAYOUT.layout(data).keyAudit, 'utf8'));
   assert.deepEqual(rec.recent.map((e) => e.action), ['release.keys-baseline', 'release.trusted-keys']);
 });
+
+test('the plan id comes from the input, not the clock: a retry (record not advanced) repeats it; a change makes a new one', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const kc = throwawayKey();
+  write(LAYOUT.layout(data).trustedKeys, `x-${kc.keyId}.pub`, kc.pem);
+  const p1 = A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1', now: new Date('2026-01-01T00:00:00Z') });
+  const p2 = A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1', now: new Date('2026-06-01T00:00:00Z') });
+  assert.match(p1.planId, /^[0-9a-f]{16}$/);
+  assert.equal(p2.planId, p1.planId, 'the retry writes the same plan id');
+  A.writeKeyAuditRecord(data, p2.record);
+  A.trustKey(data, { pem: throwawayKey().pem });
+  assert.notEqual(A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1' }).planId, p1.planId);
+});
+
+test('nothing changed: the plan has no record and the record file is not rewritten; a rename alone (no event) is recorded', () => {
+  const { data, tree, k1 } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const f = LAYOUT.layout(data).keyAudit;
+  const before = readFileSync(f, 'utf8');
+  const p = A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1', now: new Date('2030-01-01T00:00:00Z') });
+  assert.deepEqual([p.events, p.record], [[], null]);
+  A.writeKeyAuditRecord(data, p.record);
+  assert.equal(readFileSync(f, 'utf8'), before, 'not rewritten');
+  rmSync(join(tree, `os/release-keys/aura-${k1.keyId}.pub`));
+  write(tree, `os/release-keys/renamed-${k1.keyId}.pub`, k1.pem);
+  const r = A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(r.events, [], 'same key: no event');
+  assert.ok(r.record, 'but the record follows the file name');
+});
+
+test('trustKey refuses while a revoked.txt (operator or release) does not parse: the revoked ids are unknown', () => {
+  const { data, tree } = setup();
+  write(LAYOUT.layout(data).trustedKeys, 'revoked.txt', 'not-a-key-id\n');
+  assert.throws(() => A.trustKey(data, { pem: throwawayKey().pem, trustedTree: tree }), (e) => e.code === 'bad-revoked' && /operator/.test(e.message));
+  assert.equal(existsSync(LAYOUT.layout(data).keysLog), false, 'nothing written');
+  rmSync(join(LAYOUT.layout(data).trustedKeys, 'revoked.txt'));
+  write(tree, 'os/release-keys/revoked.txt', 'zz\n');
+  assert.throws(() => A.trustKey(data, { pem: throwawayKey().pem, trustedTree: tree }), (e) => e.code === 'bad-revoked' && /release-keys/.test(e.message));
+  assert.equal(existsSync(LAYOUT.layout(data).keysLog), false, 'nothing written');
+});
+
+test('a private key placed by hand as *.pub: listed invalid by the audit, and the trust set fails closed', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const priv = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' });
+  write(LAYOUT.layout(data).trustedKeys, 'oops.pub', priv);
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev[0].detail.invalid.map((x) => [x.file, /PRIVATE/.test(x.reason)]), [['oops.pub', true]]);
+  assert.deepEqual(ev[0].detail.added, []);
+  assert.throws(() => A.currentTrust(data, tree), (e) => e.code === 'bad-key', 'verification refuses, never derives the public key');
+});
+
+test('keys.log left without a trailing newline (hand edit): the next command starts a new line', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  writeFileSync(LAYOUT.layout(data).keysLog, '{"op":"hand","by":"bob"}');
+  A.trustKey(data, { pem: throwawayKey().pem, by: 'alice' });
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev[0].detail.hostCommands.map((c) => c.by), ['bob', 'alice']);
+});

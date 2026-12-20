@@ -129,6 +129,9 @@ export function compareSemver(a, b) {
 
 /** A public key from PEM text: Ed25519 only. */
 export function parsePublicKey(text) {
+  // createPublicKey derives the public key from a private one: a private key is never accepted as a key
+  // (a signing key placed by hand as *.pub is refused, so the trust set fails closed and the audit lists it as invalid).
+  if (/PRIVATE KEY/.test(String(text))) refuse('bad-key', 'a PRIVATE key, not a public key');
   let key;
   try { key = createPublicKey({ key: String(text), format: 'pem' }); }
   catch { refuse('bad-key', 'not a PEM public key'); }
