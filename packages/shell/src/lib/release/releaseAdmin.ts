@@ -74,6 +74,9 @@ export interface ActivationModule {
   releaseHold(dataRoot: string): boolean;
   readWritesHeld(dataRoot: string): core.WritesHeldMarker | null;
   changedApps(from: ReleaseRecordView | null, to: ReleaseRecordView | null): string[];
+  /** R-2 K1, the key-set audit (absent on releases before it): the events to record, then the record to write. */
+  keyAuditPlan?(dataRoot: string, o: { trustedTree: string | null; releaseId: string | null }): { events: Array<{ action: string; detail: Record<string, unknown> }>; record: unknown };
+  writeKeyAuditRecord?(dataRoot: string, record: unknown): void;
 }
 
 export interface ReleaseRecordView {
@@ -109,6 +112,8 @@ export interface ReleaseAdminDeps {
   authenticate(request: Request): Promise<CallerPrincipal | Response>;
   ownerAction(ctx: RouteCtx, req: AdminRequest): Promise<OwnerActor | Response>;
   audit(actor: OwnerActor | null, action: string, opts: { target?: string; outcome?: 'ok' | 'denied' | 'failed'; detail?: Record<string, unknown> }): Promise<void>;
+  /** A system audit row that THROWS when it is not written (the key-set audit advances its record only after it). Optional: absent = no key-set audit. */
+  recordAudit?(action: string, opts: { target?: string; detail?: Record<string, unknown> }): Promise<void>;
   /** The drain + the detached updater (lib/plannedRestart.ts). */
   plannedRestart(opts: {
     mode: 'release' | 'rollback' | 'to-normal'; releaseId?: string; when?: 'now' | 'next-start'; restoreData?: boolean; confirmInsecure?: string;
@@ -150,6 +155,49 @@ export function heldState(deps: Pick<ReleaseAdminDeps, 'updater'>, marker: core.
   return { marker, abandoned: !deps.updater().isRunning() };
 }
 
+// ── the key-set audit (owner R-2 K1) ────────────────────────────────────────
+
+/** Thrown (strict callers) when a trust-set change could not be audited: the build or activation is refused. */
+export class KeyAuditError extends Error {}
+
+let keyAuditChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Every change of the release trust set is audited (os/release/activate.mjs keyAuditPlan): a release that
+ * brings other os/release-keys (release.keys-changed), a change of aura/release/trusted-keys by the host
+ * command or by hand (release.trusted-keys), the first set found (release.keys-baseline). Runs at boot, on
+ * a status read, and before a build or an activation uses the set (strict there: an unaudited change is
+ * never used; the record advances only after the rows are written, so a failure re-audits, never loses one).
+ * Serialized: two concurrent callers never audit the same change twice. Returns the number of rows written.
+ */
+export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false }: { strict?: boolean } = {}): Promise<number> {
+  const run = async (): Promise<number> => {
+    if (!deps.recordAudit) return 0;
+    const act = await deps.activation();
+    if (!act.keyAuditPlan || !act.writeKeyAuditRecord) return 0;
+    const tree = deps.trustedTree();
+    const releaseId = tree ? act.status(deps.dataDir).pointer?.current ?? null : null;
+    const plan = act.keyAuditPlan(deps.dataDir, { trustedTree: tree, releaseId });
+    for (const e of plan.events) await deps.recordAudit(e.action, { target: 'system', detail: e.detail });
+    act.writeKeyAuditRecord(deps.dataDir, plan.record);
+    return plan.events.length;
+  };
+  const p = keyAuditChain.then(run, run);
+  keyAuditChain = p.catch(() => undefined);
+  try { return await p; } catch (err) {
+    if (strict) throw new KeyAuditError(`the release key set could not be audited: ${(err as Error).message}`);
+    console.warn(`[release] key-set audit failed: ${(err as Error).message}`);
+    return 0;
+  }
+}
+
+/** The strict audit before a build/activation, as a refusal response (null = audited, go on). */
+async function keyAuditRefusal(deps: ReleaseAdminDeps): Promise<Response | null> {
+  try { await auditKeySet(deps, { strict: true }); return null; } catch (err) {
+    return json({ ok: false, error: 'key-audit-failed', message: `${(err as Error).message}. Nothing was built or switched: a change of the release keys is used only after it is audited.` }, 503);
+  }
+}
+
 // ── GET ─────────────────────────────────────────────────────────────────────
 
 export async function getStatus(deps: ReleaseAdminDeps): Promise<Response> {
@@ -158,6 +206,7 @@ export async function getStatus(deps: ReleaseAdminDeps): Promise<Response> {
   if (deps.developerMode() && !deps.trustedTree()) {
     return json({ mode: 'developer', message: DEVELOPER_MODE_RELEASE, job: lastJob });
   }
+  await auditKeySet(deps);
   const act = await deps.activation();
   const st = act.status(deps.dataDir);
   const source = readJson<{ url?: string; channel?: string; maturity?: string }>(core.releasePaths.dataLayout().source);
@@ -205,6 +254,9 @@ export async function postBuild(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { r
     ],
   });
   if (actor instanceof Response) return actor;
+  // R-2 K1: the build verifies with the trust set: any change of it is audited first.
+  const unaudited = await keyAuditRefusal(deps);
+  if (unaudited) { await deps.audit(actor, RELEASE_AUDIT.build, { target: 'system', outcome: 'failed', detail: { channel, ref: ref ?? null, reason: 'key-audit-failed' } }); return unaudited; }
   // D94: the build's proxy, CA, mirrors and credentials (secret files removed when the build ends).
   let infra: { file: string; dir: string } | null = null;
   try { infra = (await deps.buildInfra?.(`build-${Date.now()}`)) ?? null; }
@@ -228,6 +280,9 @@ export async function postActivate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: 
   if (typeof body.releaseId !== 'string' || !core.releasePaths.RELEASE_ID_RE.test(body.releaseId)) return json({ error: 'invalid-release-id' }, 400);
   const releaseId = body.releaseId;
   const when = body.when === 'now' ? 'now' : 'next-start';
+  // R-2 K1: the preflight and the updater verify with the trust set: any change of it is audited first.
+  const unaudited = await keyAuditRefusal(deps);
+  if (unaudited) return unaudited;
   const act = await deps.activation();
   const channel = await deps.channel();
   // D71 (8.SR M-B): activating an older release is a rollback for the security rule: critical never,
@@ -459,6 +514,8 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
  * abandoned: the owner chooses "roll back (restores data) or accept".
  */
 export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?: number; maxPolls?: number } = {}): Promise<void> {
+  // R-2 K1: a release switch (or a host key change while the shell was down) is audited at boot.
+  await auditKeySet(deps);
   // The release script finishes a job only AFTER the release it starts is healthy (an automatic rollback before
   // writes: `say rolled-back` follows wait_healthy), i.e. after this boot hook ran: such a job is still in flight
   // here, so it is reported once it settles (bounded poll, detached), not at the next boot.
@@ -587,6 +644,7 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
     authenticate: async (request) => (await import('../auth.ts')).authenticate(request),
     ownerAction: (ctx, req) => ownerAction(ctx, req),
     audit: (actor, action, opts) => auditOwner(actor, action, opts),
+    recordAudit: async (action, opts) => { await core.getAuthServices().audit.record({ by: { kind: 'system' }, action, ...opts }); },
     plannedRestart: async (opts) => (await import('../plannedRestart.js')).plannedRestart(opts),
     incompatibleApps: (auraContract) => {
       if (auraContract === null) return [];

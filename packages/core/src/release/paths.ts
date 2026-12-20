@@ -21,6 +21,8 @@ export const MIRROR_DIR = `${RELEASE_DIR}/mirror.git`;
 export const JOBS_DIR = `${RELEASE_DIR}/jobs`;
 export const SNAPSHOTS_DIR = `${RELEASE_DIR}/snapshots`;
 export const TRUSTED_KEYS_DIR = `${RELEASE_DIR}/trusted-keys`;
+export const KEY_AUDIT_FILE = `${RELEASE_DIR}/keys-audited.json`;
+export const KEYS_LOG_FILE = `${RELEASE_DIR}/keys.log`;
 export const WRITES_HELD_FILE = 'aura/boot/writes-held';
 export const PNPM_STORE_DIR = 'aura/pnpm-store';
 export const OVERLAY_DIR = 'aura/overlay';
@@ -57,6 +59,10 @@ export interface ReleaseLayout {
   jobFiles(job: string): string;
   snapshots: string;
   trustedKeys: string;
+  /** The key set last written to the audit log (release.keys-*; the shell's key-set audit). */
+  keyAudit: string;
+  /** The host's key commands (release-ctl.sh trust-key|revoke-key): append-only JSON lines, read by the key-set audit. */
+  keysLog: string;
   writesHeld: string;
   pnpmStore: string;
   overlayApps: string;
@@ -88,6 +94,8 @@ export function layout(dataRoot: string): ReleaseLayout {
     jobFiles: (job) => { assertJobId(job); return p(`${JOBS_DIR}/${job}.d`); },
     snapshots: p(SNAPSHOTS_DIR),
     trustedKeys: p(TRUSTED_KEYS_DIR),
+    keyAudit: p(KEY_AUDIT_FILE),
+    keysLog: p(KEYS_LOG_FILE),
     writesHeld: p(WRITES_HELD_FILE),
     pnpmStore: p(PNPM_STORE_DIR),
     overlayApps: p(OVERLAY_APPS_DIR),

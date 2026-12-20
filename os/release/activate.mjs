@@ -50,14 +50,15 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync,
+  appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  ReleaseVerifyError, addKeyDir, compareSemver, emptyTrust, gitTreeOfDir, parseArgs, readTagRelease, verifyMeta,
+  ReleaseVerifyError, addKeyDir, compareSemver, emptyTrust, gitTreeOfDir, normalizeKeyRef, parseArgs, parsePublicKey, parseRevoked,
+  readTagRelease, verifyMeta,
 } from '../release-verify.mjs';
-import { writeJsonDurable } from './durable.mjs';
+import { writeFileDurable, writeJsonDurable } from './durable.mjs';
 // The image's host-recovery copy (Dockerfile: layout, lock, durable, activate in /os/release/, used by release-ctl.sh)
 // has no os/infra: there the D94 infraCheck is unavailable and refuses (fail closed); release-ctl.sh never calls it.
 let infraDigest = null;
@@ -160,6 +161,146 @@ export function currentTrust(dataRoot, trustedTree) {
   const op = layout(dataRoot).trustedKeys;
   if (existsSync(op)) t = addKeyDir(t, op, 'operator (release-trusted-keys)');
   return t;
+}
+
+// ── the key-set audit (owner R-2 K1): every change of the trust set is audited ──
+
+/**
+ * One key directory as the audit sees it: every `*.pub` (key id, fingerprint, file) and the
+ * revoked ids, plus the files that do not parse (listed, never silently skipped). Unlike
+ * addKeyDir a revoked key stays listed: the audit records what is on disk.
+ */
+export function keyDirState(dir) {
+  const out = { keys: [], revoked: [], invalid: [] };
+  if (!dir || !existsSync(dir)) return out;
+  for (const name of readdirSync(dir).sort()) {
+    const file = join(dir, name);
+    try {
+      if (name === 'revoked.txt') out.revoked = [...parseRevoked(readFileSync(file, 'utf8'))].sort();
+      else if (name.endsWith('.pub')) {
+        const k = parsePublicKey(readFileSync(file, 'utf8'));
+        out.keys.push({ keyId: k.keyId, fingerprint: k.fingerprint, file: name });
+      }
+    } catch (e) { out.invalid.push({ file: name, reason: e?.message ?? String(e) }); }
+  }
+  out.keys.sort((a, b) => (a.fingerprint < b.fingerprint ? -1 : a.fingerprint > b.fingerprint ? 1 : 0));
+  return out;
+}
+
+/** The trust set's two sources (currentTrust): the running release's os/release-keys/ and the operator's record. */
+export function trustState(dataRoot, trustedTree, releaseId = null) {
+  return {
+    release: { id: releaseId, ...keyDirState(trustedTree ? join(trustedTree, 'os/release-keys') : null) },
+    operator: keyDirState(layout(dataRoot).trustedKeys),
+  };
+}
+
+/** What changed between two key directory states (keys by fingerprint; empty lists = unchanged). */
+export function keyDirDiff(prev, next) {
+  const fp = (s) => new Map((s?.keys ?? []).map((k) => [k.fingerprint, k]));
+  const a = fp(prev), b = fp(next);
+  const ra = new Set(prev?.revoked ?? []), rb = new Set(next?.revoked ?? []);
+  const ia = new Set((prev?.invalid ?? []).map((x) => x.file)), ib = new Set((next?.invalid ?? []).map((x) => x.file));
+  const d = {
+    added: [...b.values()].filter((k) => !a.has(k.fingerprint)).map(({ keyId, fingerprint, file }) => ({ keyId, fingerprint, file })),
+    removed: [...a.values()].filter((k) => !b.has(k.fingerprint)).map(({ keyId, fingerprint, file }) => ({ keyId, fingerprint, file })),
+    revoked: [...rb].filter((id) => !ra.has(id)),
+    unrevoked: [...ra].filter((id) => !rb.has(id)),
+    invalid: (next?.invalid ?? []).filter((x) => !ia.has(x.file)),
+  };
+  d.changed = d.added.length + d.removed.length + d.revoked.length + d.unrevoked.length + d.invalid.length + [...ia].filter((f) => !ib.has(f)).length > 0;
+  return d;
+}
+
+/** The host key commands appended since `offset` (keys.log, JSON lines; a shrunk log is read from the start). */
+export function keysLogSince(dataRoot, offset = 0) {
+  const f = layout(dataRoot).keysLog;
+  if (!existsSync(f)) return { entries: [], size: 0, truncated: offset > 0 };
+  const buf = readFileSync(f);
+  const truncated = buf.length < offset;
+  const from = truncated ? 0 : offset;
+  const entries = [];
+  for (const line of buf.subarray(from).toString('utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { entries.push(JSON.parse(line)); } catch { entries.push({ unparsed: line.slice(0, 200) }); }
+  }
+  return { entries, size: buf.length, truncated };
+}
+
+/**
+ * The key-set audit plan: compares the trust set on disk with the one last audited
+ * (aura/release/keys-audited.json) and returns the audit events plus the record to
+ * write AFTER they are recorded (a crash between the two re-audits; it never loses one):
+ *   release.keys-changed   the running release's os/release-keys/ differs (a release added,
+ *                          removed or revoked a key, or a switch/rollback brought another set)
+ *   release.trusted-keys   the operator's trusted-keys/ differs, or the host's key commands
+ *                          (keys.log) wrote since; detail names the keys and those commands
+ *   release.keys-baseline  no record yet (the first boot with this audit): the set as found
+ * The detection does not depend on HOW a file changed: an edit by hand is audited like a command.
+ */
+export function keyAuditPlan(dataRoot, { trustedTree, releaseId = null, now = new Date() } = {}) {
+  const prev = readJson(layout(dataRoot).keyAudit);
+  const state = trustState(dataRoot, trustedTree, releaseId);
+  const log = keysLogSince(dataRoot, Number(prev?.logSize) || 0);
+  const record = { v: 1, at: nowIso(now), ...state, logSize: log.size };
+  const view = (s) => ({ keys: s.keys.map((k) => k.keyId), revoked: s.revoked, ...(s.invalid.length ? { invalid: s.invalid } : {}) });
+  if (!prev || prev.v !== 1) {
+    return { events: [{ action: 'release.keys-baseline', detail: { release: releaseId, releaseKeys: view(state.release), operatorKeys: view(state.operator), ...(log.entries.length ? { hostCommands: log.entries } : {}) } }], record };
+  }
+  const events = [];
+  const rel = keyDirDiff(prev.release, state.release);
+  if (rel.changed) {
+    const { changed, ...d } = rel;
+    events.push({ action: 'release.keys-changed', detail: { release: releaseId, previousRelease: prev.release?.id ?? null, ...d, keys: view(state.release).keys } });
+  }
+  const op = keyDirDiff(prev.operator, state.operator);
+  if (op.changed || log.entries.length || log.truncated) {
+    const { changed, ...d } = op;
+    events.push({ action: 'release.trusted-keys', detail: { source: 'host (aura/release/trusted-keys)', ...d, keys: view(state.operator).keys, revokedNow: state.operator.revoked, hostCommands: log.entries, ...(log.truncated ? { logTruncated: true } : {}) } });
+  }
+  return { events, record };
+}
+
+/** Writes the audited key set (after the plan's events are recorded). */
+export function writeKeyAuditRecord(dataRoot, record) {
+  mkdirSync(dirname(layout(dataRoot).keyAudit), { recursive: true });
+  writeJsonDurable(layout(dataRoot).keyAudit, record);
+}
+
+/**
+ * The host's key commands (release-ctl.sh trust-key|revoke-key): the file change plus a keys.log
+ * line naming the operator; the shell's key-set audit records both (at its next boot, build,
+ * activation or status read). `pem` is checked to be an Ed25519 public key first (nothing invalid
+ * is ever written); a revoke takes a key id or fingerprint.
+ */
+export function trustKey(dataRoot, { pem, by = 'host', reason = null, now = new Date() }) {
+  const k = parsePublicKey(pem);
+  const L = layout(dataRoot);
+  const rev = existsSync(join(L.trustedKeys, 'revoked.txt')) ? parseRevoked(readFileSync(join(L.trustedKeys, 'revoked.txt'), 'utf8')) : new Set();
+  if (rev.has(k.keyId)) refuse('key-revoked', `key ${k.keyId} is revoked on this install: a revoked key is never trusted again`);
+  mkdirSync(L.trustedKeys, { recursive: true });
+  const file = `operator-${k.keyId}.pub`;
+  writeFileDurable(join(L.trustedKeys, file), `${String(pem).trim()}\n`);
+  appendKeysLog(dataRoot, { at: nowIso(now), op: 'trust-key', keyId: k.keyId, fingerprint: k.fingerprint, file, by, reason });
+  return { keyId: k.keyId, fingerprint: k.fingerprint, file };
+}
+
+export function revokeKey(dataRoot, { ref, by = 'host', reason = null, now = new Date() }) {
+  const id = normalizeKeyRef(ref).slice(0, 16);
+  const L = layout(dataRoot);
+  const f = join(L.trustedKeys, 'revoked.txt');
+  const text = existsSync(f) ? readFileSync(f, 'utf8') : '';
+  const already = parseRevoked(text).has(id);
+  mkdirSync(L.trustedKeys, { recursive: true });
+  if (!already) writeFileDurable(f, `${text}${text && !text.endsWith('\n') ? '\n' : ''}${id}${reason ? ` # ${String(reason).replace(/[\r\n]/g, ' ')}` : ''}\n`);
+  appendKeysLog(dataRoot, { at: nowIso(now), op: 'revoke-key', keyId: id, already, by, reason });
+  return { keyId: id, already };
+}
+
+function appendKeysLog(dataRoot, entry) {
+  const f = layout(dataRoot).keysLog;
+  mkdirSync(dirname(f), { recursive: true });
+  appendFileSync(f, `${JSON.stringify(entry)}\n`);
 }
 
 /** The signed metadata of a release from the mirror's tag, verified with `trust` and bound to the record. */

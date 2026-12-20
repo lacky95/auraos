@@ -1,0 +1,147 @@
+// Owner R-2 K1: the key-set audit (os/release/activate.mjs keyAuditPlan) and the host key commands
+// (trustKey / revokeKey, used by os/release-ctl.sh trust-key|revoke-key). Every change of the trust set
+// (the running release's os/release-keys/, the operator's aura/release/trusted-keys/) yields an audit
+// event naming the keys; a change by hand is detected like one by the command; nothing invalid is written.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, throwawayKey, tmp, write } from './release-fixtures.mjs';
+
+const A = await import(join(ROOT, 'os/release/activate.mjs'));
+const LAYOUT = await import(join(ROOT, 'os/release/layout.mjs'));
+
+/** Runs the plan and commits it (what the shell does after recording the events). */
+const audit = (data, o) => { const p = A.keyAuditPlan(data, o); A.writeKeyAuditRecord(data, p.record); return p.events; };
+
+function setup() {
+  const data = tmp('keyaudit-data-');
+  const tree = tmp('keyaudit-tree-');
+  const k1 = throwawayKey();
+  write(tree, `os/release-keys/aura-${k1.keyId}.pub`, k1.pem);
+  return { data, tree, k1 };
+}
+
+test('the first run records a baseline (release.keys-baseline), the next run with no change records nothing', () => {
+  const { data, tree, k1 } = setup();
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev.map((e) => e.action), ['release.keys-baseline']);
+  assert.deepEqual(ev[0].detail.releaseKeys.keys, [k1.keyId]);
+  assert.deepEqual(ev[0].detail.operatorKeys.keys, []);
+  assert.ok(existsSync(LAYOUT.layout(data).keyAudit));
+  assert.deepEqual(audit(data, { trustedTree: tree, releaseId: 'r1' }), []);
+});
+
+test('a release that adds a successor key: release.keys-changed names it and both releases', () => {
+  const { data, tree, k1 } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const tree2 = tmp('keyaudit-tree2-');
+  const k2 = throwawayKey();
+  write(tree2, `os/release-keys/aura-${k1.keyId}.pub`, k1.pem);
+  write(tree2, `os/release-keys/e2e-${k2.keyId}.pub`, k2.pem);
+  const ev = audit(data, { trustedTree: tree2, releaseId: 'r2' });
+  assert.deepEqual(ev.map((e) => e.action), ['release.keys-changed']);
+  assert.deepEqual(ev[0].detail.added.map((k) => k.keyId), [k2.keyId]);
+  assert.equal(ev[0].detail.release, 'r2');
+  assert.equal(ev[0].detail.previousRelease, 'r1');
+  assert.deepEqual(ev[0].detail.removed, []);
+  // the rollback to r1 removes it again: audited too
+  const back = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(back.map((e) => e.action), ['release.keys-changed']);
+  assert.deepEqual(back[0].detail.removed.map((k) => k.keyId), [k2.keyId]);
+});
+
+test('a key revoked by a release (os/release-keys/revoked.txt) is audited as revoked', () => {
+  const { data, tree, k1 } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  write(tree, 'os/release-keys/revoked.txt', `# compromised\n${k1.keyId}\n`);
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev[0].action, 'release.keys-changed');
+  assert.deepEqual(ev[0].detail.revoked, [k1.keyId]);
+});
+
+test('a key written into trusted-keys BY HAND (no command) is audited as release.trusted-keys', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const kc = throwawayKey();
+  write(LAYOUT.layout(data).trustedKeys, `e2e-${kc.keyId}.pub`, kc.pem);
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev.map((e) => e.action), ['release.trusted-keys']);
+  assert.deepEqual(ev[0].detail.added.map((k) => k.keyId), [kc.keyId]);
+  assert.deepEqual(ev[0].detail.hostCommands, []);
+  // then revoked by hand (echo id >> revoked.txt, as the e2e harness does)
+  writeFileSync(join(LAYOUT.layout(data).trustedKeys, 'revoked.txt'), `${kc.keyId}\n`);
+  const ev2 = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev2.map((e) => e.action), ['release.trusted-keys']);
+  assert.deepEqual(ev2[0].detail.revoked, [kc.keyId]);
+  assert.deepEqual(ev2[0].detail.revokedNow, [kc.keyId]);
+  // removing the revocation is audited as unrevoked
+  rmSync(join(LAYOUT.layout(data).trustedKeys, 'revoked.txt'));
+  const ev3 = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev3[0].detail.unrevoked, [kc.keyId]);
+});
+
+test('the host commands: trustKey/revokeKey write the files and keys.log; the audit names the operator and reason', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const kc = throwawayKey();
+  const t = A.trustKey(data, { pem: kc.pem, by: 'alice', reason: 'internal signer' });
+  assert.equal(t.keyId, kc.keyId);
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev[0].detail.added.map((k) => k.keyId), [kc.keyId]);
+  assert.equal(ev[0].detail.hostCommands.length, 1);
+  assert.deepEqual([ev[0].detail.hostCommands[0].op, ev[0].detail.hostCommands[0].by, ev[0].detail.hostCommands[0].reason], ['trust-key', 'alice', 'internal signer']);
+  const r = A.revokeKey(data, { ref: kc.fingerprint.toUpperCase(), by: 'alice', reason: 'lost\nlaptop' });
+  assert.deepEqual(r, { keyId: kc.keyId, already: false });
+  assert.match(readFileSync(join(LAYOUT.layout(data).trustedKeys, 'revoked.txt'), 'utf8'), new RegExp(`^${kc.keyId} # lost laptop\\n$`));
+  const ev2 = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev2[0].detail.revoked, [kc.keyId]);
+  assert.equal(ev2[0].detail.hostCommands.length, 1, 'only the commands since the last audit');
+  assert.equal(ev2[0].detail.hostCommands[0].op, 'revoke-key');
+  // a second revoke changes no file but is still a host command: audited (already: true)
+  assert.equal(A.revokeKey(data, { ref: kc.keyId }).already, true);
+  const ev3 = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev3.map((e) => e.action), ['release.trusted-keys']);
+  assert.equal(ev3[0].detail.hostCommands[0].already, true);
+  // a revoked key is never trusted again; nothing is written
+  assert.throws(() => A.trustKey(data, { pem: kc.pem }), /revoked/);
+  assert.deepEqual(audit(data, { trustedTree: tree, releaseId: 'r1' }), []);
+});
+
+test('trustKey refuses what is not an Ed25519 public key and writes nothing; revokeKey refuses a bad id', () => {
+  const { data } = setup();
+  assert.throws(() => A.trustKey(data, { pem: 'not a key' }), /PEM/);
+  assert.equal(existsSync(LAYOUT.layout(data).trustedKeys), false);
+  assert.equal(existsSync(LAYOUT.layout(data).keysLog), false);
+  assert.throws(() => A.revokeKey(data, { ref: 'zz' }), /not a key id/);
+});
+
+test('a file that does not parse is listed as invalid (never skipped silently), and its removal is a change', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  write(LAYOUT.layout(data).trustedKeys, 'broken.pub', 'garbage');
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.deepEqual(ev[0].detail.invalid.map((x) => x.file), ['broken.pub']);
+  rmSync(join(LAYOUT.layout(data).trustedKeys, 'broken.pub'));
+  assert.deepEqual(audit(data, { trustedTree: tree, releaseId: 'r1' }).map((e) => e.action), ['release.trusted-keys']);
+});
+
+test('the record is written only by writeKeyAuditRecord: a plan alone (the rows not yet recorded) re-audits next time', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const kc = throwawayKey();
+  write(LAYOUT.layout(data).trustedKeys, `x-${kc.keyId}.pub`, kc.pem);
+  assert.equal(A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1' }).events.length, 1);
+  assert.equal(A.keyAuditPlan(data, { trustedTree: tree, releaseId: 'r1' }).events.length, 1, 'still pending');
+});
+
+test('a shrunk keys.log is read from the start and flagged', () => {
+  const { data, tree } = setup();
+  const kc = throwawayKey();
+  A.trustKey(data, { pem: kc.pem });
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  writeFileSync(LAYOUT.layout(data).keysLog, '');
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.equal(ev[0].action, 'release.trusted-keys');
+  assert.equal(ev[0].detail.logTruncated, true);
+});

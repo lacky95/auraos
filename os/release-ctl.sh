@@ -30,6 +30,15 @@
 #                              finalize --id J. Run it detached (docker run -d), /data = the LEGACY volume.
 #                              A Developer-layout installation (no compose.env): also mount its checkout
 #                              at its HOST path (`-v <dir>:<dir>`; the job reads it from the shell's labels).
+#   keys                       the trust set: the current release's os/release-keys/ and the operator's
+#                              aura/release/trusted-keys/ (key ids, revoked ids, files that do not parse)
+#   trust-key <file.pub|-> [--reason=TEXT]   trust an Ed25519 release key (D64 release-trusted-keys; `-` reads
+#                              stdin, `docker run -i`); a revoked key is refused
+#   revoke-key <keyId|fingerprint> [--reason=TEXT]   revoke a key (revoked.txt); never trusted again
+#                              Both append a line to aura/release/keys.log (operator: $AURA_OPERATOR, else
+#                              $SUDO_USER/$USER, else "host"); the shell audits every key-set change
+#                              (release.trusted-keys, release.keys-changed) at its next boot, build,
+#                              activation or status read, also a change made by hand.
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -44,7 +53,7 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 # /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
 link_release() {
   REL="$DATA/releases/$1"
@@ -85,7 +94,7 @@ import { join } from 'node:path';
 import { COMPLETE_MARKER, RELEASE_RECORD, assertReleaseId, layout, newJobId } from '/os/release/layout.mjs';
 import { LockError, acquireLock, lockStatus } from '/os/release/lock.mjs';
 import { writeFileDurable } from '/os/release/durable.mjs';
-import { activationSecurity, writePointer } from '/os/release/activate.mjs';
+import { activationSecurity, revokeKey, trustKey, trustState, writePointer } from '/os/release/activate.mjs';
 
 const DATA = process.env.AURA_DATA_DIR ?? '/data';
 const L = layout(DATA);
@@ -95,8 +104,9 @@ const COMPOSE_INFRA = join(DATA, 'aura', 'release', 'compose.infra.yml');
 /** D117.7: in a release tree from D117.7 on; added to the compose files when PRoot is off on this host. */
 const NO_PROOT_FILE = 'docker-compose.no-proot.yml';
 const [cmd, ...rest] = process.argv.slice(2);
-const flags = new Set(rest.filter((a) => a.startsWith('--')));
-const args = rest.filter((a) => !a.startsWith('--'));
+const flags = new Set(rest.filter((a) => a.startsWith('--') && !a.includes('=')));
+const values = Object.fromEntries(rest.filter((a) => a.startsWith('--') && a.includes('=')).map((a) => [a.slice(2, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
+const args = rest.filter((a) => !a.startsWith('--') || a === '-');
 
 const die = (code, msg) => { console.error(`release-ctl: ${msg}`); process.exit(code); };
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
@@ -320,7 +330,38 @@ switch (cmd) {
     composeUp(id, writeEnv(id));
     break;
   }
+  case 'keys': {
+    const cur = readJson(L.pointer)?.current ?? null;
+    const st = trustState(DATA, cur && complete(cur) ? L.release(cur) : null, cur);
+    const show = (label, s) => {
+      console.log(`${label}:`);
+      for (const k of s.keys) console.log(`  ${k.keyId}  ${s.revoked.includes(k.keyId) ? 'REVOKED' : 'trusted'}  ${k.file}`);
+      for (const id of s.revoked.filter((r) => !s.keys.some((k) => k.keyId === r))) console.log(`  ${id}  REVOKED  (revoked.txt)`);
+      for (const x of s.invalid) console.log(`  (invalid) ${x.file}: ${x.reason}`);
+      if (!s.keys.length && !s.revoked.length && !s.invalid.length) console.log('  none');
+    };
+    show(`release ${cur ?? '(none)'} os/release-keys`, st.release);
+    show('operator aura/release/trusted-keys', st.operator);
+    break;
+  }
+  case 'trust-key':
+  case 'revoke-key': {
+    const by = process.env.AURA_OPERATOR || process.env.SUDO_USER || process.env.USER || 'host';
+    const reason = values.reason ?? null;
+    if (!args[0]) die(64, `usage: release-ctl.sh ${cmd} ${cmd === 'trust-key' ? '<file.pub|->' : '<keyId|fingerprint>'} [--reason=TEXT]`);
+    try {
+      if (cmd === 'trust-key') {
+        const pem = readFileSync(args[0] === '-' ? 0 : args[0], 'utf8');
+        const k = trustKey(DATA, { pem, by, reason });
+        console.log(`release-ctl: trust-key: ${k.keyId} trusted (aura/release/trusted-keys/${k.file}); audited by the shell as release.trusted-keys`);
+      } else {
+        const r = revokeKey(DATA, { ref: args[0], by, reason });
+        console.log(`release-ctl: revoke-key: ${r.keyId} ${r.already ? 'was already revoked' : 'revoked'}; audited by the shell as release.trusted-keys`);
+      }
+    } catch (e) { die(1, `${cmd}: ${e.message}`); }
+    break;
+  }
   default:
-    die(64, `unknown command ${cmd ?? ''}: status | rollback | use <id> | retry | env [<id>] | up`);
+    die(64, `unknown command ${cmd ?? ''}: status | rollback | use <id> | retry | env [<id>] | up | keys | trust-key | revoke-key`);
 }
 NODE

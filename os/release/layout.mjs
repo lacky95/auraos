@@ -16,6 +16,8 @@
 //   aura/release/jobs/<job>.d/        per-job files (build secrets 0400, removed after the run)
 //   aura/release/snapshots/           data snapshots before the first write (stream U, Q35)
 //   aura/release/trusted-keys/        operator-added release keys (*.pub, revoked.txt; D64 release-trusted-keys)
+//   aura/release/keys-audited.json    the key set the shell last audited (release.keys-*; activate.mjs keyAuditPlan)
+//   aura/release/keys.log             the host's key commands (release-ctl.sh trust-key|revoke-key), JSON lines
 //   aura/boot/writes-held             the release is verifying: mutating requests answer 503 (stream U)
 //   aura/pnpm-store                   the shared pnpm store of the throwaway builds
 //   aura/pnpm-store/metadata-cache    pnpm's registry metadata cache of those builds (offline-first needs it)
@@ -39,6 +41,8 @@ export const MIRROR_DIR = `${RELEASE_DIR}/mirror.git`;
 export const JOBS_DIR = `${RELEASE_DIR}/jobs`;
 export const SNAPSHOTS_DIR = `${RELEASE_DIR}/snapshots`;
 export const TRUSTED_KEYS_DIR = `${RELEASE_DIR}/trusted-keys`;
+export const KEY_AUDIT_FILE = `${RELEASE_DIR}/keys-audited.json`;
+export const KEYS_LOG_FILE = `${RELEASE_DIR}/keys.log`;
 export const WRITES_HELD_FILE = 'aura/boot/writes-held';
 export const PNPM_STORE_DIR = 'aura/pnpm-store';
 export const OVERLAY_DIR = 'aura/overlay';
@@ -78,6 +82,8 @@ export function layout(dataRoot) {
     jobFiles: (job) => { assertJobId(job); return p(`${JOBS_DIR}/${job}.d`); },
     snapshots: p(SNAPSHOTS_DIR),
     trustedKeys: p(TRUSTED_KEYS_DIR),
+    keyAudit: p(KEY_AUDIT_FILE),
+    keysLog: p(KEYS_LOG_FILE),
     writesHeld: p(WRITES_HELD_FILE),
     pnpmStore: p(PNPM_STORE_DIR),
     overlayApps: p(OVERLAY_APPS_DIR),
