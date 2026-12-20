@@ -504,6 +504,14 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     const byRef = new Map(found.map((r) => [r.ref, r]));
     const instanceIds = new Set(req.evidence?.instanceIds ?? []);
     const sourcesOf = (id: string): string[] => req.evidence?.instanceSources?.[id] ?? ['instance-record'];
+    // C18 P2 (A): the exact name of each declared per-app sidecar volume -> its `<appId>/<volume>` evidence.
+    const perAppVolumeOf = new Map<string, string[]>();
+    for (const pv of req.evidence?.perAppVolumes ?? []) {
+      const i = pv.indexOf('/');
+      if (i <= 0) continue;
+      const name = `aura-${pv.slice(0, i)}-${pv.slice(i + 1)}`;
+      perAppVolumeOf.set(name, [...(perAppVolumeOf.get(name) ?? []), pv]);
+    }
     const userIds = new Set(req.evidence?.userIds ?? []);
     const shells = ownShells(found);
     const shellIds = new Set(shells.map((r) => r.engine.id));
@@ -531,6 +539,9 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
         if (selfNetworks.has(e.name)) ev.push('joined-by-own-shell');
       }
       if (e.type === 'volume' && selfVolumes.has(e.name)) ev.push('mounted-by-own-shell');
+      // An SDK-era per-app sidecar volume an installed app declares (C18 P2 option A): the D121 migration then claims
+      // it and copies it, labelled, to `aura-<scope>-aura-<appId>-<vol>`. Never for another installation's volume.
+      if (e.type === 'volume' && r.class !== 'foreign') for (const pv of perAppVolumeOf.get(e.name) ?? []) ev.push(`per-app-volume-of:${pv}`);
       return [...new Set(ev)];
     };
     const dependenciesOf = (r: OwnershipResource & { engine: EngineResource }): string[] => {
@@ -873,6 +884,11 @@ export function reidentifyRuntimeCheck(dataDir: string, deps: { engine?: Ownersh
 
 /** Instance-shaped ids (as `containerName` takes them); anything else under aura/runtime is not an instance dir. */
 const PERSISTED_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+/** App ids and volume names as the manifest allows them (directory names; checked again against the manifest's id). */
+const PERSISTED_APP = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+// The app id form of app-manager/AppIdentity.ts APP_ID_PATTERN (no '-'), kept local so the runtime layer does not
+// import the manifest layer: `aura-<appId>-<vol>` then parses one way only.
+const APP_ID = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/;
 /** Directories under aura/runtime that belong to the system, not to an instance. */
 const SYSTEM_RUNTIME_DIRS = new Set(['session-broker', 'migration-d121']);
 
@@ -890,11 +906,14 @@ const nodeFs = (): PersistedEvidenceFs => ({
  * The D-4 evidence from this installation's persisted state under `/data`, read-only (no kernel,
  * no Valkey): per-instance runtime dirs (`aura/runtime/<instanceId>/`, the tool allowlist and session
  * secret every container instance and sidecar gets), the warm-pool records (`aura/warm-pool.json`,
- * `aura/warm-pool-homes.json`), the respawn record (`aura/runtime-respawn.json`) and the users with a
- * home (`aura/home/<userId>`; their Terminal networks). Never names on the daemon: these are the
+ * `aura/warm-pool-homes.json`), the respawn record (`aura/runtime-respawn.json`), the users with a
+ * home (`aura/home/<userId>`; their Terminal networks) and the per-app sidecar volumes the installed
+ * apps' manifests declare (`scopes/global/apps/<id>/app.manifest.json`,
+ * `scopes/users/<u>/apps/<id>/app.manifest.json`: `services[].volumes[].name`; system apps ship in the
+ * image, not on the data volume, so theirs are not evidenced). Never names on the daemon: these are the
  * records the claim is matched against.
  */
-export function persistedEvidence(dataDir: string, fs: PersistedEvidenceFs = nodeFs()): AdoptEvidence & { instanceIds: string[]; userIds: string[]; instanceSources: Record<string, string[]> } {
+export function persistedEvidence(dataDir: string, fs: PersistedEvidenceFs = nodeFs()): AdoptEvidence & { instanceIds: string[]; userIds: string[]; instanceSources: Record<string, string[]>; perAppVolumes: string[] } {
   const root = dataDir.replace(/\/+$/, '');
   const sources = new Map<string, Set<string>>();
   const add = (id: unknown, source: string) => {
@@ -914,7 +933,21 @@ export function persistedEvidence(dataDir: string, fs: PersistedEvidenceFs = nod
   for (const e of Array.isArray(respawn?.entries) ? respawn.entries : []) add(e?.formerInstanceId, 'respawn-record');
   const userIds = fs.readdir(`${root}/aura/home`).filter((u) => PERSISTED_ID.test(u)).sort();
   const instanceIds = [...sources.keys()].sort();
-  return { instanceIds, userIds, instanceSources: Object.fromEntries(instanceIds.map((id) => [id, [...sources.get(id)!].sort()])) };
+  // C18 P2 (A): the installed apps' declared per-app sidecar volumes (a template volume with `volume`/`subpath`
+  // is not one: the OS path refuses those).
+  const perApp = new Set<string>();
+  const appsDirs = ['scopes/global/apps', ...fs.readdir(`${root}/scopes/users`).filter((u) => PERSISTED_ID.test(u)).map((u) => `scopes/users/${u}/apps`)];
+  for (const dir of appsDirs) for (const appId of fs.readdir(`${root}/${dir}`)) {
+    if (!APP_ID.test(appId)) continue;
+    const m = json(`${dir}/${appId}/app.manifest.json`) as { id?: unknown; services?: unknown } | null;
+    if (!m || m.id !== appId || !Array.isArray(m.services)) continue;
+    for (const s of m.services as Array<{ volumes?: unknown } | null>) {
+      for (const v of Array.isArray(s?.volumes) ? s.volumes as Array<Record<string, unknown> | null> : []) {
+        if (typeof v?.name === 'string' && PERSISTED_APP.test(v.name) && v.volume === undefined && v.subpath === undefined) perApp.add(`${appId}/${v.name}`);
+      }
+    }
+  }
+  return { instanceIds, userIds, instanceSources: Object.fromEntries(instanceIds.map((id) => [id, [...sources.get(id)!].sort()])), perAppVolumes: [...perApp].sort() };
 }
 
 /** Two evidence sets as one (ids and users unioned, sources per id unioned). */
@@ -926,9 +959,11 @@ export function mergeEvidence(a: AdoptEvidence, b: AdoptEvidence): AdoptEvidence
     for (const x of e.instanceSources?.[id] ?? ['instance-record']) s.add(x);
   }
   const instanceIds = [...src.keys()].sort();
+  const perAppVolumes = [...new Set([...(a.perAppVolumes ?? []), ...(b.perAppVolumes ?? [])])].sort();
   return {
     instanceIds, userIds: [...new Set([...(a.userIds ?? []), ...(b.userIds ?? [])])].sort(),
     instanceSources: Object.fromEntries(instanceIds.map((id) => [id, [...src.get(id)!].sort()])),
+    ...(perAppVolumes.length ? { perAppVolumes } : {}),
   };
 }
 

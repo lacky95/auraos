@@ -103,9 +103,13 @@ above. A volume of either name that is not verified as this installation's
 refuses the sidecar start (`runtime-ownership-ambiguous`, or
 `runtime-ownership-foreign` for another installation's): it is never mounted,
 and never silently replaced by an empty subpath. `aura runtime ownership`
-names it. The owner can remove it outside Aura; claiming an existing volume
-for this installation needs `aura runtime adopt --apply` for volumes, which
-is not available yet, so until then such a sidecar stays refused. Because everything else
+names it. The D121 migration claims a legacy `aura-<appId>-<volume>` that an
+installed app's manifest declares and copies it, labelled, to the scoped name
+(the original stays untouched as the rollback point), so a migrated
+installation mounts the copy. An installation migrated before that, or a
+system app's volume, keeps the unlabelled original: the owner can remove it
+outside Aura, and claiming it needs `aura runtime adopt --apply` for volumes,
+which is not available yet, so until then such a sidecar stays refused. Because everything else
 lives in the app's data dir, `aura mount add <appId> --data` reaches the
 sidecar's state, and backup, move and uninstall take it along.
 
