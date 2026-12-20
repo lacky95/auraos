@@ -19,6 +19,15 @@
  * left only after a check that succeeded and found no conflict. Transitions
  * are audited `runtime.duplicate-identity.{detected,cleared}`.
  *
+ * R-4 B (invariant I3): with `witnesses` (the kernel's composition), the same
+ * check also compares the deployment with the physical scope derived from the
+ * systemId: W1 `AURA_DOCKER_NETWORK`, W2 this shell's name and `aura.system-id`
+ * label, W3 this shell's `/data` volume (its label; `AURA_APP_DATA_VOLUME`). Any
+ * failed witness is `scope-mismatch` (blocking, D105 `runtime-scope-mismatch`),
+ * unless a daemon-level state above wins (they keep precedence). The witness
+ * failures are audited on their own: `runtime.scope-mismatch.detected` when they
+ * appear or change, `.cleared` after a successful check finds none.
+ *
  * `unchecked` (init never ran: tests, tools) gates nothing; `unverified`
  * (the first check could not read the daemon) gates like a conflict: nothing
  * proves there is none. A later failed check keeps the last verified state.
@@ -26,9 +35,9 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { RuntimeHealthCheck } from '../ari.js';
-import type { OwnershipGuard, OwnershipGuardState, OwnershipResource } from '../ownership.js';
+import type { OwnershipGuard, OwnershipGuardState, OwnershipResource, ScopeWitnessReport } from '../ownership.js';
 import { RuntimeOwnershipError, type RuntimeOwnershipCode } from '../types.js';
-import { createContainerResolver, fromInspectJson, type EngineResource } from './ownership.js';
+import { createContainerResolver, fromInspectJson, type EngineResource, type EngineType, type ScopeWitnessInput } from './ownership.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -39,6 +48,14 @@ export type ContainerGuardState = OwnershipGuardState | 'unchecked' | 'unverifie
 export const OWNERSHIP_GUARD_AUDIT = Object.freeze({
   detected: 'runtime.duplicate-identity.detected',
   cleared: 'runtime.duplicate-identity.cleared',
+  scopeDetected: 'runtime.scope-mismatch.detected',
+  scopeCleared: 'runtime.scope-mismatch.cleared',
+} as const);
+
+/** The redeclare commands a scope-mismatch hint names (R-4 B section 3.2; one per install layout). */
+export const SCOPE_REDECLARE_COMMANDS = Object.freeze({
+  normal: 'release-ctl.sh env --redeclare --confirm redeclare',
+  developer: 'os/install/identity-env.sh --redeclare-from --volume <data volume>',
 } as const);
 
 export type GuardAudit = (action: string, outcome: 'ok' | 'failed', detail: Record<string, unknown>) => void;
@@ -72,12 +89,25 @@ export interface ContainerGuardDeps {
   candidates?: () => Promise<EngineResource[]>;
   audit?: GuardAudit;
   log?: (line: string) => void;
+  /** R-4 B: the deployment's scope witnesses (absent: no scope check at all, unchanged behaviour). */
+  witnesses?: () => ScopeWitnessInput;
+  /** Inspects this shell and its `/data` volume for W2/W3 when they are not among the candidates (default: docker inspect). */
+  inspect?: (type: Extract<EngineType, 'container' | 'volume'>, id: string) => Promise<EngineResource | null>;
 }
+
+const asyncInspect = async (type: 'container' | 'volume', id: string): Promise<EngineResource | null> => {
+  try {
+    const parsed = JSON.parse(await asyncDocker(type === 'container' ? ['inspect', '--type', 'container', id] : ['volume', 'inspect', id])) as unknown[];
+    return parsed[0] ? fromInspectJson(type, parsed[0]) : null;
+  } catch { return null; }
+};
 
 export interface ContainerGuard {
   state(): ContainerGuardState;
   /** The last verdict's conflicting resources (empty when ok). */
   conflicts(): OwnershipResource[];
+  /** R-4 B: the last successful check's failed scope witnesses (null: none). */
+  scope(): ScopeWitnessReport | null;
   /** Checks the daemon now (one check at a time; a caller during a check shares it). Never throws. */
   evaluate(): Promise<OwnershipGuard | null>;
   /** True when mutating operations are refused. */
@@ -88,12 +118,27 @@ export interface ContainerGuard {
   healthCheck(): RuntimeHealthCheck | null;
 }
 
-const BLOCKING: ReadonlySet<ContainerGuardState> = new Set(['duplicate-identity', 'conflicting-installation', 'unverified']);
+const BLOCKING: ReadonlySet<ContainerGuardState> = new Set(['duplicate-identity', 'conflicting-installation', 'scope-mismatch', 'unverified']);
+
+/** The scope-mismatch refusal: both scopes, the failed witnesses, the redeclare command per layout. */
+export function scopeMismatchRefusal(sc: ScopeWitnessReport): { code: RuntimeOwnershipCode; message: string; hint: string } {
+  const declared = sc.declared ?? 'unknown';
+  return {
+    code: 'runtime-scope-mismatch',
+    message: `the container runtime is in scope-mismatch: the deployment declares physical scope ${declared}, but this installation's systemId derives scope ${sc.expected} `
+      + `(${sc.failures.map((f) => `${f.witness}: ${f.detail}`).join('; ')}); nothing is created, started, stopped, adopted or cleaned up until the deployment is redeclared (running workloads are left alone)`,
+    hint: `redeclare this installation's deployment from its system.json (declared scope ${declared}, derived scope ${sc.expected}), then start the shell again: `
+      + `Normal layout \`${SCOPE_REDECLARE_COMMANDS.normal}\`, Developer layout \`${SCOPE_REDECLARE_COMMANDS.developer}\` in this installation's own checkout; `
+      + 'on the original installation never redeclare: find out why its deployment changed',
+  };
+}
 
 export function createContainerGuard(deps: ContainerGuardDeps): ContainerGuard {
   const log = deps.log ?? ((l: string) => console.warn(l));
   let state: ContainerGuardState = 'unchecked';
   let conflicts: OwnershipResource[] = [];
+  let scope: ScopeWitnessReport | null = null;
+  let scopeKey = '';
   let lastError = '';
   let inFlight: Promise<OwnershipGuard | null> | null = null;
 
@@ -107,6 +152,7 @@ export function createContainerGuard(deps: ContainerGuardDeps): ContainerGuard {
         hint: 'run `aura system reidentify` on the copied installation (its shell stopped), then start it again; this runtime resumes after its next check finds no duplicate',
       };
     }
+    if (state === 'scope-mismatch' && scope) return scopeMismatchRefusal(scope);
     if (state === 'conflicting-installation') {
       return {
         code: 'runtime-ownership-ambiguous',
@@ -123,18 +169,29 @@ export function createContainerGuard(deps: ContainerGuardDeps): ContainerGuard {
     };
   };
 
-  const transition = (next: ContainerGuardState, found: OwnershipResource[]): void => {
+  const transition = (next: ContainerGuardState, found: OwnershipResource[], sc: ScopeWitnessReport | null): void => {
     const prev = state;
     const prevNames = conflicts.map((c) => c.ref).join(',');
     state = next;
     conflicts = found;
+    scope = sc;
     const isConflict = next === 'duplicate-identity' || next === 'conflicting-installation';
     const wasConflict = prev === 'duplicate-identity' || prev === 'conflicting-installation';
     const detail = { state: next, previous: prev, conflicts: found.map((c) => ({ ref: c.ref, name: c.name, class: c.class, ...(c.systemId ? { systemId: c.systemId } : {}) })) };
+    // The scope witnesses are audited on their own (they are reported under any state; precedence only picks the state).
+    const prevScopeKey = scopeKey;
+    scopeKey = sc ? JSON.stringify([sc.declared, sc.failures]) : '';
+    if (scopeKey && scopeKey !== prevScopeKey) {
+      if (next === 'scope-mismatch') log(`[runtime:container] scope-mismatch: ${scopeMismatchRefusal(sc!).message}`);
+      deps.audit?.(OWNERSHIP_GUARD_AUDIT.scopeDetected, 'failed', { state: next, previous: prev, expected: sc!.expected, declared: sc!.declared, failures: sc!.failures });
+    } else if (!scopeKey && prevScopeKey) {
+      log(`[runtime:container] scope-mismatch cleared: the deployment's names match the scope derived from this systemId`);
+      deps.audit?.(OWNERSHIP_GUARD_AUDIT.scopeCleared, 'ok', { state: next, previous: prev });
+    }
     if (isConflict && (!wasConflict || prev !== next || prevNames !== found.map((c) => c.ref).join(','))) {
       log(`[runtime:container] ${next}: ${refusal().message}`);
       deps.audit?.(OWNERSHIP_GUARD_AUDIT.detected, 'failed', detail);
-    } else if (next === 'ok' && wasConflict) {
+    } else if (!isConflict && wasConflict) {
       log(`[runtime:container] ${prev} cleared: no other shell of this identity or unlabelled Aura shell runs on this daemon`);
       deps.audit?.(OWNERSHIP_GUARD_AUDIT.cleared, 'ok', detail);
     }
@@ -142,12 +199,27 @@ export function createContainerGuard(deps: ContainerGuardDeps): ContainerGuard {
 
   const check = async (): Promise<OwnershipGuard | null> => {
     try {
-      const resolver = createContainerResolver({ systemId: deps.systemId(), engine: { list: () => [], inspect: () => null }, self: deps.self() });
+      const self = deps.self();
+      const witnesses = deps.witnesses?.();
       const raw = await (deps.candidates ?? (() => runningShellCandidates()))();
+      // R-4 B: W2/W3 read this shell and its /data volume; fetched here (async) for the resolver's sync engine.
+      const known = new Map<string, EngineResource>();
+      if (witnesses && self) {
+        const inspect = deps.inspect ?? asyncInspect;
+        const me = raw.find((r) => r.type === 'container' && r.id === self) ?? await inspect('container', self);
+        if (me) {
+          known.set(`container:${self}`, me);
+          const vol = me.mounts?.find((m) => m.destination === '/data')?.name;
+          const v = vol ? await inspect('volume', vol) : null;
+          if (vol && v) known.set(`volume:${vol}`, v);
+        }
+      }
+      const resolver = createContainerResolver({ systemId: deps.systemId(), engine: { list: () => [], inspect: (t, id) => known.get(`${t}:${id}`) ?? null }, self,
+        ...(witnesses ? { witnesses } : {}) });
       const found = raw.filter((r) => r.type === 'container').map((r) => ({ ...resolver.classify(r), engine: r }));
       const g = resolver.guard(found);
       lastError = '';
-      transition(g.state, g.conflicts);
+      transition(g.state, g.conflicts, g.scope ?? null);
       return g;
     } catch (err) {
       lastError = (err as Error).message.split('\n')[0] ?? 'docker failed';
@@ -163,6 +235,7 @@ export function createContainerGuard(deps: ContainerGuardDeps): ContainerGuard {
   return {
     state: () => state,
     conflicts: () => conflicts,
+    scope: () => scope,
     evaluate: () => (inFlight ??= check().finally(() => { inFlight = null; })),
     blocked: () => BLOCKING.has(state),
     assertMutable() {

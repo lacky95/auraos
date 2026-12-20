@@ -20,7 +20,7 @@
  *   aura runtime migrate --report [-o json] the D75 report, read-only: the dry-run classification,
  *                                           the recorded state and what a start does now
  *   aura runtime ownership [-o json]        D121: owned / foreign / ambiguous resources per runtime,
- *                                           collisions and the duplicate-identity guard (read-only)
+ *                                           collisions and the duplicate-identity / scope guard (read-only)
  *   aura runtime adopt --preview <ref…> | --legacy [-o json]   the read-only adopt plan (D-6, D-4);
  *                                           `--apply <plan-id>` is refused until Phase 8 stream 8.O
  *   aura runtime gc --dry-run [-o json]     the runtime GC plan (D-10), read-only; `--apply <plan-id>` runs
@@ -285,7 +285,12 @@ interface OwnershipResourceView { ref: string; kind: string; kindKnown: boolean;
 interface OwnershipReportView {
   runtime: string; systemId: string; scope?: string; basis: string; counts: Record<string, number>;
   resources: OwnershipResourceView[]; collisions: Array<{ resource: OwnershipResourceView; detail: string }>;
-  guard: { state: string; conflicts: OwnershipResourceView[]; selfUnknown?: boolean };
+  guard: GuardView;
+}
+/** The O4 guard as the kernel reports it; `scope` (R-4 B): the failed deployment witnesses, when any. */
+interface GuardView {
+  state: string; conflicts: OwnershipResourceView[]; selfUnknown?: boolean;
+  scope?: { expected: string; declared: string | null; failures: Array<{ witness: string; detail: string }> };
 }
 interface Unavailable { runtime: string; error: string; message: string }
 interface AdoptPlanView {
@@ -310,6 +315,21 @@ const shortRef = (ref: string) => ref.replace(/^(\w+):([0-9a-f]{12})[0-9a-f]{52}
 const classText = (c: string) => (c === 'owned' ? color.green(c) : c === 'foreign' ? c : color.yellow(c));
 const guardText = (g: string) => (g === 'ok' ? 'ok' : color.yellow(g));
 
+/**
+ * The guard's detail lines: each conflicting resource and, for a scope mismatch (R-4 B), both scopes, each
+ * failed witness and the redeclare commands (the same as the D105 `runtime-scope-mismatch` hint).
+ */
+export function guardLines(g: GuardView): string[] {
+  const out = g.conflicts.map((c) => color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+  if (g.scope) {
+    out.push(color.yellow(`  scope mismatch: the deployment declares scope ${g.scope.declared ?? 'unknown'}, this systemId derives scope ${g.scope.expected}`));
+    for (const f of g.scope.failures) out.push(color.yellow(`    ${f.witness}: ${f.detail}`));
+    out.push(color.dim('  fix: redeclare the deployment from system.json, then start the shell again: Normal `release-ctl.sh env --redeclare --confirm redeclare`, '
+      + 'Developer `os/install/identity-env.sh --redeclare-from --volume <data volume>` (its own checkout); never on the original installation'));
+  }
+  return out;
+}
+
 async function ownership(json: boolean, o: OfflineOpts = {}): Promise<void> {
   if (o.offline) {
     const inv = await offlineInventory(o);
@@ -323,7 +343,7 @@ async function ownership(json: boolean, o: OfflineOpts = {}): Promise<void> {
     if (isUnavailable(rep)) { console.log(color.yellow(`${rep.runtime}: ${rep.message}`)); process.exitCode = 1; continue; }
     console.log(color.bold(`${rep.runtime}`) + color.dim(` (systemId ${rep.systemId}${rep.scope ? `, scope ${rep.scope}` : ''}, by ${rep.basis})`));
     console.log(`  owned ${rep.counts['owned'] ?? 0}, foreign ${rep.counts['foreign'] ?? 0}, ambiguous ${rep.counts['ambiguous'] ?? 0}; guard ${guardText(rep.guard.state)}${rep.guard.selfUnknown ? color.dim(' (own shell not identified)') : ''}`);
-    for (const c of rep.guard.conflicts) console.log(color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+    for (const l of guardLines(rep.guard)) console.log(l);
     for (const c of rep.collisions) console.log(color.yellow(`  collision: ${c.detail}`));
     if (rep.resources.length) {
       console.log(table(rep.resources.map((x) => ({
@@ -372,7 +392,7 @@ export function printInventory(inv: InventoryView): void {
   console.log(color.bold(inv.runtime) + color.dim(` systemId ${inv.systemId}${inv.scope ? `, scope ${inv.scope}` : ''}; inventory ${inv.inventoryId} (${inv.basis})`));
   console.log(`  ${countsText(inv.counts)}; guard ${guardText(inv.guard.state)}`);
   console.log(color.dim(`  evidence: ${inv.evidence.instances} instance record(s)${src ? ` (${src})` : ''}, ${inv.evidence.users} user(s)`));
-  for (const c of inv.guard.conflicts) console.log(color.yellow(`  conflict: ${c.name} (${shortRef(c.ref)}, ${c.class}/${c.reason})`));
+  for (const l of guardLines(inv.guard)) console.log(l);
   for (const c of inv.collisions) console.log(color.yellow(`  collision: ${c.detail}`));
   const claim = inv.claim;
   const adoptable = claim.items.filter((i) => !i.refusal);

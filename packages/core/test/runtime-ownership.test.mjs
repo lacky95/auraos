@@ -854,3 +854,234 @@ test('O3: every resource of the Developer docker-compose.yml is owned (labels), 
   d.containers.at(-1).Config.Labels = { 'com.docker.compose.service': 'aura-base' };
   assert.ok(resolverOn(d).res.collisions().some((c) => c.resource.name === baseName));
 });
+
+// ── R-4 B: the scope witnesses W1-W3 and the `scope-mismatch` guard state (I3, section 3.4) ──────────────
+
+import { SCOPE_REDECLARE_COMMANDS, scopeMismatchRefusal } from '../dist/runtimes/container/guard.js';
+import { scopeWitnessesFromEnv } from '../dist/runtimes/container/ownership.js';
+
+const SC = deriveScope(OWN);
+const volLabels = (sid) => ({ 'aura.system-id': sid, 'aura.managed-by': 'auraos', 'aura.kind': 'volume', 'aura.logical': 'app-data', 'aura.contract': '1' });
+/** A coherent installation: its shell named and labelled in the derived scope, its /data volume labelled for it. */
+function coherent({ name = `aura-${SC}-shell`, label = OWN, volume = `aura-${SC}-app-data`, volumeLabels = volLabels(OWN), duplicate = false } = {}) {
+  const d = daemon({ duplicate });
+  const me = d.containers.find((c) => c.Id === SELF);
+  me.Name = `/${name}`;
+  if (label === null) delete me.Config.Labels['aura.system-id']; else me.Config.Labels['aura.system-id'] = label;
+  me.Mounts = [{ Type: 'volume', Name: volume, Destination: '/data' }];
+  d.volumes.push({ Name: volume, Labels: volumeLabels });
+  return d;
+}
+const NET = `aura-${SC}-net`;
+const VOL = `aura-${SC}-app-data`;
+const guardOf = (d, witnesses, opts = {}) => resolverOn(d, { ...(witnesses ? { witnesses } : {}), ...opts }).res.guard();
+const witnessesOf = (g) => (g.scope?.failures ?? []).map((f) => f.witness);
+
+test('R-4 scope witnesses: a coherent installation is ok with every witness present (W1-W3 hold; zero change)', () => {
+  const g = guardOf(coherent(), { network: NET, dataVolume: VOL });
+  assert.equal(g.state, 'ok');
+  assert.equal(g.scope, undefined);
+  // An unlabelled /data volume (installed before the labels) is no witness failure.
+  assert.equal(guardOf(coherent({ volumeLabels: {} }), { network: NET, dataVolume: VOL }).state, 'ok');
+  // The environment reader: empty values are no witness.
+  assert.deepEqual(scopeWitnessesFromEnv({ AURA_DOCKER_NETWORK: NET, AURA_APP_DATA_VOLUME: '' }), { network: NET, dataVolume: null });
+  assert.deepEqual(scopeWitnessesFromEnv({}), { network: null, dataVolume: null });
+});
+
+test('R-4 scope witnesses: no witnesses handed in (tests, tools) = unchanged behaviour, even where a witness would fail', () => {
+  // The shared fixture's shell is named in a scope that is not deriveScope(OWN): without witnesses nothing changes.
+  const g = guardOf(daemon());
+  assert.equal(g.state, 'ok');
+  assert.equal(g.scope, undefined);
+  // The same daemon with the witnesses opted in: W2 (the name) fails.
+  const w = guardOf(daemon(), {});
+  assert.equal(w.state, 'scope-mismatch');
+  assert.deepEqual(witnessesOf(w), ['W2']);
+  // A tool resolver (the D-4 ctl container) never evaluates them: it is not the deployment's shell.
+  assert.equal(guardOf(coherent({ name: 'aura-deadbeef-shell' }), { network: 'aura-deadbeef-net' }, { selfRole: 'tool', self: 'b'.repeat(64), dataVolume: VOL }).state, 'ok');
+});
+
+test('R-4 W1: AURA_DOCKER_NETWORK other than the derived shared network → scope-mismatch naming both scopes', () => {
+  const g = guardOf(coherent(), { network: 'aura-deadbeef-net', dataVolume: VOL });
+  assert.equal(g.state, 'scope-mismatch');
+  assert.deepEqual(g.conflicts, []);
+  assert.deepEqual(witnessesOf(g), ['W1']);
+  assert.equal(g.scope.expected, SC);
+  assert.equal(g.scope.declared, 'deadbeef');
+  assert.match(g.scope.failures[0].detail, new RegExp(`aura-deadbeef-net.*${NET}`));
+});
+
+test('R-4 W2: the own shell named in another scope, labelled for another systemId, or unlabelled → scope-mismatch', () => {
+  const name = guardOf(coherent({ name: 'aura-deadbeef-shell' }), { network: NET });
+  assert.equal(name.state, 'scope-mismatch');
+  assert.deepEqual(witnessesOf(name), ['W2']);
+  assert.equal(name.scope.declared, 'deadbeef');
+  const other = guardOf(coherent({ label: OTHER }), { network: NET });
+  assert.equal(other.state, 'scope-mismatch');
+  assert.deepEqual(witnessesOf(other), ['W2']);
+  assert.match(other.scope.failures[0].detail, new RegExp(OTHER));
+  const none = guardOf(coherent({ label: null }), { network: NET });
+  assert.equal(none.state, 'scope-mismatch');
+  assert.match(none.scope.failures[0].detail, /carries no aura\.system-id label/);
+  // A pre-O3 shell still named aura-shell running new code: explicit scope-mismatch (section 3.6).
+  assert.equal(guardOf(coherent({ name: 'aura-shell' }), { network: NET }).state, 'scope-mismatch');
+});
+
+test('R-4 W3: the own /data volume labelled for another systemId, or not the declared AURA_APP_DATA_VOLUME → scope-mismatch', () => {
+  const lab = guardOf(coherent({ volumeLabels: volLabels(OTHER) }), { network: NET, dataVolume: VOL });
+  assert.equal(lab.state, 'scope-mismatch');
+  assert.deepEqual(witnessesOf(lab), ['W3']);
+  assert.match(lab.scope.failures[0].detail, new RegExp(`${VOL} is labelled aura.system-id=${OTHER}`));
+  const env = guardOf(coherent(), { network: NET, dataVolume: 'aura-deadbeef-app-data' });
+  assert.equal(env.state, 'scope-mismatch');
+  assert.deepEqual(witnessesOf(env), ['W3']);
+  // A neutral /data volume of a restored copy (any name) is checked by its label too; unlabelled it is no failure.
+  const neutral = guardOf(coherent({ volume: 'copy-1', volumeLabels: volLabels(OTHER) }), { network: NET, dataVolume: 'copy-1' });
+  assert.deepEqual(witnessesOf(neutral), ['W3']);
+  assert.equal(guardOf(coherent({ volume: 'copy-1', volumeLabels: {} }), { network: NET, dataVolume: 'copy-1' }).state, 'ok');
+});
+
+test('R-4 self unknown: only W1 is checked (W2/W3 need this shell; F5)', () => {
+  const bad = guardOf(coherent({ name: 'aura-deadbeef-shell', label: OTHER, volumeLabels: volLabels(OTHER) }), { network: 'aura-deadbeef-net', dataVolume: 'elsewhere' }, { self: null });
+  assert.equal(bad.state, 'scope-mismatch');
+  assert.deepEqual(witnessesOf(bad), ['W1']);
+  assert.equal(bad.selfUnknown, true);
+  const ok = guardOf(coherent({ name: 'aura-deadbeef-shell' }), { network: NET, dataVolume: 'elsewhere' }, { self: null });
+  assert.equal(ok.state, 'ok', 'self unknown: W2 and W3 are no witnesses');
+  // A known id that cannot be inspected counts as unknown for the witnesses (W1 only).
+  assert.deepEqual(witnessesOf(guardOf(coherent(), { network: 'aura-deadbeef-net', dataVolume: 'elsewhere' }, { self: 'c0'.repeat(32) })), ['W1']);
+});
+
+test('R-4 precedence: duplicate-identity (and conflicting-installation) win over scope-mismatch; the failed witnesses are still reported', () => {
+  const dup = guardOf(coherent({ duplicate: true }), { network: 'aura-deadbeef-net' });
+  assert.equal(dup.state, 'duplicate-identity');
+  assert.deepEqual(dup.conflicts.map((c) => c.name), ['aura-1a2b3c4d-shell-copy']);
+  assert.deepEqual(witnessesOf(dup), ['W1']);
+  const d = coherent();
+  d.containers.push({ Id: 'e1'.repeat(32), Name: '/aura-shell', Config: { Labels: {} }, State: { Status: 'running' }, Mounts: [], NetworkSettings: { Networks: {} } });
+  const conf = guardOf(d, { network: 'aura-deadbeef-net' });
+  assert.equal(conf.state, 'conflicting-installation');
+  assert.deepEqual(witnessesOf(conf), ['W1']);
+});
+
+test('R-4 consumers: report, inventory, adopt preview and the GC plan carry scope-mismatch; GC collects nothing; acceptMigration sees it', async () => {
+  const d = coherent();
+  const rec = recordingDocker(d);
+  const mut = [];
+  const g = containerOwnership({ systemId: () => OWN, engine: dockerOwnershipEngine(rec.cli), self: () => SELF, witnesses: () => ({ network: 'aura-deadbeef-net' }),
+    gcDocker: (args) => { mut.push(args); throw new Error('no mutation expected'); }, dataDir: () => mkdtempSync(join(tmpdir(), 'r4-scope-')) });
+  const rep = await g.report();
+  assert.equal(rep.guard.state, 'scope-mismatch');
+  assert.equal(rep.guard.scope.declared, 'deadbeef');
+  const plan = await g.gcPlan({ instanceIds: [] });
+  assert.equal(plan.guard, 'scope-mismatch');
+  assert.deepEqual(plan.items, []);
+  const run = await g.gc({ instanceIds: [], cause: 'reconcile' });
+  assert.equal(run.refused.code, 'runtime-scope-mismatch');
+  const adopt = await g.adoptPreview({ legacy: true, evidence: {} });
+  assert.equal(adopt.guard, 'scope-mismatch');
+  assert.ok(adopt.items.length && adopt.items.every((i) => i.refusal?.code === 'runtime-scope-mismatch'));
+  const inv = await g.inventory({ evidence: {}, required: { instanceIds: [] }, basis: 'kernel' });
+  assert.equal(inv.v, 1);
+  assert.equal(inv.guard.state, 'scope-mismatch');
+  assert.deepEqual(mut, []);
+  assertReadOnly(rec.calls);
+  // acceptMigration gets `resolver().guard().state` from this same group (migration-d121.test.mjs: it refuses scope-mismatch).
+  // The same installation coherent: every consumer is unchanged.
+  const ok = containerOwnership({ systemId: () => OWN, engine: dockerOwnershipEngine(recordingDocker(coherent()).cli), self: () => SELF, witnesses: () => ({ network: NET }) });
+  assert.equal((await ok.report()).guard.state, 'ok');
+  assert.equal((await ok.gcPlan({ instanceIds: [] })).guard, 'ok');
+});
+
+test('R-4 O4 guard: scope-mismatch blocks (D105 runtime-scope-mismatch, runtime-unavailable, both scopes and the redeclare commands); audited detected once and cleared', async () => {
+  const audits = [];
+  let d = coherent();
+  let network = NET;
+  const eng = () => dockerOwnershipEngine(recordingDocker(d).cli);
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), log: () => {},
+    witnesses: () => ({ network, dataVolume: VOL }), inspect: async (t, id) => eng().inspect(t, id),
+    audit: (a, outcome, detail) => audits.push({ a, outcome, detail }) });
+  assert.equal((await g.evaluate()).state, 'ok', 'coherent');
+  assert.deepEqual(audits, []);
+  assert.equal(g.scope(), null);
+  network = 'aura-deadbeef-net';
+  assert.equal((await g.evaluate()).state, 'scope-mismatch');
+  assert.equal(g.blocked(), true);
+  assert.throws(() => g.assertMutable(), (e) => {
+    const r = runtimeRefusal(e);
+    return r.code === 'runtime-scope-mismatch' && r.category === 'runtime-unavailable'
+      && r.hint.includes('deadbeef') && r.hint.includes(SC)
+      && r.hint.includes(SCOPE_REDECLARE_COMMANDS.normal) && r.hint.includes(SCOPE_REDECLARE_COMMANDS.developer);
+  });
+  const h = g.healthCheck();
+  assert.equal(h.ok, false);
+  assert.equal(h.code, 'runtime-scope-mismatch');
+  assert.match(h.detail, /W1: AURA_DOCKER_NETWORK is aura-deadbeef-net/);
+  await g.evaluate();
+  assert.deepEqual(audits.map((x) => x.a), [OWNERSHIP_GUARD_AUDIT.scopeDetected], 'the same failures again are not audited again');
+  assert.equal(audits[0].a, 'runtime.scope-mismatch.detected');
+  assert.equal(audits[0].outcome, 'failed');
+  assert.deepEqual([audits[0].detail.expected, audits[0].detail.declared], [SC, 'deadbeef']);
+  // Another witness fails as well: a changed set is audited again.
+  d = coherent({ volumeLabels: volLabels(OTHER) });
+  await g.evaluate();
+  assert.deepEqual(audits.map((x) => x.a), [OWNERSHIP_GUARD_AUDIT.scopeDetected, OWNERSHIP_GUARD_AUDIT.scopeDetected]);
+  assert.deepEqual(g.scope().failures.map((f) => f.witness), ['W1', 'W3']);
+  // Redeclared: cleared after a successful check.
+  network = NET; d = coherent();
+  assert.equal((await g.evaluate()).state, 'ok');
+  assert.equal(g.blocked(), false);
+  assert.equal(audits.at(-1).a, 'runtime.scope-mismatch.cleared');
+  assert.equal(audits.at(-1).outcome, 'ok');
+  assert.equal(audits.filter((x) => x.a.startsWith('runtime.duplicate-identity')).length, 0, 'no duplicate-identity audit for a scope mismatch');
+});
+
+test('R-4 O4 guard: duplicate-identity wins while both hold; when the duplicate goes, it is cleared and the scope-mismatch remains', async () => {
+  const audits = [];
+  let d = coherent({ duplicate: true });
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), log: () => {},
+    witnesses: () => ({ network: 'aura-deadbeef-net' }), inspect: async (t, id) => dockerOwnershipEngine(recordingDocker(d).cli).inspect(t, id),
+    audit: (a) => audits.push(a) });
+  assert.equal((await g.evaluate()).state, 'duplicate-identity');
+  assert.throws(() => g.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-duplicate-identity');
+  assert.deepEqual(audits.sort(), [OWNERSHIP_GUARD_AUDIT.detected, OWNERSHIP_GUARD_AUDIT.scopeDetected].sort());
+  d = coherent();
+  assert.equal((await g.evaluate()).state, 'scope-mismatch');
+  assert.ok(audits.includes(OWNERSHIP_GUARD_AUDIT.cleared), 'the duplicate is cleared');
+  assert.equal(audits.filter((a) => a === OWNERSHIP_GUARD_AUDIT.scopeDetected).length, 1, 'the unchanged scope failures are not audited again');
+  assert.throws(() => g.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-scope-mismatch');
+});
+
+test('R-4 O4 guard: self unknown checks W1 only; without witnesses the guard is unchanged', async () => {
+  const d = coherent({ name: 'aura-deadbeef-shell' });
+  const g = createContainerGuard({ systemId: () => OWN, self: () => null, candidates: async () => shellsOf(d)(), log: () => {},
+    witnesses: () => ({ network: NET, dataVolume: 'elsewhere' }), inspect: async () => { throw new Error('self unknown: nothing to inspect'); } });
+  assert.equal((await g.evaluate()).state, 'ok');
+  const plain = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), log: () => {} });
+  assert.equal((await plain.evaluate()).state, 'ok', 'no witnesses: the misnamed shell is no finding');
+  assert.equal(plain.scope(), null);
+});
+
+test('R-4 container module: scope-mismatch makes the runtime unavailable, every mutating member refuses, resolve refuses with the code; coherent is ok', async () => {
+  const { RuntimeRegistry, builtInRuntimeRecord } = await import('../dist/runtimes/registry.js');
+  const mk = (d, network) => containerRuntime({ capabilities: () => ({}), joinOwnedNetworks: () => {}, ownershipGate: undefined },
+    { systemId: () => OWN, ownershipEngine: dockerOwnershipEngine(recordingDocker(d).cli), selfContainerId: () => SELF, scopeWitnesses: () => ({ network, dataVolume: VOL }) });
+  const ok = mk(coherent(), NET);
+  await ok.init();
+  assert.equal(ok.health().status, 'ok');
+  const bad = mk(coherent(), 'aura-deadbeef-net');
+  await bad.init();
+  const h = bad.health();
+  assert.equal(h.status, 'unavailable');
+  assert.equal(h.checks.find((c) => c.id === 'ownership-guard').code, 'runtime-scope-mismatch');
+  assert.equal(CATEGORY_OF_CODE['runtime-scope-mismatch'], 'runtime-unavailable');
+  const reg = new RuntimeRegistry();
+  reg.register(bad);
+  const rec = { ...builtInRuntimeRecord(reg), enabled: ['container'] };
+  assert.throws(() => reg.resolve({ manifest: { id: 'org.k.app', sandbox: 'container' }, installationId: 'i', sourceMode: 'open', record: rec }),
+    (e) => e instanceof RuntimeOwnershipError && e.code === 'runtime-scope-mismatch' && runtimeRefusal(e).category === 'runtime-unavailable');
+  // Every mutating member refuses with the same code; reads stay.
+  assert.throws(() => bad.runner.ownershipGate(), (e) => runtimeRefusal(e)?.code === 'runtime-scope-mismatch');
+  ok.runner.ownershipGate();
+  assert.equal((await bad.ownership.report()).guard.state, 'scope-mismatch');
+});

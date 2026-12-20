@@ -262,11 +262,13 @@ export type RuntimeRefusalCode =
  * `reidentify-would-orphan`: reidentify refused (D-8). `adopt-active-owner`:
  * the resource belongs to another active Aura (D-6). `master-unresolved`: no single
  * running, verified master of this systemId (OQ-7, `container/master.ts`).
+ * `scope-mismatch`: the deployment's declared names disagree with the physical scope
+ * derived from this systemId (R-4 B, I3; the O4 guard's `scope-mismatch` state).
  */
 export type RuntimeOwnershipCode =
   | 'runtime-ownership-foreign' | 'runtime-ownership-ambiguous' | 'runtime-ownership-collision'
   | 'runtime-duplicate-identity' | 'runtime-reidentify-would-orphan' | 'runtime-adopt-active-owner'
-  | 'runtime-master-unresolved';
+  | 'runtime-master-unresolved' | 'runtime-scope-mismatch';
 
 /** The resource an ownership refusal names (display name and opaque ref; never proof of anything). */
 export interface RuntimeRefusalResource { ref: string; name: string; kind: string; class: string; reason: string; systemId?: string }
@@ -304,6 +306,7 @@ export const CATEGORY_OF_CODE: Readonly<Record<RuntimeRefusalCode, RuntimeErrorC
   'runtime-reidentify-would-orphan': 'conflict',
   'runtime-adopt-active-owner': 'conflict',
   'runtime-master-unresolved': 'runtime-unavailable',
+  'runtime-scope-mismatch': 'runtime-unavailable',
 });
 
 /**

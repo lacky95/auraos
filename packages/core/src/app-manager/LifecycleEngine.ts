@@ -49,6 +49,7 @@ import {
   moduleFeatures, requireNetworkIsolation, type RuntimeFeature, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeToolsStatus,
 } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
+import { scopeWitnessesFromEnv } from '../runtimes/container/ownership.js';
 import { runningRelease } from '../runtimes/index.js';
 import { ensureSwitchBuilds, replaceDeveloperSurvivors as replaceDevSurvivors, restartScope, type DeveloperSurvivor } from './developerSurvivors.js';
 import type { DeveloperMount } from '../runtimes/spawn/systemTreeArgs.js';
@@ -472,6 +473,9 @@ export class LifecycleEngine {
         void new AdminAudit(() => defaultRedis()).record({ by: { kind: 'system' }, action, target: 'runtime:container', outcome, detail })
           .catch(() => undefined);
       },
+      // R-4 B (I3): the deployment's declared names (W1 network, W3 data volume), checked against the scope derived from
+      // the systemId by the ownership guard; a coherent install declares exactly the derived names (no change).
+      scopeWitnesses: () => scopeWitnessesFromEnv(process.env),
       // One read of the store per status: the mirror the allowlists link from and its library map.
       toolStore: () => {
         const mirrorBin = toolchainMirrorBin(opts.dataDir);
