@@ -324,7 +324,7 @@ export function guardLines(g: GuardView): string[] {
   if (g.scope) {
     out.push(color.yellow(`  scope mismatch: the deployment declares scope ${g.scope.declared ?? 'unknown'}, this systemId derives scope ${g.scope.expected}`));
     for (const f of g.scope.failures) out.push(color.yellow(`    ${f.witness}: ${f.detail}`));
-    out.push(color.dim('  fix: redeclare the deployment from system.json, then start the shell again: Normal `release-ctl.sh env --redeclare --confirm redeclare`, '
+    out.push(color.dim('  fix: redeclare the deployment from system.json, then start the shell again: Normal `AURA_APP_DATA_VOLUME=<data volume> release-ctl.sh env --redeclare --confirm redeclare`, '
       + 'Developer `os/install/identity-env.sh --redeclare-from --volume <data volume>` (its own checkout); never on the original installation'));
   }
   return out;

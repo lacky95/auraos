@@ -54,7 +54,7 @@ export const OWNERSHIP_GUARD_AUDIT = Object.freeze({
 
 /** The redeclare commands a scope-mismatch hint names (R-4 B section 3.2; one per install layout). */
 export const SCOPE_REDECLARE_COMMANDS = Object.freeze({
-  normal: 'release-ctl.sh env --redeclare --confirm redeclare',
+  normal: 'AURA_APP_DATA_VOLUME=<data volume> release-ctl.sh env --redeclare --confirm redeclare',
   developer: 'os/install/identity-env.sh --redeclare-from --volume <data volume>',
 } as const);
 

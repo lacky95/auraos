@@ -362,7 +362,7 @@ Category `runtime-unavailable`. No single running master (shell container) verif
 
 Category `runtime-unavailable`. The deployment declares a physical scope (shared network, shell container name or label, data volume) other than the one derived from this installation's systemId: a copy whose deployment was not redeclared after `aura system reidentify`. The runtime is unavailable; running workloads keep running.
 
-**Fix:** On the COPY: redeclare its deployment from system.json, then start it again: Normal `release-ctl.sh env --redeclare --confirm redeclare`, Developer `os/install/identity-env.sh --redeclare-from --volume <data volume>` in its own checkout. The message names both scopes and each failed witness; never redeclare the original installation.
+**Fix:** On the COPY: redeclare its deployment from system.json, then start it again: Normal `AURA_APP_DATA_VOLUME=<data volume> release-ctl.sh env --redeclare --confirm redeclare`, Developer `os/install/identity-env.sh --redeclare-from --volume <data volume>` in its own checkout. The message names both scopes and each failed witness; never redeclare the original installation.
 
 ## App setup
 
