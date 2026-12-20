@@ -58,6 +58,8 @@ let root: string;
 let scopes: core.ScopeDefinition[];
 let nexus: core.NexusManager;
 let kernel: AuraMount[];
+/** Workspace subpaths whose binds the fake MountManager can't detach. */
+let stuckWorkspaces: Set<string>;
 let audits: unknown[];
 /** Admin audit rows (patch lifecycle, Phase 7a). */
 let auditRows: Array<{ action: string; target?: string; outcome?: string; detail: Record<string, any> }>;
@@ -153,6 +155,12 @@ function deps(): AppSourceDeps {
       },
       remove: async (inst, id) => { kernel = kernel.filter((m) => !(m.instanceId === inst && m.id === id)); },
       workspaceBinds: (sub) => kernel.filter((m) => m.kind === 'work' && m.workspace === sub).map((m) => ({ instanceId: m.instanceId, mountId: m.id })),
+      removeWorkspace: (sub) => {
+        if (stuckWorkspaces.has(sub)) return { detached: 0, failed: kernel.filter((m) => m.kind === 'work' && m.workspace === sub).length };
+        const before = kernel.length;
+        kernel = kernel.filter((m) => !(m.kind === 'work' && m.workspace === sub));
+        return { detached: before - kernel.length, failed: 0 };
+      },
       rebindTarget: async (appId) => {
         for (const m of kernel) if (m.targetAppId === appId && m.kind === 'source' && deps().apps.sourceMode(appId)?.mode === 'closed') m.mode = 'ro';
       },
@@ -177,6 +185,7 @@ beforeEach(async () => {
   store = new MemoryStore();
   caller = TERMINAL;
   kernel = [];
+  stuckWorkspaces = new Set();
   audits = [];
   auditRows = [];
   previews = new Map();
@@ -519,6 +528,20 @@ test('patch clean: deletes this user\'s old workspaces; never the bound one, the
   assert.deepEqual((await clean({ keep: 0 })).body.deleted, [5, 6]);
   assert.equal((await clean({ keep: -1 })).status, 400);
   assert.equal((await clean({ delete: 'all' })).status, 400);
+});
+
+test('patch clean: a workspace whose bind will not detach is kept, 409 clean-failed with what was deleted so far', async () => {
+  const wsDir = (n: number) => join(root, 'root', 'aura', 'workspaces', 'default', 'inst-global-io-shop-app', String(n));
+  for (let n = 1; n <= 3; n++) mkdirSync(wsDir(n), { recursive: true });
+  await mountAppVolume(req('POST'), 'com.aura.terminal-2', deps(), { app: 'io.shop.app', kind: 'work', n: 2 });
+  stuckWorkspaces.add('aura/workspaces/default/inst-global-io-shop-app/2');
+  const r = await read(await cleanWorkspaces(req('POST', { app: 'shop', keep: 1, force: true }), 'com.aura.terminal', deps()));
+  assert.equal(r.status, 409, JSON.stringify(r.body));
+  assert.equal(r.body.error, 'clean-failed');
+  assert.match(r.body.message, /workspace 2: 1 bind\(s\) of it could not be detached; it is kept/);
+  assert.deepEqual([r.body.deleted, r.body.detached], [[1], 0]);
+  assert.ok(existsSync(wsDir(2)), 'the dir of a bind that is still there is never deleted');
+  assert.equal(kernel.filter((m) => m.kind === 'work').length, 1, 'its bind is still listed');
 });
 
 test('mount kind patches: one repository per installation on the volume, the same dir in every Terminal of the user, outliving them', async () => {

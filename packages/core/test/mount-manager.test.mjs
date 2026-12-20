@@ -19,8 +19,8 @@ import { deriveScope } from '../dist/runtimes/container/ownership.js';
 const INST = 'io.test.app-2';
 const SC = `${INST}--box`;
 
-function world(t, { noCat = new Set(), noMountRoot = new Set(), pidFallbackFails = false, closed = new Set(), identity = null } = {}) {
-  const dataDir = fs.mkdtempSync(join(tmpdir(), 'aura-mm-'));
+function world(t, { noCat = new Set(), noMountRoot = new Set(), pidFallbackFails = false, closed = new Set(), identity = null, failDetach = new Set(), prefix = 'aura-mm-' } = {}) {
+  const dataDir = fs.mkdtempSync(join(tmpdir(), prefix));
   const kernel = new Map();   // shell-side dest → 'ro' | 'rw'
   const calls = [];
   const realRead = fs.readFileSync;
@@ -32,7 +32,8 @@ function world(t, { noCat = new Set(), noMountRoot = new Set(), pidFallbackFails
 
   t.mock.method(fs, 'readFileSync', (p, ...rest) => {
     if (p === '/proc/self/mountinfo') {
-      return [...kernel].map(([dest, mode]) => `5 1 0:1 / ${dest} ${mode},relatime master:1 - ext4 x ${mode}`).join('\n') + '\n';
+      // As the kernel writes it: a space in a path is `\\040`.
+      return [...kernel].map(([dest, mode]) => `5 1 0:1 / ${dest.replace(/ /g, '\\040')} ${mode},relatime master:1 - ext4 x ${mode}`).join('\n') + '\n';
     }
     return realRead(p, ...rest);
   });
@@ -60,7 +61,10 @@ function world(t, { noCat = new Set(), noMountRoot = new Set(), pidFallbackFails
     if (script.includes('mount --bind')) {
       const src = args.find((a) => a.endsWith(':/src') || a.endsWith(':/src:ro'));
       kernel.set(dest, src.endsWith(':ro') ? 'ro' : 'rw');
-    } else kernel.delete(dest);
+    } else {
+      if (failDetach.has(dest)) throw new Error(`umount ${dest}: device or resource busy`);
+      kernel.delete(dest);
+    }
     return '';
   });
   syncBuiltinESMExports();
@@ -449,4 +453,144 @@ test('5-main (VM finding): a fresh work/patches dir belongs to the consumer that
   fs.mkdirSync(join(w.dataDir, 'aura/workspaces/u-new/inst-9/2'));
   await w.mm.add(INST, { targetAppId: 'io.shop.app', workspace: 'aura/workspaces/u-new/inst-9/2' }).catch(() => {});
   assert.deepEqual(own('aura/workspaces/u-new/inst-9/2'), [0, 0]);
+});
+
+// ── the mount leak: removeTarget (P1), removeWorkspace, releaseAllMounts (P2) ─────────
+
+const WS = 'aura/workspaces/default/inst-1/1';
+const WS2 = 'aura/workspaces/default/inst-1/2';
+const REPO = 'aura/patches/inst-1';
+
+test('removeTarget: every bind of a removed app goes, rw work/patches and ro source, sidecar copies, declarations; others stay', async (t) => {
+  const w = world(t);
+  w.setTargets([{ consumer: SC, exclude: [], forceRo: false }]);
+  await w.mm.add(INST, { targetAppId: 'io.target.app' });                      // ro source, fans out
+  await w.mm.add(INST, { targetAppId: 'io.target.app', data: true, mode: 'rw' });
+  await w.mm.add(INST, { targetAppId: 'io.target.app', workspace: WS });       // always rw
+  await w.mm.add(INST, { targetAppId: 'io.target.app', patches: REPO });       // always rw
+  await w.mm.add(INST, { targetAppId: 'com.aura.docs' });
+  await w.mm.settled();
+  const root = w.mountRootDir(INST);
+  assert.equal(w.kernel.get(join(root, 'io.target.app')), 'ro');
+  assert.equal(w.kernel.get(join(root, 'work', 'io.target.app')), 'rw');
+  assert.equal(w.kernel.get(join(root, 'patches', 'io.target.app')), 'rw');
+  assert.equal(w.kernel.get(join(w.mountRootDir(SC), 'io.target.app')), 'ro', 'the sidecar inherited a copy');
+  // A stopped consumer that declared it (its next spawn would restore it).
+  const stateDir = join(w.dataDir, 'aura', 'mounts', '.state');
+  fs.writeFileSync(join(stateDir, 'io.other.app-3.json'), JSON.stringify([
+    { targetAppId: 'io.target.app', mode: 'ro', data: false }, { targetAppId: 'com.aura.docs', mode: 'ro', data: false }]));
+
+  const r = w.mm.removeTarget('io.target.app');
+  assert.deepEqual(r, { detached: 6, failed: 0 }, 'source, data, work, patches in the instance and source + data copies in the sidecar');
+  assert.deepEqual([...w.kernel.keys()].sort(), [join(root, 'com.aura.docs'), join(w.mountRootDir(SC), 'com.aura.docs')].sort(), 'other targets untouched');
+  assert.deepEqual(w.mm.list(INST).map((m) => m.id), ['com.aura.docs']);
+  assert.deepEqual(w.mm.list(SC).map((m) => m.id), ['com.aura.docs']);
+  assert.deepEqual(w.decls(INST).map((d) => d.targetAppId), ['com.aura.docs'], 'declaration dropped');
+  assert.deepEqual(w.decls('io.other.app-3').map((d) => d.targetAppId), ['com.aura.docs'], 'also a stopped consumer\'s');
+  assert.deepEqual(w.mm.removeTarget('io.not.mounted'), { detached: 0, failed: 0 });
+});
+
+test('removeWorkspace: every bind of one workspace, in every consumer, and its declarations; another workspace stays', async (t) => {
+  const w = world(t);
+  const OTHER = 'io.test.app-3';
+  await w.mm.add(INST, { targetAppId: 'io.target.app', workspace: WS });
+  await w.mm.add(OTHER, { targetAppId: 'io.target.app', workspace: WS });
+  await w.mm.add('io.test.app-4', { targetAppId: 'io.target.app', workspace: WS2 });
+  assert.deepEqual(w.mm.removeWorkspace(WS), { detached: 2, failed: 0 });
+  assert.deepEqual([...w.kernel.keys()], [join(w.mountRootDir('io.test.app-4'), 'work', 'io.target.app')]);
+  assert.equal(w.decls(INST), null);
+  assert.equal(w.decls(OTHER), null);
+  assert.deepEqual(w.decls('io.test.app-4').map((d) => d.workspace), [WS2]);
+  assert.deepEqual(w.mm.workspaceBinds(WS), []);
+});
+
+test('releaseAllMounts: every bind under both mount roots is detached and verified gone; then no bind is made again', async (t) => {
+  const LEGACY = 'io.test.app-5';
+  const w = world(t);
+  w.setTargets([{ consumer: SC, exclude: [], forceRo: true }]);
+  await w.mm.add(INST, { targetAppId: 'io.target.app', mode: 'rw' });
+  await w.mm.add(INST, { targetAppId: 'io.target.app', workspace: WS });
+  await w.mm.settled();
+  // A bind under the legacy /data/.mnt root (a container spawned before /mnt/aura), as a previous shell left it.
+  w.kernel.set(join(w.dataDir, 'scopes', 'system', 'apps', 'io.test.app', LEGACY, '.mnt', 'com.aura.docs'), 'ro');
+  assert.ok([...w.kernel.keys()].some((p) => p.includes('/.mnt/')), 'a legacy bind exists');
+  assert.equal(w.kernel.size, 4);
+  const r = await w.mm.releaseAllMounts();
+  assert.equal(r.released.length, 4);
+  assert.equal(w.kernel.size, 0, 'none remain');
+  assert.deepEqual([w.mm.list(INST), w.mm.list(SC), w.mm.list(LEGACY)], [[], [], []]);
+  assert.ok(w.decls(INST), 'declarations are kept: the volume goes');
+
+  // M-1: nothing brings a bind back before the volume is removed: no restore (a crash respawn), no add, no fan-out.
+  assert.deepEqual(await w.mm.reapply(INST), { restored: 0, failed: 0 });
+  assert.deepEqual(await w.mm.reapplyConsumer(SC, { inherit: true, exclude: [], forceRo: false }), { restored: 0, inherited: 0, failed: 0 });
+  await assert.rejects(w.mm.add(INST, { targetAppId: 'com.aura.docs' }), /mounts-released/);
+  assert.deepEqual(await w.mm.rebindTarget('io.target.app'), { rebound: 0, failed: 0 });
+  assert.equal(w.kernel.size, 0, 'still none');
+});
+
+test('releaseAllMounts: settles queued fan-out first, so a mirrored copy can not land after the check', async (t) => {
+  const w = world(t);
+  w.setTargets([{ consumer: SC, exclude: [], forceRo: true }]);
+  await w.mm.add(INST, { targetAppId: 'io.target.app' });   // its fan-out into SC is queued, not awaited
+  await w.mm.releaseAllMounts();
+  await w.mm.settled();
+  assert.equal(w.kernel.size, 0);
+});
+
+test('releaseAllMounts: a survivor fails it, named; an unattributable bind is never guessed at; survivors stay listed', async (t) => {
+  const stuck = (w) => join(w.mountRootDir(INST), 'com.aura.docs');
+  const failDetach = new Set();
+  const w = world(t, { failDetach });
+  failDetach.add(stuck(w));
+  await w.mm.add(INST, { targetAppId: 'com.aura.docs' });
+  await w.mm.add(INST, { targetAppId: 'io.target.app' });
+  const odd = join(w.dataDir, 'aura', 'mounts', INST, 'deep', 'er', 'x');
+  w.kernel.set(odd, 'rw');
+  await assert.rejects(w.mm.releaseAllMounts(), (err) => err.code === 'mount-release-incomplete'
+    && err.survivors.length === 2 && err.survivors.includes(odd) && err.survivors.includes(stuck(w))
+    && err.message.includes(odd) && err.message.includes(stuck(w)));
+  assert.equal(w.kernel.has(join(w.mountRootDir(INST), 'io.target.app')), false, 'the others were still released');
+  assert.deepEqual(w.mm.list(INST).map((m) => m.id), ['com.aura.docs'], 'only the detached binds leave the cache (L-3)');
+});
+
+test('mountinfo escapes: a data dir with a space is read decoded, so binds there are found and released (L-2)', async (t) => {
+  const w = world(t, { prefix: 'aura mm ' });
+  assert.ok(w.dataDir.includes(' '));
+  await w.mm.add(INST, { targetAppId: 'io.target.app', workspace: WS });
+  assert.deepEqual(w.mm.liveMountPaths(), [join(w.mountRootDir(INST), 'work', 'io.target.app')]);
+  const r = await w.mm.releaseAllMounts();
+  assert.equal(r.released.length, 1);
+  assert.equal(w.kernel.size, 0);
+});
+
+test('removeTarget: a bind whose detach fails stays listed AND declared; the rest go (L-1)', async (t) => {
+  const failDetach = new Set();
+  const w = world(t, { failDetach });
+  await w.mm.add(INST, { targetAppId: 'io.target.app' });
+  await w.mm.add(INST, { targetAppId: 'io.target.app', patches: REPO });
+  failDetach.add(join(w.mountRootDir(INST), 'patches', 'io.target.app'));
+  assert.deepEqual(w.mm.removeTarget('io.target.app'), { detached: 1, failed: 1 });
+  assert.deepEqual(w.mm.list(INST).map((m) => m.id), ['io.target.app:patches']);
+  assert.deepEqual(w.decls(INST).map((d) => [d.targetAppId, d.patches ?? null]), [['io.target.app', REPO]], 'cache and declarations in step');
+  // A later change on that consumer rebuilds the file from the cache: still the same set.
+  await w.mm.add(INST, { targetAppId: 'com.aura.docs' });
+  assert.deepEqual(w.decls(INST).map((d) => d.targetAppId).sort(), ['com.aura.docs', 'io.target.app']);
+});
+
+test('releaseAllMounts is never part of a restart or shutdown: only the owner\'s release-mounts route calls it', () => {
+  const src = new URL('../src/', import.meta.url);
+  const callers = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = new URL(e.name + (e.isDirectory() ? '/' : ''), dir);
+      if (e.isDirectory()) walk(p);
+      else if (e.name.endsWith('.ts') && fs.readFileSync(p, 'utf-8').includes('releaseAllMounts(')) callers.push(p.pathname.slice(src.pathname.length));
+    }
+  };
+  walk(src);
+  assert.deepEqual(callers, ['app-manager/MountManager.ts'], 'no kernel path (bootstrap shutdown, LifecycleEngine stop/restart, AppManager.dispose) calls it');
+  // A restart drops only the instance's own binds, and keeps its declarations.
+  const engine = fs.readFileSync(new URL('app-manager/LifecycleEngine.ts', src), 'utf-8');
+  assert.match(engine, /if \(reason === 'restart'\) this\.mounts\.removeAll\(instanceId\);/);
 });

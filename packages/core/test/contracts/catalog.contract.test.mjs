@@ -204,3 +204,30 @@ runCatalogContract((ports, scopes) => new AppCatalogService({
     return () => { OsEventBus.off('app:installed', on.installed); OsEventBus.off('app:removed', on.removed); };
   },
 });
+
+// The mount leak (P1): the built-in catalog's mount bridges. An install or update re-binds the app's mounts; an
+// uninstall or scope delete (NexusManager.uninstall / removeFromScope -> onAppChanged -> reloadScopedApp) releases
+// them (MountManager removeTarget); a lower-scope copy that is unmasked is still installed, so it is re-bound.
+test('reloadScopedApp: an uninstalled app releases every mount of it; an installed or unmasked one is re-bound', () => {
+  const f = fakes();
+  const calls = [];
+  const catalog = new AppCatalogService({
+    scopeRegistry: { getAll: () => f.scopes, getById: (id) => f.scopes.find((s) => s.id === id) },
+    overlayAppsDir: join(ROOT, 'no-overlay'),
+    installRecovery: null,
+    pullCredential: null,
+    sources: { effectiveSourceMode, installRecordPath, readOriginId, appSourceFingerprint, secret: async () => null },
+    auth: () => { throw new Error('no auth services'); },
+    settleAdoptedSlots: async () => {},
+    rebindMounts: (id) => calls.push(['rebind', id]),
+    releaseMountTarget: (id) => calls.push(['release', id]),
+  }, { setup: null, appHosts: () => { throw new Error('no App Host services'); }, projections: [], kv: memoryKvPort() });
+  f.putApp('global', APP);
+  f.putApp('user', APP);
+  catalog.reloadScopedApp(APP);
+  f.dropApp('user', APP);
+  catalog.reloadScopedApp(APP);   // the global copy is unmasked: still installed
+  f.dropApp('global', APP);
+  catalog.reloadScopedApp(APP);   // gone
+  assert.deepEqual(calls, [['rebind', APP], ['rebind', APP], ['release', APP]]);
+});

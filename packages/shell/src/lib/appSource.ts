@@ -69,6 +69,8 @@ export interface AppSourceDeps {
     rebindTarget(appId: string): Promise<unknown>;
     /** Live binds of a workspace dir (relative to dataDir), in every instance. */
     workspaceBinds(subpath: string): Array<{ instanceId: string; mountId: string }>;
+    /** Detach every bind of a workspace dir, sidecar copies included, and drop its declarations (MountManager `removeWorkspace`). */
+    removeWorkspace(subpath: string): { detached: number; failed: number };
   };
   /** The app's App Host installation, repaired when it is missing (AppManager `ensureInstallation`). */
   ensureInstallation(appId: string): Promise<{ installation: { installationId: string } } | { installation: null; error: string }>;
@@ -408,7 +410,11 @@ export async function cleanWorkspaces(request: Request, instanceId: string | und
   for (const n of targets) {
     const subpath = core.workspaceSubpath(userId, key, n);
     try {
-      for (const b of deps.mounts.workspaceBinds(subpath)) { await deps.mounts.remove(b.instanceId, b.mountId); detached++; }
+      // Every bind first, the inherited sidecar copies too: a bind left on a deleted dir outlives the
+      // consumer in the host kernel (the mount leak). One that won't detach keeps the dir.
+      const r = deps.mounts.removeWorkspace(subpath);
+      detached += r.detached;
+      if (r.failed) throw new Error(`${r.failed} bind(s) of it could not be detached; it is kept`);
       rmSync(join(deps.dataDir, subpath), { recursive: true, force: true });
       deleted.push(n);
     } catch (err) {

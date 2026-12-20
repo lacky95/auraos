@@ -789,6 +789,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
     auth: () => auth(),
     settleAdoptedSlots: () => lifecycle.settleAdoptedSlots(),
     rebindMounts: (appId) => { void mgr().mounts.rebindTarget(appId); },
+    releaseMountTarget: (appId) => { mgr().mounts.removeTarget(appId); },
   }, {
     get setup() { return setup; },
     appHosts: () => appHosts(),
