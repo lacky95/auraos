@@ -13,7 +13,7 @@ import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult } from '@aura/core';
 import { ownerAction, type AdminRequest, type OwnerActionDeps } from '../src/lib/approvals/admin.ts';
 import {
-  capDoctorFixRequest, capRefreshRequest, installAuraShimRequest, reapOrphansRequest,
+  capDoctorFixRequest, capRefreshRequest, installAuraShimRequest, reapOrphansRequest, releaseMountsRequest,
 } from '../src/lib/approvals/maintenance.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import { ROUTE_ACCESS_MANIFEST } from '../src/lib/access/routeManifest.ts';
@@ -99,6 +99,7 @@ const ROUTES: Array<{ route: string; req: AdminRequest; other: AdminRequest; act
     action: 'admin.change',
   },
   { route: '/api/admin/reap-orphans', req: reapOrphansRequest(false), other: reapOrphansRequest(true), action: 'admin.change' },
+  { route: '/api/admin/release-mounts', req: releaseMountsRequest(), other: reapOrphansRequest(false), action: 'admin.change' },
   {
     route: '/api/admin/install-aura-shim',
     req: installAuraShimRequest(['/os/toolchain/bin/aura', '/usr/local/bin/aura']),
@@ -216,6 +217,7 @@ test('each route calls ownerAction before its first change', () => {
     'cap-refresh.ts': /applyInstanceTools\(/,
     'reap-orphans.ts': /process\.kill\(s\.pid|getAllInstances\(/,
     'install-aura-shim.ts': /unlinkSync\(|writeFileSync\(path/,
+    'release-mounts.ts': /releaseAllMounts\(/,
   };
   for (const [f, re] of Object.entries(firstChange)) {
     const src = readFileSync(new URL(f, dir), 'utf8');

@@ -918,6 +918,95 @@ export class MountManager {
     return { rebound, failed };
   }
 
+  /**
+   * An app is GONE (uninstalled, or deleted from its scope): the counterpart
+   * of `rebindTarget`. Every consumer's bind of it, of every kind (its source
+   * and data, the patch workspaces and the patch repository of its
+   * installation) and the inherited copies in sidecars, is detached, and every
+   * declaration of it is dropped, also those of consumers not running now.
+   * Without this a consumer kept a bind of a deleted tree that lived in the
+   * host kernel until its own stop, and a teardown outside the shell stranded
+   * it (the e2e7a `//deleted` leak).
+   *
+   * Best-effort per mount; never throws. A bind that can't be unmounted stays
+   * listed (the consumer's stop or reconcile reaps it).
+   */
+  removeTarget(targetAppId: string): { detached: number; failed: number } {
+    return this.detachWhere(`target ${targetAppId}`, (m) => m.targetAppId === targetAppId, (d) => d.targetAppId === targetAppId);
+  }
+
+  /**
+   * A patch workspace dir is about to be deleted (`aura dev patch clean`):
+   * detach every bind of it, the inherited sidecar copies included (a plain
+   * `remove` refuses those, and a `work` mount does not fan out), and drop its
+   * declarations. Never throws; same rules as `removeTarget`.
+   */
+  removeWorkspace(subpath: string): { detached: number; failed: number } {
+    return this.detachWhere(`workspace ${subpath}`, (m) => m.kind === 'work' && m.workspace === subpath, (d) => d.workspace === subpath);
+  }
+
+  private detachWhere(
+    what: string, match: (m: AuraMount) => boolean, matchDecl: (d: AddMountSpec) => boolean,
+  ): { detached: number; failed: number } {
+    let detached = 0, failed = 0;
+    if (this.opts.mounts) {
+      for (const [consumer, set] of [...this.mounts]) {
+        let changed = false;
+        for (const m of [...set.values()]) {
+          if (!match(m)) continue;
+          try { this.rt().detach(consumer, m.hostDest); }
+          catch (err) { failed++; console.warn(`[MountManager] could not detach ${m.id} from ${consumer}: ${(err as Error).message}`); continue; }
+          set.delete(m.id);
+          detached++;
+          changed = true;
+        }
+        if (set.size === 0) this.mounts.delete(consumer);
+        if (changed) this.pruneStale(consumer);
+      }
+    }
+    // The declarations, of every consumer (a stopped one would restore them at its next spawn).
+    let names: string[] = [];
+    try { names = readdirSync(dirname(this.declFile('x'))); } catch { /* no declarations dir */ }
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const key = name.slice(0, -'.json'.length);
+      const specs = this.readDecls(key);
+      const kept = specs.filter((d) => !matchDecl(d));
+      if (kept.length !== specs.length) this.writeDeclFile(key, kept);
+    }
+    if (detached || failed) console.log(`[MountManager] removed ${what}: ${detached} bind(s) detached, ${failed} failed`);
+    return { detached, failed };
+  }
+
+  /**
+   * Release EVERY bind under the mount roots (`aura/mounts/*` and the legacy
+   * `.mnt`), then verify from the shell's own mountinfo that none remains.
+   * Only for the removal of this installation (a wipe, an uninstall of
+   * AuraOS), run while the shell is still up and BEFORE its containers and
+   * volume are removed: the binds live in the host kernel, so removing the
+   * volume would recurse into a bind left behind and delete its source.
+   * Never on a restart or shutdown: re-adopted instances keep their binds.
+   *
+   * Throws a `MountReleaseError` (code `mount-release-incomplete`) naming
+   * every surviving mountpoint; the caller must not remove the volume then.
+   */
+  releaseAllMounts(): { released: string[] } {
+    const released: string[] = [];
+    // Deepest first (a `work/<app>` bind sits under a consumer root); a stacked bind is listed once.
+    const paths = [...new Set(this.liveMountPaths())].sort((a, b) => b.length - a.length);
+    for (const path of paths) {
+      const parsed = this.parseMountPath(path);
+      if (!parsed) continue;   // not a shape this manager makes: reported as a survivor, never guessed at
+      try { this.rt().detach(parsed.instanceId, this.rt().hostPath(path)); released.push(path); }
+      catch (err) { console.warn(`[MountManager] release ${path}: ${(err as Error).message}`); }
+    }
+    this.mounts.clear();
+    const survivors = [...new Set(this.liveMountPaths())];
+    if (survivors.length) throw new MountReleaseError(survivors);
+    if (released.length) console.log(`[MountManager] released ${released.length} bind(s); none remain`);
+    return { released };
+  }
+
   // ─── Sidecar consumers ─────────────────────────────────────────────────
 
   /**
@@ -1261,6 +1350,15 @@ export class MountManager {
     if (check === 'not-idmapped') {
       throw new Error(`refusing mount: ${mount.containerPath} arrived in ${instanceId} without its idmapping`);
     }
+  }
+}
+
+/** `releaseAllMounts` left binds behind: the installation's volume must not be removed. */
+export class MountReleaseError extends Error {
+  readonly code = 'mount-release-incomplete';
+  constructor(readonly survivors: string[]) {
+    super(`mount-release-incomplete: ${survivors.length} bind(s) remain under the mount roots, do not remove the volume: ${survivors.join(', ')}`);
+    this.name = 'MountReleaseError';
   }
 }
 

@@ -320,6 +320,7 @@ const routes: RouteAccessManifest['routes'] = {
   },
   '/api/admin/cap-refresh': { methods: { POST: ownerManages('Re-applies an app\'s granted tools to its running instances: the owner decides.') } },
   '/api/admin/reap-orphans': { methods: { POST: ownerManages('Kills app processes no instance tracks (a dry run lists them): the owner decides.') } },
+  '/api/admin/release-mounts': { methods: { POST: ownerManages('Detaches every cross-app bind and verifies none remains, before the installation is removed (never on a restart): the owner decides.') } },
   '/api/admin/install-aura-shim': { methods: { POST: ownerManages('Replaces the toolchain\'s aura CLI with its wrapper script: the owner decides.') } },
   '/api/admin/shell-mode': {
     methods: {

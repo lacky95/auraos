@@ -78,6 +78,11 @@ export interface CatalogOptions {
   settleAdoptedSlots: () => Promise<void>;
   /** An install/update replaced the app's directory: re-bind every mount of it (MountManager `rebindTarget`). */
   rebindMounts: (appId: string) => void;
+  /**
+   * An uninstall or a scope delete removed the app: detach every bind of it and drop its declarations
+   * (MountManager `removeTarget`). Absent: nothing to release (tests).
+   */
+  releaseMountTarget?: (appId: string) => void;
 }
 
 export class AppCatalogService implements AppCatalog, InstallationBinding {
@@ -485,6 +490,8 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
     // An install/update replaced the app's directory: re-bind every mount of
     // it, or consumers keep seeing the old (trashed) copy.
     if (installed) this.opts.rebindMounts(appId);
+    // An uninstall (or a scope delete): no consumer may keep a bind of the removed tree (P1, the mount leak).
+    else this.opts.releaseMountTarget?.(appId);
     OsEventBus.emit(installed ? 'app:installed' : 'app:removed', { appId });
   }
 

@@ -153,6 +153,11 @@ function deps(): AppSourceDeps {
       },
       remove: async (inst, id) => { kernel = kernel.filter((m) => !(m.instanceId === inst && m.id === id)); },
       workspaceBinds: (sub) => kernel.filter((m) => m.kind === 'work' && m.workspace === sub).map((m) => ({ instanceId: m.instanceId, mountId: m.id })),
+      removeWorkspace: (sub) => {
+        const before = kernel.length;
+        kernel = kernel.filter((m) => !(m.kind === 'work' && m.workspace === sub));
+        return { detached: before - kernel.length, failed: 0 };
+      },
       rebindTarget: async (appId) => {
         for (const m of kernel) if (m.targetAppId === appId && m.kind === 'source' && deps().apps.sourceMode(appId)?.mode === 'closed') m.mode = 'ro';
       },

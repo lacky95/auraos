@@ -73,6 +73,18 @@ export function reapOrphansRequest(dryRun: boolean): AdminRequest {
     };
 }
 
+/** POST /api/admin/release-mounts: detach every cross-app bind before the installation is removed (P2, the mount leak). */
+export function releaseMountsRequest(): AdminRequest {
+  return {
+    action: 'admin.change', level: 'session', payload: { op: 'os.release-mounts' },
+    title: 'Release every cross-app mount before removing this installation',
+    details: [
+      'Detaches every bind under the mount roots and verifies none remains.',
+      'Running apps lose their mounts until they restart: only before a wipe or an uninstall of AuraOS.',
+    ],
+  };
+}
+
 /** POST /api/admin/install-aura-shim: replace the toolchain's `aura` with the wrapper script. */
 export function installAuraShimRequest(targets: readonly string[]): AdminRequest {
   return {
