@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { getAppManager } from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import { releaseMountsRequest } from '../../../lib/approvals/maintenance.ts';
+import { releaseMountsFailure } from '../../../lib/releaseMounts.ts';
 
 /**
  * POST /api/admin/release-mounts: the owner's (lib/approvals/maintenance.ts), `aura admin release-mounts`.
@@ -17,16 +18,15 @@ import { releaseMountsRequest } from '../../../lib/approvals/maintenance.ts';
 export const POST: APIRoute = async (ctx) => {
   const actor = await ownerAction(ctx, releaseMountsRequest());
   if (actor instanceof Response) return actor;
-  const json = (body: unknown, status: number) => new Response(JSON.stringify(body, null, 2), { status, headers: { 'Content-Type': 'application/json' } });
   try {
     const r = await getAppManager().mounts.releaseAllMounts();
     await auditOwner(actor, 'os.release-mounts', { outcome: 'ok', detail: { released: r.released.length } });
-    return json({ ok: true, released: r.released }, 200);
+    return new Response(JSON.stringify({ ok: true, released: r.released }, null, 2), { status: 200, headers: { 'Content-Type': 'application/json' } });
   } catch (err) {
-    const e = err as Error & { code?: string; survivors?: string[] };
-    await auditOwner(actor, 'os.release-mounts', { outcome: 'failed', detail: { survivors: e.survivors?.length ?? 0 } });
+    const survivors = (err as { survivors?: unknown } | null)?.survivors;
+    await auditOwner(actor, 'os.release-mounts', { outcome: 'failed', detail: { survivors: Array.isArray(survivors) ? survivors.length : 0 } });
     // Survivors are a state the owner acts on (409); anything else is a failure of the step itself (500).
-    if (e.code === 'mount-release-incomplete') return json({ error: e.code, message: e.message, survivors: e.survivors ?? [] }, 409);
-    return json({ error: 'mount-release-failed', message: e.message }, 500);
+    // Never the error's raw text (D105, tools/error-lint.mjs raw-error): lib/releaseMounts.ts builds both answers.
+    return releaseMountsFailure(ctx, err);
   }
 };
