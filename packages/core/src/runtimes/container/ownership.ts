@@ -817,6 +817,9 @@ export function reidentifyRuntimeCheck(dataDir: string, deps: { engine?: Ownersh
 const PERSISTED_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 /** App ids and volume names as the manifest allows them (directory names; checked again against the manifest's id). */
 const PERSISTED_APP = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+// The app id form of app-manager/AppIdentity.ts APP_ID_PATTERN (no '-'), kept local so the runtime layer does not
+// import the manifest layer: `aura-<appId>-<vol>` then parses one way only.
+const APP_ID = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/;
 /** Directories under aura/runtime that belong to the system, not to an instance. */
 const SYSTEM_RUNTIME_DIRS = new Set(['session-broker', 'migration-d121']);
 
@@ -866,7 +869,7 @@ export function persistedEvidence(dataDir: string, fs: PersistedEvidenceFs = nod
   const perApp = new Set<string>();
   const appsDirs = ['scopes/global/apps', ...fs.readdir(`${root}/scopes/users`).filter((u) => PERSISTED_ID.test(u)).map((u) => `scopes/users/${u}/apps`)];
   for (const dir of appsDirs) for (const appId of fs.readdir(`${root}/${dir}`)) {
-    if (!PERSISTED_APP.test(appId)) continue;
+    if (!APP_ID.test(appId)) continue;
     const m = json(`${dir}/${appId}/app.manifest.json`) as { id?: unknown; services?: unknown } | null;
     if (!m || m.id !== appId || !Array.isArray(m.services)) continue;
     for (const s of m.services as Array<{ volumes?: unknown } | null>) {

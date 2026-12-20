@@ -45,3 +45,4 @@ apps/*.tmp.*/
 
 # CLI test bundles (packages/aura-cli/test/run.mjs)
 .test-dist/
+.ari-typetest-*/

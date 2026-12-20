@@ -863,9 +863,11 @@ const manifestFs = (extraFiles = {}) => {
     '/data/scopes/users/default/apps/io.u.app/app.manifest.json': JSON.stringify({ id: 'io.u.app', services: [{ name: 'w', volumes: [{ name: 'cache', target: '/c' }] }] }),
     // A directory whose manifest names another id is no evidence (never guessed).
     '/data/scopes/global/apps/io.liar/app.manifest.json': JSON.stringify({ id: 'io.other', services: [{ name: 'x', volumes: [{ name: 'data', target: '/d' }] }] }),
+    // An app id with '-' is not an app id (APP_ID_PATTERN): `aura-<appId>-<vol>` must parse one way only.
+    '/data/scopes/global/apps/io.x-y/app.manifest.json': JSON.stringify({ id: 'io.x-y', services: [{ name: 'z', volumes: [{ name: 'data', target: '/d' }] }] }),
     ...extraFiles,
   };
-  const dirs = { '/data/scopes/global/apps': ['io.x.app', 'io.liar', '../etc'], '/data/scopes/users': ['default', '..'], '/data/scopes/users/default/apps': ['io.u.app'] };
+  const dirs = { '/data/scopes/global/apps': ['io.x.app', 'io.liar', 'io.x-y', '../etc'], '/data/scopes/users': ['default', '..'], '/data/scopes/users/default/apps': ['io.u.app'] };
   return { readdir: (d) => dirs[d] ?? [], read: (f) => { if (!(f in files)) throw new Error('ENOENT'); return files[f]; } };
 };
 
