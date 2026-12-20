@@ -4,9 +4,7 @@ Run the test instance on a **separate VM or Docker host**. Do not run it on the 
 
 ## Why the same daemon is unsupported
 
-AuraOS treats its Docker daemon as its own. A second instance on the live daemon would adopt or delete the live `aura-*` containers (`ContainerRunner.ts`, `AppManager.ts`, `SidecarManager.ts`, `PortManager.ts`). The names `aura-shell` and `aura-net` are fixed in `docker-compose.yml`, and no environment variable isolates them.
-
-The shell also gets root-equivalent access through its Docker socket. So:
+Every AuraOS installation names its Docker resources after its own scope (`aura-<scope>-shell`, `aura-<scope>-net`, `aura-<scope>-app-data`, ...; the scope is derived from the `systemId` in `aura/system.json`) and labels them `aura.system-id=<systemId>`. That keeps the names of two installations apart, but labels are not a security boundary: the shell gets root-equivalent access through its Docker socket, and a copy next to its source on one daemon is not supported in the alpha. So:
 
 - Never give the test instance the live host's `/var/run/docker.sock`.
 - Never run its `docker compose` with `DOCKER_HOST` or a context that points at the live daemon. The compose socket mount resolves on whichever daemon runs it.
@@ -27,7 +25,7 @@ On the **live host**:
 
 ```sh
 docker info --format '{{.ID}}'                # LIVE_ID
-docker exec aura-shell git -C /workspace rev-parse HEAD   # COMMIT
+docker exec aura-<scope>-shell git -C /workspace rev-parse HEAD   # COMMIT (the live shell's name; `make ps` lists it)
 ```
 
 On the **test host**, set both values and record the test daemon's ID:
@@ -37,9 +35,9 @@ export LIVE_ID=<live id> COMMIT=<commit>
 export TEST_ID=$(docker info --format '{{.ID}}')
 ```
 
-## 2. Install from the current commit
+## 2. A checkout of its own
 
-Run everything on the test host, so compose bind paths resolve there.
+Run everything on the test host, so compose bind paths resolve there. The test instance always gets its **own** checkout: never point it at the checkout (or the `.env`) of another installation, because the shell writes build outputs into its checkout and an in-instance Rebuild or Update recreates whatever its `.env` declares.
 
 ```sh
 sudo install -d -o "$USER" /srv/auraos-test
@@ -52,19 +50,10 @@ Do not copy Git credentials to this host. Use a read-only HTTPS remote.
 
 ## 3. Choose the port and URL
 
-The shell listens on port 3000 in its container. Bind it to loopback with a compose override, which Git already ignores:
+The shell listens on port 3000 in its container. Record the binding (this host only) and the PRoot setting in the checkout's `.env`; `make up` refuses without them:
 
 ```sh
-cat > docker-compose.override.yml <<'YML'
-services:
-  aura-os:
-    ports: !override
-      - "127.0.0.1:3000:3000"
-YML
-cat > .env <<'ENV'
-COMPOSE_PROJECT_NAME=aura-test
-AURA_HOST_WORKSPACE=/srv/auraos-test
-ENV
+sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 ```
 
 From your workstation, open a tunnel and use `http://127.0.0.1:13000`:
@@ -92,13 +81,19 @@ The script is read-only. It runs `docker info`, `ps`, `volume ls`, and `network 
 
 After first boot, the test daemon has AuraOS resources. Pass the ID you recorded **before** first boot with `--allow-test-instance "$TEST_ID"`. This flag cannot accept the live daemon ID.
 
-## 5. Create a data copy (optional)
+## 5. A clean instance
 
-Skip this for a clean instance. Valkey is live on a running system, so never copy a running `/data`.
+Skip to step 7: `make up` writes a new identity into `.env` (`os/install/identity-env.sh`, once) before anything is created.
 
-Use one of these sources:
+## 6. An instance from a data copy
 
-1. **Filesystem or VM snapshot (preferred).** Take an atomic snapshot of the volume that holds `/data` and mount it read-only. Find the volume path on the live host with `docker volume inspect -f '{{.Mountpoint}}' <project>_aura-app-data`.
+A copy must never come up under its source's identity. The order is fixed: copy, **reidentify** (data only), then **redeclare** the copy's own deployment from the new identity, then boot.
+
+### 6.1 Make the copy
+
+Valkey is live on a running system, so never copy a running `/data`. Use one of these sources:
+
+1. **Filesystem or VM snapshot (preferred).** Take an atomic snapshot of the volume that holds `/data` and mount it read-only. Find it on the live host with `docker volume inspect -f '{{.Mountpoint}}' aura-<scope>-app-data`.
 2. **Stopped instance.** In a planned maintenance window, stop the shell **and** every sibling app and sidecar container. Sibling containers also write to this volume.
 
 Preview first, then apply:
@@ -128,21 +123,79 @@ tools/test-instance/copy-data.sh --source /mnt/aura-snapshot --dest /srv/aura-co
 
 Symlinks are kept only if they are relative and resolve inside copied data. A hardlink is copied only if every name of its file is in the copy set. Sockets, FIFOs, and devices are not copied.
 
-Move the copy to the test host if you made it elsewhere, then seed the volume **before first boot**:
+### 6.2 Reidentify
+
+`aura system reidentify` gives the copy a new `systemId` and new keys and invalidates its sessions and tokens. It changes data only: no `.env`, no `compose.env`, no Docker resource. `copy-data.sh` runs it on the destination when the `aura` CLI is on `PATH`; otherwise run it yourself before seeding:
+
+```sh
+AURA_DATA_DIR=/srv/aura-copy aura system reidentify --yes
+```
+
+### 6.3 Seed a neutral volume
+
+Move the copy to the test host if you made it elsewhere. Put it into a **neutral** volume: unlabelled, and not named like an AuraOS resource (no `aura-` prefix). `AURA_HELPER_IMAGE` below is any local image with `sh` and `cp` (for example a `node` or `debian` image you already pulled):
+
+```sh
+docker volume create test-copy-data
+docker run --rm --network none -v test-copy-data:/data -v /srv/aura-copy:/src:ro \
+  --entrypoint sh "$AURA_HELPER_IMAGE" -c 'find /src -mindepth 1 -maxdepth 1 -exec cp -a {} /data/ \;'
+```
+
+### 6.4 Redeclare the checkout's identity from the copy
+
+```sh
+cd /srv/auraos-test
+AURA_HELPER_IMAGE="$AURA_HELPER_IMAGE" sh os/install/identity-env.sh --redeclare-from --volume test-copy-data .env
+```
+
+It reads `aura/system.json` from the volume in a one-off container (`--network none`, read-only) and writes `AURA_SYSTEM_ID`, `AURA_SCOPE` and `COMPOSE_PROJECT_NAME` for that identity into `.env` (atomically; every other line is kept). It refuses (exit 3, nothing written) when:
+
+- `system.json` on the volume is missing or not a valid identity;
+- the volume is labelled `aura.system-id` for another installation;
+- a container of another installation uses the volume (any kind, stopped included);
+- this may be the original: an unlabelled container uses the volume (an older shell carries no labels), or any container (any state), volume or network labelled with the `systemId` the `.env` declared before still exists on this daemon. On a separate test host there is none. `--orphan-runtime --confirm-orphan <previous systemId>` (none declared: `--confirm-orphan <volume>`) leaves them behind deliberately; they are listed.
+
+The helper image must already be on the host (`--pull never`). A daemon that cannot be reached exits 1.
+
+When `.env` already declares that identity it changes nothing (exit 0). `make up` and `make identity` never redeclare.
+
+### 6.5 Move the data into the instance's own volume
+
+Compose creates `aura-<scope>-app-data`, labelled for the copy's `systemId`. Copy the neutral volume into it, then remove the neutral one:
 
 ```sh
 docker compose build
 docker compose create
-docker run --rm -v aura-test_aura-app-data:/data -v /srv/aura-copy:/src:ro \
-  --entrypoint sh aura-base -c 'find /src -mindepth 1 -maxdepth 1 -exec cp -a {} /data/ \;'
+SCOPE=$(sed -n 's/^AURA_SCOPE=//p' .env)
+docker run --rm --network none -v test-copy-data:/src:ro -v "aura-$SCOPE-app-data:/data" \
+  --entrypoint sh "$AURA_HELPER_IMAGE" -c 'find /src -mindepth 1 -maxdepth 1 -exec cp -a {} /data/ \;'
+docker volume rm test-copy-data
 ```
 
-## 6. First boot
+### 6.6 Normal layout
+
+A copy of a Normal-layout installation follows the same order, with the release tools instead of the checkout (the copy's daemon needs the release images): restore into a neutral volume, reidentify, create `aura-<scope>-app-data` with the copy's labels and copy into it (or keep the neutral volume), then redeclare `compose.env` with its one writer and start it. `<C>` is the copy's new `systemId` (`aura/system.json` after step 6.2) and `<scope>` its scope (the first 8 hex of `sha256("aura-scope/1:<C>")`); the labels are the ones `install.sh` gives the data volume:
 
 ```sh
-docker compose up -d --build aura-os
-docker compose logs -f aura-os
+docker volume create --label aura.system-id=<C> --label aura.managed-by=auraos --label aura.kind=volume \
+  --label aura.logical=app-data --label aura.contract=1 aura-<scope>-app-data
+# copy the neutral volume into it as in step 6.5, then:
+docker run --rm --security-opt label=disable -e AURA_APP_DATA_VOLUME=<volume> -v <volume>:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock <release image> /os/release-ctl.sh env --redeclare --confirm redeclare
+docker run --rm --security-opt label=disable -v <volume>:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock <release image> /os/release-ctl.sh up
 ```
+
+`AURA_APP_DATA_VOLUME` must name the volume mounted at `/data`. The refusals are those of step 6.4 (the override is the same `--orphan-runtime --confirm-orphan <previous systemId>`), plus: a started deployment whose `compose.env` declares no `systemId` is a pre-D121 installation and moves with the D121 migration (`release-ctl.sh migrate-d121`), never with a redeclare.
+
+## 7. First boot
+
+```sh
+make up
+docker logs -f "aura-$(sed -n 's/^AURA_SCOPE=//p' .env)-shell"
+```
+
+`make up` keeps the identity in `.env`, checks the recorded binding and creates `aura-<scope>-net`, `aura-<scope>-node-modules` and `aura-<scope>-shell`, all labelled for this instance's `systemId`. A Rebuild or Update inside the instance acts on these only.
 
 Run the smoke test from a checkout that includes `tools/smoke`:
 
@@ -152,7 +205,7 @@ pnpm smoke --target http://127.0.0.1:13000 --tier test-instance
 
 Because the instance has no Context secrets, apps that need them may fail until you add test-only values.
 
-Do not use Settings → Update on the test instance unless you are testing updates. It fetches from the checkout's Git remote.
+Do not use Settings -> Update on the test instance unless you are testing updates. It fetches from the checkout's Git remote.
 
 ## Nested Docker caveats
 
@@ -163,7 +216,7 @@ Prefer a VM. If the test daemon runs inside a container (Docker-in-Docker):
 - **Cross-app mounts need mount propagation.** `canPropagateMounts()` (`ContainerRunner.ts:419`) requires `/data` in the shell to be `shared:` or `master:`. `MountManager` also starts a privileged helper with `-v /:/host:rshared`, which needs the daemon's `/` to be a shared mount. In the nested environment, run `mount --make-rshared /` before starting its daemon. Verify from the test host:
 
   ```sh
-  docker exec aura-shell grep ' /data ' /proc/self/mountinfo
+  docker exec "aura-$(sed -n 's/^AURA_SCOPE=//p' .env)-shell" grep ' /data ' /proc/self/mountinfo
   ```
 
   The line must include `shared:` or `master:`. If not, mounts are reported as unavailable.
@@ -178,17 +231,20 @@ Run these **on the test host only**. Each block starts with the guard, so a fail
 cd /srv/auraos-test
 tools/test-instance/check-isolation.sh --docker-host unix:///var/run/docker.sock \
   --live-id "$LIVE_ID" --allow-test-instance "$TEST_ID" || exit 1
+SID=$(sed -n 's/^AURA_SYSTEM_ID=//p' .env)
+[ -n "$SID" ] || exit 1
 docker compose stop aura-os
-{ docker ps -aq --filter 'name=^aura-'; docker ps -aq --filter label=aura.parent; } \
-  | sort -u | xargs -r docker rm -f
+docker ps -aq --filter "label=aura.system-id=$SID" | xargs -r docker rm -f
 docker compose down -v --remove-orphans
+docker volume ls -q --filter "label=aura.system-id=$SID" | xargs -r docker volume rm
+docker network ls -q --filter "label=aura.system-id=$SID" | xargs -r docker network rm
 ```
 
-Then repeat the seed step and first boot.
+Only resources labelled with this instance's `systemId` are removed, never by a name prefix. Then repeat step 6 (or step 5) and the first boot.
 
 **Destroy:** run the reset, then remove the local files and images, or delete the VM:
 
 ```sh
-docker image rm aura-base aura-test-aura-os
+docker image rm aura-base "aura-$(sed -n 's/^AURA_SCOPE=//p' .env)-shell:dev"
 sudo rm -rf /srv/auraos-test /srv/aura-copy
 ```

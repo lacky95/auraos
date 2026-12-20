@@ -80,7 +80,8 @@ exit 0
     .replace('GLOBAL_NPMRC=/usr/local/etc/npmrc', `GLOBAL_NPMRC=${join(t, 'global-npmrc')}`)
     .replace(/(?<=\s)\/home\/(master|aura)\b/g, (_m, who) => join(t, `home-${who}`));
   for (const s of ['release-entry.sh', 'release-ctl.sh']) writeFileSync(join(t, s), sub(readFileSync(join(ROOT, 'os', s), 'utf8')));
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AURA_DATA_DIR: data, AURA_BOOT_FAIL_HOLD_S: '0', HOSTNAME: 'recovery' };
+  // The caller's own deployment env (an Aura Terminal has AURA_APP_DATA_VOLUME) never leaks into the fake install.
+  const env = { ...process.env, AURA_APP_DATA_VOLUME: undefined, AURA_SYSTEM_ID: undefined, PATH: `${bin}:${process.env.PATH}`, AURA_DATA_DIR: data, AURA_BOOT_FAIL_HOLD_S: '0', HOSTNAME: 'recovery' };
   const run = (script, args = [], extra = {}) => spawnSync('sh', [join(t, script), ...args], { encoding: 'utf8', env: { ...env, ...extra }, timeout: 30_000 });
   const pointer = () => JSON.parse(readFileSync(join(data, 'aura', 'release', 'pointer.json'), 'utf8'));
   const dockerLog = () => (existsSync(join(t, 'docker.log')) ? readFileSync(join(t, 'docker.log'), 'utf8') : '');
