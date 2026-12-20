@@ -460,6 +460,8 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   assert.throws(() => acceptMigration(data, { ...req, decisions: { 'container:zz': 'delete' } }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-decisions');
   assert.throws(() => acceptMigration(data, { ...req, reportDigest: '0'.repeat(32) }, { guard: 'ok' }), (e) => e.code === 'runtime-migration-report-changed');
   assert.throws(() => acceptMigration(data, req, { guard: 'duplicate-identity' }), (e) => e.code === 'runtime-migration-guard');
+  // R-4 B: a deployment whose names disagree with the derived scope is no state to accept a migration in.
+  assert.throws(() => acceptMigration(data, req, { guard: 'scope-mismatch' }), (e) => e.code === 'runtime-migration-guard' && /scope-mismatch/.test(e.message));
   // A tampered report (a failed check flipped to ok) no longer verifies.
   const rf = join(data, MIGRATION_DIR, `${made.id}.report.json`);
   const orig = readFileSync(rf, 'utf8');

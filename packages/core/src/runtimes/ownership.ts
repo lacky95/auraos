@@ -319,15 +319,33 @@ export interface OwnershipResource {
   state?: string;
 }
 
-/** The runtime's ownership guard state (D-7). Anything but `ok` blocks every mutating runtime operation. */
-export type OwnershipGuardState = 'ok' | 'duplicate-identity' | 'conflicting-installation';
+/**
+ * The runtime's ownership guard state (D-7). Anything but `ok` blocks every mutating runtime operation.
+ * `scope-mismatch` (R-4 B, invariant I3): the deployment's declared names disagree with the physical scope
+ * derived from this installation's systemId (a copy whose deployment was not redeclared). The daemon-level
+ * states (`duplicate-identity`, `conflicting-installation`) take precedence: remediation starts with the
+ * identity (reidentify), then the deployment (redeclare); the failed witnesses are still reported in `scope`.
+ */
+export type OwnershipGuardState = 'ok' | 'duplicate-identity' | 'conflicting-installation' | 'scope-mismatch';
+
+/**
+ * One deployment witness that disagrees with the derived physical scope (R-4 B, section 3.4):
+ * `W1` the declared shared network, `W2` the own shell's name or `aura.system-id` label,
+ * `W3` the own `/data` volume (labelled for another systemId, or not the declared data volume).
+ */
+export interface ScopeWitnessFailure { witness: 'W1' | 'W2' | 'W3'; detail: string }
+
+/** The scope witnesses that failed: the derived scope, the scope the deployment declares (null: not parsable), the failures. */
+export interface ScopeWitnessReport { expected: string; declared: string | null; failures: ScopeWitnessFailure[] }
 
 export interface OwnershipGuard {
   state: OwnershipGuardState;
-  /** The resources behind a non-ok state (another shell of this systemId; an unlabelled Aura shell). */
+  /** The resources behind a non-ok state (another shell of this systemId; an unlabelled Aura shell). Empty for `scope-mismatch`. */
   conflicts: OwnershipResource[];
   /** The runtime could not tell which workload is this installation's own shell. */
   selfUnknown?: boolean;
+  /** R-4 B: present only when a scope witness failed (the state is `scope-mismatch` unless a daemon-level state wins). */
+  scope?: ScopeWitnessReport;
 }
 
 /** A physical-name prefix taken by a resource of another (or no) installation (D-3: collision-checked scope). */

@@ -8,7 +8,7 @@ import './helpers/dev-env.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
-import { capabilityText, featureText, parseAssignments, printInventory, refusalKind, registerRuntime, reportRows, runtimeRows, type MigrationReportView, type RuntimesState } from '../src/commands/runtime.js';
+import { capabilityText, featureText, guardLines, parseAssignments, printInventory, refusalKind, registerRuntime, reportRows, runtimeRows, type MigrationReportView, type RuntimesState } from '../src/commands/runtime.js';
 import { manifestFromConfig, printRuntimeRequirements, registerDev } from '../src/commands/dev.js';
 import { AppManifestSchema, requirementsOf } from '@aura/core';
 
@@ -186,4 +186,21 @@ test('D121 inventory text: the claim with evidence, the unreferenced ambiguous (
   assert.match(text, /Ambiguous, not referenced[\s\S]*aura-io\.gone\.app-9/);
   assert.match(text, /Foreign[\s\S]*aura-9f9f9f9f-shell/);
   assert.match(text, /GC dry run[\s\S]*0 would be deleted/);
+});
+
+test('R-4 guard text: a scope mismatch names both scopes, each failed witness and the redeclare commands; ok and conflicts unchanged', () => {
+  assert.deepEqual(guardLines({ state: 'ok', conflicts: [] }), []);
+  const conflict = guardLines({ state: 'duplicate-identity', conflicts: [{ ref: 'container:x', kind: 'shell', kindKnown: true, name: 'aura-1a2b3c4d-shell-copy', class: 'owned', reason: 'verified' }] });
+  assert.equal(conflict.length, 1);
+  assert.match(conflict[0]!, /conflict: aura-1a2b3c4d-shell-copy/);
+  const text = guardLines({ state: 'scope-mismatch', conflicts: [], scope: { expected: 'abcd1234', declared: 'deadbeef', failures: [
+    { witness: 'W1', detail: 'AURA_DOCKER_NETWORK is aura-deadbeef-net, the derived shared network is aura-abcd1234-net' },
+    { witness: 'W2', detail: 'this shell container is aura-deadbeef-shell, the derived name is aura-abcd1234-shell' },
+  ] } }).join('\n');
+  assert.match(text, /declares scope deadbeef, this systemId derives scope abcd1234/);
+  assert.match(text, /W1: AURA_DOCKER_NETWORK is aura-deadbeef-net/);
+  assert.match(text, /W2: this shell container is aura-deadbeef-shell/);
+  assert.match(text, /release-ctl\.sh env --redeclare --confirm redeclare/);
+  assert.match(text, /identity-env\.sh --redeclare-from/);
+  assert.match(guardLines({ state: 'scope-mismatch', conflicts: [], scope: { expected: 'abcd1234', declared: null, failures: [{ witness: 'W3', detail: 'x' }] } }).join('\n'), /declares scope unknown/);
 });

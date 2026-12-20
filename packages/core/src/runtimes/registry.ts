@@ -33,7 +33,7 @@ import {
 export type { RuntimeDescriptor, RuntimeModule };
 
 /** The health-check codes `resolve` turns into a `RuntimeOwnershipError` (D121 O4). */
-const OWNERSHIP_REFUSALS = Object.freeze(['runtime-duplicate-identity', 'runtime-ownership-ambiguous'] as const);
+const OWNERSHIP_REFUSALS = Object.freeze(['runtime-duplicate-identity', 'runtime-scope-mismatch', 'runtime-ownership-ambiguous'] as const);
 
 /** The manifest fields the needs are derived from. */
 export type RuntimeManifest = RequirementsManifest;

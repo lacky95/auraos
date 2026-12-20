@@ -153,7 +153,7 @@ export function registerIdentity(program: Command): void {
     .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped. Refused while the owner\'s user-id migration is armed or not finalized: run `aura admin user-id finalize` or `rollback` first.')
     .option('--yes', 'do not ask; for scripts (the test-instance copy runs it this way)')
     .action(async (opts: { yes?: boolean }) => {
-      if (inSandbox()) fail('this is a host command. Run it from the host: docker exec -it aura-shell aura system reidentify');
+      if (inSandbox()) fail(REIDENTIFY_HOST_HINT);
       // Loaded here: the kernel modules (Valkey, the stores) only for this command.
       const { reidentifyData, userIdMigrationReidentifyRefusal } = await import('@aura/core');
       const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
@@ -181,6 +181,16 @@ export function registerIdentity(program: Command): void {
       console.log('Start the shell for it to take effect.');
     });
 }
+
+/**
+ * Where reidentify runs (R-4 B): on the host, with the copy's shell stopped, in a one-off container that mounts the
+ * copied data volume at /data (never `docker exec` into a running shell: the shell is named per installation scope,
+ * `aura-<scope>-shell`, and must be stopped). The deployment is redeclared afterwards, as its own step.
+ */
+export const REIDENTIFY_HOST_HINT = 'this is a host command. Run it on the host with the copy\'s shell stopped, in a one-off container of the installation\'s shell image '
+  + '(aura-<scope>-shell, the image its shell runs) that mounts the copied data volume at /data (AURA_DATA_DIR=/data aura system reidentify); then redeclare the copy\'s deployment '
+  + '(Normal: AURA_APP_DATA_VOLUME=<the copy\'s data volume> release-ctl.sh env --redeclare --confirm redeclare, the volume named explicitly; '
+  + 'Developer: os/install/identity-env.sh --redeclare-from --volume <data volume> in the copy\'s own checkout) and start it';
 
 /** The report as text: categories and counts only. */
 export function reidentifyLines(report: ReidentifyReport): string[] {

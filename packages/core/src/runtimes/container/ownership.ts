@@ -27,10 +27,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 import {
   OWNERSHIP_KEYS, ASSOCIATION_KEYS, RUNTIME_RESOURCE_KINDS, SYSTEM_ID_PATTERN, classifyOwnership, countByClass, runtimeOwnershipDigest, ownershipMetadata,
   GC_RETENTION_DEFAULTS, type AdoptEvidence, type AdoptPlan, type AdoptPlanItem, type AdoptPreviewRequest, type GcPlan, type GcPlanItem, type GcRequired, type OwnershipCollision,
-  type InventoryRequest, type LegacyInventory, type OwnershipGuard, type OwnershipInput, type RuntimeOwnershipReport, type OwnershipResource, type RuntimeOwnership, type RuntimeResourceKind,
+  type InventoryRequest, type LegacyInventory, type OwnershipGuard, type OwnershipInput, type ScopeWitnessFailure, type ScopeWitnessReport, type RuntimeOwnershipReport, type OwnershipResource, type RuntimeOwnership, type RuntimeResourceKind,
 } from '../ownership.js';
 // D121 O6: the pre-O6 (legacy) names are today's network aliases: the claim mapping and the evidence match them.
-import { instanceAlias as containerName, sidecarAlias as sidecarContainerName } from './names.js';
+import { instanceAlias as containerName, sidecarAlias as sidecarContainerName, sharedNetworkName, shellContainerName, scopeOfName } from './names.js';
 import { RuntimeOwnershipError } from '../types.js';
 import type { RespawnEntry } from '../respawn.js';
 import { containerGc, type GcDockerCli } from './gc.js';
@@ -279,6 +279,25 @@ export interface ContainerResolverDeps {
   selfRole?: 'shell' | 'tool';
   /** This installation's data volume, when `self` cannot tell (a tool without a known container id). */
   dataVolume?: string | null;
+  /**
+   * R-4 B (I3): the deployment's declarations the guard checks against the derived scope. Absent: no scope
+   * witness at all (tests, tools: unchanged behaviour). The kernel's composition always hands them in; see
+   * `ScopeWitnessInput`. Only a `shell` resolver evaluates them (a tool is not the deployment's shell).
+   */
+  witnesses?: ScopeWitnessInput;
+}
+
+/**
+ * R-4 B (section 3.4): what the deployment declares, as the kernel's environment carries it. `network`:
+ * `AURA_DOCKER_NETWORK` (W1); `dataVolume`: `AURA_APP_DATA_VOLUME` (W3 ii). Unset values are no witness.
+ * W2 (own shell name and label) and W3 i (own `/data` volume label) come from the engine, when self is known.
+ */
+export interface ScopeWitnessInput { network?: string | null; dataVolume?: string | null }
+
+/** The witnesses from an environment (the kernel's `process.env`): empty values are no witness. */
+export function scopeWitnessesFromEnv(env: Record<string, string | undefined>): ScopeWitnessInput {
+  const v = (k: string): string | null => { const x = env[k]?.trim(); return x ? x : null; };
+  return { network: v('AURA_DOCKER_NETWORK'), dataVolume: v('AURA_APP_DATA_VOLUME') };
 }
 
 export interface ContainerResolver {
@@ -343,6 +362,44 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     return vol ? found.filter((r) => isContainer(r) && r.engine.id !== self && r.kind === 'shell' && dataVolumeOf(r.engine) === vol) : [];
   };
 
+  /**
+   * R-4 B (I3, section 3.4): the deployment witnesses against the derived scope. Null: no witness failed (or
+   * none applies: no witnesses handed in, a tool). Self unknown (no id, or not inspectable): W1 only (F5).
+   */
+  const scopeWitnesses = (found: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): ScopeWitnessReport | null => {
+    const w = deps.witnesses;
+    if (!w || selfRole !== 'shell') return null;
+    const failures: ScopeWitnessFailure[] = [];
+    const declared: string[] = [];
+    const net = sharedNetworkName(scope);
+    if (w.network && w.network !== net) {
+      failures.push({ witness: 'W1', detail: `AURA_DOCKER_NETWORK is ${w.network}, the derived shared network is ${net}` });
+      const d = scopeOfName(w.network); if (d) declared.push(d);
+    }
+    if (self && selfInspected === undefined && !selfOf(found)) selfInspected = engine.inspect('container', self);
+    const me = selfOf(found)?.engine ?? selfInspected ?? undefined;
+    if (me) {
+      const shell = shellContainerName(scope);
+      if (me.name !== shell) {
+        failures.push({ witness: 'W2', detail: `this shell container is ${me.name}, the derived name is ${shell}` });
+        const d = scopeOfName(me.name); if (d) declared.push(d);
+      }
+      const label = me.labels[OWNERSHIP_KEYS.systemId];
+      if (label !== systemId) {
+        failures.push({ witness: 'W2', detail: label === undefined ? `this shell container carries no ${OWNERSHIP_KEYS.systemId} label` : `this shell container is labelled ${OWNERSHIP_KEYS.systemId}=${label}, not this installation's systemId` });
+      }
+      const vol = dataVolumeOf(me);
+      if (vol) {
+        const v = found.find((r) => r.engine.type === 'volume' && r.engine.id === vol)?.engine ?? engine.inspect('volume', vol);
+        const vl = v?.labels[OWNERSHIP_KEYS.systemId];
+        if (vl !== undefined && vl !== systemId) failures.push({ witness: 'W3', detail: `the /data volume ${vol} is labelled ${OWNERSHIP_KEYS.systemId}=${vl}, not this installation's systemId` });
+        if (w.dataVolume && w.dataVolume !== vol) failures.push({ witness: 'W3', detail: `AURA_APP_DATA_VOLUME is ${w.dataVolume}, but this shell mounts ${vol} at /data` });
+      }
+    }
+    if (!failures.length) return null;
+    return { expected: scope, declared: declared.find((d) => d !== scope) ?? null, failures };
+  };
+
   const classify = (r: EngineResource): OwnershipResource => {
     const ref = engineRef(r);
     const v = classifyOwnership(r.labels, systemId, { claimed: claims.has(ref) });
@@ -399,7 +456,16 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
     return p;
   };
 
+  // R-4 B: the daemon-level verdict first (unchanged); the scope witnesses decide only when it is ok, and are
+  // reported with any verdict. Precedence: duplicate-identity, conflicting-installation, then scope-mismatch.
   const guard = (found = discover()): OwnershipGuard => {
+    const g = daemonGuard(found);
+    const sc = scopeWitnesses(found);
+    if (!sc) return g;
+    return g.state === 'ok' ? { ...g, state: 'scope-mismatch', scope: sc } : { ...g, scope: sc };
+  };
+
+  const daemonGuard = (found: ReadonlyArray<OwnershipResource & { engine: EngineResource }>): OwnershipGuard => {
     const running = (r: OwnershipResource) => r.state === 'running';
     if (selfRole === 'tool' && ownDataVolume(found)) {
       // A tool on this installation's data volume: every running shell of this systemId, and every
@@ -494,7 +560,7 @@ export function createContainerResolver(deps: ContainerResolverDeps): ContainerR
       const change = r.class === 'owned' ? 'none' : r.engine.type === 'volume' ? 'record' : r.engine.type === 'image' ? 'relabel' : 'recreate';
       let refusal: AdoptPlanItem['refusal'];
       if (g.state !== 'ok') {
-        refusal = { code: g.state === 'duplicate-identity' ? 'runtime-duplicate-identity' : 'runtime-ownership-ambiguous',
+        refusal = { code: g.state === 'duplicate-identity' ? 'runtime-duplicate-identity' : g.state === 'scope-mismatch' ? 'runtime-scope-mismatch' : 'runtime-ownership-ambiguous',
           message: `the runtime is in ${g.state}: no ownership changes until it is resolved` };
       } else if (scopeCollisions.length && r.class !== 'owned') {
         refusal = { code: 'runtime-ownership-collision', message: `the physical scope ${scope} collides (${scopeCollisions.map((c) => c.resource.name).join(', ')}): no adoption until it is resolved` };
@@ -634,6 +700,8 @@ export interface ContainerOwnershipDeps {
   claims?: () => ReadonlySet<string>;
   /** `tool`: the caller is a one-off container on this installation's data volume (the D-4 inventory from the ctl container). */
   selfRole?: 'shell' | 'tool';
+  /** R-4 B: the deployment's scope witnesses (absent: none; see `ContainerResolverDeps.witnesses`). */
+  witnesses?: () => ScopeWitnessInput;
   /** The data dir whose persisted state is D-4 evidence (default `$AURA_DATA_DIR`, else `/data`). */
   dataDir?: () => string;
   /** GC's mutating docker (default: the docker CLI; `rm`, `network rm` only). */
@@ -648,6 +716,7 @@ export function containerOwnership(deps: ContainerOwnershipDeps): RuntimeOwnersh
     systemId: deps.systemId(), engine: engine(),
     self: deps.self ? deps.self() : selfContainerId(), claims: deps.claims?.() ?? new Set(),
     ...(deps.selfRole ? { selfRole: deps.selfRole } : {}),
+    ...(deps.witnesses ? { witnesses: deps.witnesses() } : {}),
   });
   // D-10: GC is this runtime's own member of the group (one instance per module: the orphan miss counts).
   const dataDir = () => deps.dataDir?.() ?? process.env['AURA_DATA_DIR'] ?? '/data';

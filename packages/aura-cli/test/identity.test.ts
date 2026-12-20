@@ -19,7 +19,7 @@ import {
   runnerShellUrl, shellFetch,
 } from '../src/lib/identity.js';
 import { issueSetupCode, SetupCodeRefused } from '../src/lib/setup-ticket.js';
-import { fetchWhoami, localHints, reidentifyLines } from '../src/commands/identity.js';
+import { REIDENTIFY_HOST_HINT, fetchWhoami, localHints, reidentifyLines } from '../src/commands/identity.js';
 import { notifPermission, printAccessReport } from '../src/commands/admin.js';
 import { eventKey, readAccessReport } from '../../shell/src/lib/access/report.ts';
 import { osAuthHeaders } from '../../app-sdk/src/os-auth.ts';
@@ -392,4 +392,14 @@ test('reidentify prints categories and counts, never a value', () => {
   assert.ok(lines.includes('re-sealed infra-validated: rekeyed 1, unverified (kept untrusted) 0'));
   assert.ok(lines.includes('Context values: re-sealed 4, unopened (kept) 1'));
   assert.ok(lines.includes('invalidated: login-sessions 2, client-sessions 1, api-keys 1, approvals-in-flight 0, setup-tickets 0, lifecycle-tokens 1'));
+});
+
+test('R-4: the reidentify host hint names a one-off container with the shell stopped and the redeclare step, never the legacy aura-shell', () => {
+  assert.doesNotMatch(REIDENTIFY_HOST_HINT, /docker exec -it aura-shell/);
+  assert.match(REIDENTIFY_HOST_HINT, /shell stopped/);
+  assert.match(REIDENTIFY_HOST_HINT, /one-off container/);
+  assert.match(REIDENTIFY_HOST_HINT, /release-ctl\.sh env --redeclare/);
+  assert.match(REIDENTIFY_HOST_HINT, /identity-env\.sh --redeclare-from/);
+  assert.match(REIDENTIFY_HOST_HINT, /shell image \(aura-<scope>-shell/);
+  assert.match(REIDENTIFY_HOST_HINT, /AURA_APP_DATA_VOLUME=<the copy's data volume> release-ctl\.sh env --redeclare/);
 });

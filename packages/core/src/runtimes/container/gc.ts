@@ -101,7 +101,7 @@ export function containerGc(deps: ContainerGcDeps): { gc: NonNullable<RuntimeOwn
         const opts: GcPlanOptions = { misses, now: deps.now ? deps.now() : Date.now() };
         const plan = res.gcPlan(req, found, opts);
         if (plan.guard !== 'ok') {
-          return { ...base, planId: plan.planId, guard: plan.guard, items: [], refused: { code: plan.guard === 'duplicate-identity' ? 'runtime-duplicate-identity' : 'runtime-ownership-ambiguous', message: `the runtime is in ${plan.guard}: nothing is collected` } };
+          return { ...base, planId: plan.planId, guard: plan.guard, items: [], refused: { code: plan.guard === 'duplicate-identity' ? 'runtime-duplicate-identity' : plan.guard === 'scope-mismatch' ? 'runtime-scope-mismatch' : 'runtime-ownership-ambiguous', message: `the runtime is in ${plan.guard}: nothing is collected` } };
         }
         if (req.planId !== undefined && req.planId !== plan.planId) {
           return { ...base, planId: plan.planId, guard: plan.guard, items: [], refused: { code: 'runtime-gc-plan-changed', message: `the resources changed since plan ${req.planId}: preview again (aura runtime gc --dry-run)` } };

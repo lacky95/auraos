@@ -30,7 +30,7 @@ import { containerEndpoints } from './endpoints.js';
 import { containerSidecars } from './sidecars.js';
 import { containerMounts } from './mounts.js';
 import { validateLimits } from './limits.js';
-import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine } from './ownership.js';
+import { containerOwnership, deriveScope, selfContainerId, type OwnershipEngine, type ScopeWitnessInput } from './ownership.js';
 import { resolveMasterTarget } from './master.js';
 import { createContainerGuard, type GuardAudit } from './guard.js';
 import { localSystemId } from '../../system/systemIdentity.js';
@@ -63,6 +63,11 @@ export interface ContainerRuntimeDeps {
   dataDir?: string;
   /** D121 O4: records the guard's transitions (`runtime.duplicate-identity.{detected,cleared}`); the composition's audit port. */
   audit?: GuardAudit;
+  /**
+   * R-4 B (I3): the deployment's scope witnesses the guard and the ownership reports check (the composition
+   * hands in `scopeWitnessesFromEnv(process.env)`). Absent: no scope check (tests, tools: unchanged behaviour).
+   */
+  scopeWitnesses?: () => ScopeWitnessInput;
 }
 
 /**
@@ -99,8 +104,12 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
   const selfId = () => (self === undefined ? (self = deps.selfContainerId ? deps.selfContainerId() : selfContainerId()) : self);
   const guard = createContainerGuard({
     systemId, self: selfId,
-    ...(deps.ownershipEngine ? { candidates: async () => deps.ownershipEngine!.list('container').filter((r) => r.state === 'running') } : {}),
+    ...(deps.ownershipEngine ? {
+      candidates: async () => deps.ownershipEngine!.list('container').filter((r) => r.state === 'running'),
+      inspect: async (type: 'container' | 'volume', id: string) => deps.ownershipEngine!.inspect(type, id),
+    } : {}),
     ...(deps.audit ? { audit: deps.audit } : {}),
+    ...(deps.scopeWitnesses ? { witnesses: deps.scopeWitnesses } : {}),
   });
   const gate = () => guard.assertMutable();
   let clearTicks = 0;
@@ -293,6 +302,7 @@ export function containerRuntime(runner: ContainerRunnerSurface, deps: Container
         systemId,
         ...(deps.ownershipEngine ? { engine: deps.ownershipEngine } : {}),
         self: selfId,
+        ...(deps.scopeWitnesses ? { witnesses: deps.scopeWitnesses } : {}),
       }),
       // D121 F6: a guard that blocked at boot (or later) and clears on a tick joins this installation's networks then,
       // before the reconciler adopts Terminals the shell could not reach otherwise (init's join was skipped). Idempotent.
