@@ -223,6 +223,15 @@ test('release-ctl env --redeclare: only this ctl container (hostname = its id) i
   assert.match(rl.stderr, /activation-busy/);
   assert.equal(l.read(), l.envText);
   spawnSync('rm', [lockFile]);
+  // a refusal (exit 3, and a failing docker list, exit 1) releases the lock too: the original stays switchable
+  let rr = l.run(REDECLARE, { FAKE_NETS_PREV: `aura-${OLD_SC}-net\n` });
+  assert.equal(rr.status, 3, rr.stderr);
+  assert.match(rr.stderr, /may be the ORIGINAL/);
+  assert.equal(existsSync(lockFile), false, 'no lock left after an exit-3 refusal');
+  rr = l.run(REDECLARE, { FAKE_FAIL_LS: '1' });
+  assert.equal(rr.status, 1, rr.stderr);
+  assert.equal(existsSync(lockFile), false, 'no lock left after an exit-1 refusal');
+  assert.equal(l.read(), l.envText);
   assert.equal(l.run(REDECLARE).status, 0, 'the lock is released after a redeclare');
   assert.equal(existsSync(lockFile), false);
 });

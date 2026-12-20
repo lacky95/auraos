@@ -121,7 +121,13 @@ const flags = new Set(rest.filter((a) => a.startsWith('--') && !a.includes('='))
 const values = Object.fromEntries(rest.filter((a) => a.startsWith('--') && a.includes('=')).map((a) => [a.slice(2, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
 const args = rest.filter((a) => !a.startsWith('--'));
 
-const die = (code, msg) => { console.error(`release-ctl: ${msg}`); process.exit(code); };
+/** A refusal while a lock is held is thrown (`dieThrows`) and reported after the lock is released: process.exit skips `finally`. */
+class Refusal extends Error { constructor(code, msg) { super(msg); this.exitCode = code; } }
+let dieThrows = false;
+const die = (code, msg) => {
+  if (dieThrows) throw new Refusal(code, msg);
+  console.error(`release-ctl: ${msg}`); process.exit(code);
+};
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 const record = (id) => readJson(join(L.release(id), RELEASE_RECORD));
 const complete = (id) => existsSync(join(L.release(id), COMPLETE_MARKER)) && record(id) !== null;
@@ -280,7 +286,12 @@ function redeclare() {
   let lock;
   try { lock = acquireLock(L.lock, { jobId, by: 'release-ctl.redeclare', autoHeartbeat: false }); }
   catch (e) { if (e instanceof LockError) die(2, e.message); throw e; }
-  try { redeclareLocked(opt); } finally { lock.release(); }
+  let refusal = null;
+  dieThrows = true;
+  try { redeclareLocked(opt); }
+  catch (e) { if (e instanceof Refusal) refusal = e; else throw e; }
+  finally { dieThrows = false; lock.release(); }
+  if (refusal) die(refusal.exitCode, refusal.message);
 }
 function redeclareLocked(opt) {
   const sys = readJson(join(DATA, 'aura', 'system.json'));
