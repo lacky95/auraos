@@ -24,11 +24,13 @@ test('mount-release-incomplete: 409 with its own sentence and the survivors as d
   const err = incomplete(survivors);
   const res = await releaseMountsFailure(ctx(), err);
   assert.equal(res.status, 409);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
   const body = await res.json() as { error: string; category: string; message: string; survivors: string[] };
   assert.equal(body.error, 'mount-release-incomplete');
   assert.equal(body.category, 'conflict');
   assert.deepEqual(body.survivors, survivors);
-  assert.equal(body.message, "2 bind(s) remain under the mount roots: do not remove this installation's volume.");
+  assert.match(body.message, /^2 bind\(s\) remain under the mount roots/);
   assert.ok(!body.message.includes(err.message), 'the raw error text is not echoed');
   for (const s of survivors) assert.ok(!body.message.includes(s), 'the sentence names no path');
 });

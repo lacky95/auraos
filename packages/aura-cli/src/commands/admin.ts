@@ -258,7 +258,17 @@ export function registerAdmin(program: Command): void {
     .command('release-mounts')
     .description('Before this installation is removed (a wipe, an uninstall of AuraOS): detach every cross-app bind under the mount roots and verify none remains. Run it while the shell is up, before its containers and volume are removed; never for a restart (running apps lose their mounts, and the shell makes none again until it restarts). Fails, naming them, when binds survive: do not remove the volume then. It covers only the binds under aura/mounts and the legacy .mnt roots: the host-side check for mounts under the volume before removing it stays authoritative. From the System Terminal it needs the owner\'s password.')
     .action(async () => {
-      const r = await api.post<{ released: string[] }>('/api/admin/release-mounts', {});
+      let r: { released: string[] };
+      try {
+        r = await api.post<{ released: string[] }>('/api/admin/release-mounts', {});
+      } catch (err) {
+        // 409 mount-release-incomplete: name every surviving bind (the shell lists them as data, never in its sentence).
+        const e = err as ShellError;
+        const survivors = e.status === 409 && e.data?.error === 'mount-release-incomplete' && Array.isArray(e.data.survivors)
+          ? (e.data.survivors as unknown[]).filter((x): x is string => typeof x === 'string') : null;
+        if (survivors) fail([`${e.data?.message ?? 'binds remain under the mount roots'}`, ...survivors.map((m) => `  ${m}`)].join('\n'), e.exitCode ?? 1);
+        throw err;
+      }
       ok(r.released.length ? `released ${r.released.length} bind(s); none remain` : 'no binds under the mount roots');
     });
 
