@@ -4,7 +4,8 @@
 // event naming the keys; a change by hand is detected like one by the command; nothing invalid is written.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 import { join } from 'node:path';
 import { ROOT, throwawayKey, tmp, write } from './release-fixtures.mjs';
 
@@ -144,4 +145,49 @@ test('a shrunk keys.log is read from the start and flagged', () => {
   const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
   assert.equal(ev[0].action, 'release.trusted-keys');
   assert.equal(ev[0].detail.logTruncated, true);
+});
+
+test('trustKey never stores a private key, and writes the canonical public key (not the text as given)', () => {
+  const { data } = setup();
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const priv = privateKey.export({ type: 'pkcs8', format: 'pem' });
+  assert.throws(() => A.trustKey(data, { pem: priv }), /PRIVATE/);
+  assert.equal(existsSync(LAYOUT.layout(data).trustedKeys), false);
+  const pub = publicKey.export({ type: 'spki', format: 'pem' });
+  const t = A.trustKey(data, { pem: `junk before\n${pub}junk after\n` });
+  assert.equal(readFileSync(join(LAYOUT.layout(data).trustedKeys, t.file), 'utf8'), pub);
+});
+
+test('trustKey refuses a key the running release revoked (os/release-keys/revoked.txt)', () => {
+  const { data, tree } = setup();
+  const kc = throwawayKey();
+  write(tree, 'os/release-keys/revoked.txt', `${kc.keyId}\n`);
+  assert.throws(() => A.trustKey(data, { pem: kc.pem, trustedTree: tree }), /revoked/);
+});
+
+test('keys.log: only whole lines, known fields, at most 50 entries per row (the rest counted)', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const f = LAYOUT.layout(data).keysLog;
+  let text = '';
+  for (let i = 0; i < 60; i++) text += `${JSON.stringify({ at: 'x', op: 'trust-key', by: 'h'.repeat(500), nested: { a: { b: { c: 1 } } } })}\n`;
+  writeFileSync(f, `${text}{"op":"partial`);
+  const ev = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.equal(ev[0].detail.hostCommands.length, 50);
+  assert.equal(ev[0].detail.moreHostCommands, 10);
+  assert.equal(ev[0].detail.hostCommands[0].by.length, 200);
+  assert.equal('nested' in ev[0].detail.hostCommands[0], false);
+  appendFileSync(f, '"}\n');
+  const ev2 = audit(data, { trustedTree: tree, releaseId: 'r1' });
+  assert.equal(ev2[0].detail.hostCommands.length, 1, 'the partial line is read once it is complete');
+});
+
+test('the record keeps the recent events (they survive a data restore of the audit stream)', () => {
+  const { data, tree } = setup();
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const kc = throwawayKey();
+  A.trustKey(data, { pem: kc.pem });
+  audit(data, { trustedTree: tree, releaseId: 'r1' });
+  const rec = JSON.parse(readFileSync(LAYOUT.layout(data).keyAudit, 'utf8'));
+  assert.deepEqual(rec.recent.map((e) => e.action), ['release.keys-baseline', 'release.trusted-keys']);
 });

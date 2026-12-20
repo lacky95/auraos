@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import {
-  auditKeySet, getStatus, postActivate, postBuild, reportReleaseJobs, type ActivationModule, type ReleaseAdminDeps,
+  auditKeySet, getStatus, postActivate, postBuild, postConvert, postRollback, releaseActivator, reportReleaseJobs, resetKeyAuditBackoff, type ActivationModule, type ReleaseAdminDeps,
 } from '../src/lib/release/releaseAdmin.ts';
 import type { OwnerActor } from '../src/lib/approvals/admin.ts';
 
@@ -25,6 +25,7 @@ const pem = (): string => generateKeyPairSync('ed25519').publicKey.export({ type
 interface Fake { deps: ReleaseAdminDeps; rows: Array<{ action: string; detail?: Record<string, unknown> }>; ownerAudits: string[]; builds: number; data: string; failAudit: boolean }
 
 function fake(o: { recordAudit?: boolean } = {}): Fake {
+  resetKeyAuditBackoff();
   const data = mkdtempSync(join(tmpdir(), 'aura-keyaudit-'));
   const tree = join(data, 'releases', AID);
   mkdirSync(join(tree, 'os/release-keys'), { recursive: true });
@@ -33,6 +34,7 @@ function fake(o: { recordAudit?: boolean } = {}): Fake {
   mkdirSync(join(data, 'aura/release'), { recursive: true });
   writeFileSync(join(data, 'aura/release/pointer.json'), JSON.stringify({ v: 1, current: AID, previous: null, switchedAt: 'x', jobId: JOB }));
   writeFileSync(join(data, 'aura/release/source.json'), JSON.stringify({ url: 'file:///src' }));
+  process.env['AURA_DATA_DIR'] = data; // postBuild reads source.json through core releasePaths.dataLayout()
   const f: Fake = { rows: [], ownerAudits: [], builds: 0, data, failAudit: false, deps: null as unknown as ReleaseAdminDeps };
   const actor: OwnerActor = { by: { kind: 'user', userId: 'default' } as never, detail: {} };
   const principal: CallerPrincipal = { kind: 'operator', verification: 'verified' } as never;
@@ -126,4 +128,34 @@ test('concurrent callers audit one change once; without recordAudit (or an older
   old.deps.activation = async () => olderModule as ActivationModule;
   assert.equal(await auditKeySet(old.deps), 0);
   assert.equal(old.rows.length, 0);
+});
+
+test('rollback audits without refusing (recovery path); convert and the system-patch activation refuse an unaudited change', async () => {
+  const f = fake();
+  await auditKeySet(f.deps);
+  A.trustKey(f.data, { pem: pem() });
+  f.failAudit = true;
+  const conv = await postConvert(ctx, { ...f.deps, trustedTree: () => null }, { clean: true, head: 'h'.repeat(40) }, 'desktop');
+  assert.equal(conv.status, 503);
+  const pa = await releaseActivator(f.deps).activate({ releaseId: AID, when: 'next-start' } as never);
+  assert.equal(pa.ok, false);
+  assert.match(String((pa as { reason?: string }).reason), /audited/);
+  const rb = await postRollback(ctx, f.deps, {});
+  assert.notEqual(rb.status, 503, 'a rollback is never refused for the audit');
+  f.failAudit = false;
+  await auditKeySet(f.deps, { strict: true });
+  const row = f.rows.find((x) => x.action === 'release.trusted-keys');
+  assert.ok(row, 'the change is audited once the store is back');
+  assert.equal(typeof row!.detail!['plan'], 'string', 'each row names its plan');
+});
+
+test('after a failure, status reads back off (no row per poll); a strict caller still audits', async () => {
+  const f = fake();
+  await auditKeySet(f.deps);
+  A.trustKey(f.data, { pem: pem() });
+  f.failAudit = true;
+  assert.equal(await auditKeySet(f.deps), 0);
+  f.failAudit = false;
+  assert.equal(await auditKeySet(f.deps), 0, 'backing off');
+  assert.equal(await auditKeySet(f.deps, { strict: true }), 1);
 });

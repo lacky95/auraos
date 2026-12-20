@@ -212,19 +212,34 @@ export function keyDirDiff(prev, next) {
   return d;
 }
 
+/** keys.log lines carried by one audit row (the rest are counted as `more`), and the fields kept of each. */
+const KEYS_LOG_MAX = 50;
+const KEYS_LOG_FIELDS = ['at', 'op', 'keyId', 'fingerprint', 'file', 'already', 'by', 'reason'];
+/** Audit events kept in keys-audited.json (aura/release/ is outside the data snapshot: they survive a data restore). */
+const KEY_AUDIT_RECENT = 50;
+
 /** The host key commands appended since `offset` (keys.log, JSON lines; a shrunk log is read from the start). */
 export function keysLogSince(dataRoot, offset = 0) {
   const f = layout(dataRoot).keysLog;
   if (!existsSync(f)) return { entries: [], size: 0, truncated: offset > 0 };
-  const buf = readFileSync(f);
+  const all = readFileSync(f);
+  // Whole lines only: a line being appended right now is read at the next audit.
+  const buf = all.subarray(0, all.lastIndexOf(0x0a) + 1);
   const truncated = buf.length < offset;
   const from = truncated ? 0 : offset;
   const entries = [];
+  let more = 0;
+  const str = (v) => (v === undefined || v === null ? null : typeof v === 'boolean' ? v : String(v).slice(0, 200));
   for (const line of buf.subarray(from).toString('utf8').split('\n')) {
     if (!line.trim()) continue;
-    try { entries.push(JSON.parse(line)); } catch { entries.push({ unparsed: line.slice(0, 200) }); }
+    if (entries.length >= KEYS_LOG_MAX) { more++; continue; }
+    let e;
+    try { e = JSON.parse(line); } catch { e = null; }
+    entries.push(e && typeof e === 'object'
+      ? Object.fromEntries(KEYS_LOG_FIELDS.filter((k) => k in e).map((k) => [k, str(e[k])]))
+      : { unparsed: line.slice(0, 200) });
   }
-  return { entries, size: buf.length, truncated };
+  return { entries, more, size: buf.length, truncated };
 }
 
 /**
@@ -245,7 +260,9 @@ export function keyAuditPlan(dataRoot, { trustedTree, releaseId = null, now = ne
   const record = { v: 1, at: nowIso(now), ...state, logSize: log.size };
   const view = (s) => ({ keys: s.keys.map((k) => k.keyId), revoked: s.revoked, ...(s.invalid.length ? { invalid: s.invalid } : {}) });
   if (!prev || prev.v !== 1) {
-    return { events: [{ action: 'release.keys-baseline', detail: { release: releaseId, releaseKeys: view(state.release), operatorKeys: view(state.operator), ...(log.entries.length ? { hostCommands: log.entries } : {}) } }], record };
+    const events = [{ action: 'release.keys-baseline', detail: { release: releaseId, releaseKeys: view(state.release), operatorKeys: view(state.operator), ...(log.entries.length ? { hostCommands: log.entries } : {}) } }];
+    record.recent = events.map((e) => ({ at: record.at, ...e }));
+    return { events, record };
   }
   const events = [];
   const rel = keyDirDiff(prev.release, state.release);
@@ -256,8 +273,11 @@ export function keyAuditPlan(dataRoot, { trustedTree, releaseId = null, now = ne
   const op = keyDirDiff(prev.operator, state.operator);
   if (op.changed || log.entries.length || log.truncated) {
     const { changed, ...d } = op;
-    events.push({ action: 'release.trusted-keys', detail: { source: 'host (aura/release/trusted-keys)', ...d, keys: view(state.operator).keys, revokedNow: state.operator.revoked, hostCommands: log.entries, ...(log.truncated ? { logTruncated: true } : {}) } });
+    events.push({ action: 'release.trusted-keys', detail: { source: 'host (aura/release/trusted-keys)', ...d, keys: view(state.operator).keys, revokedNow: state.operator.revoked, hostCommands: log.entries, ...(log.more ? { moreHostCommands: log.more } : {}), ...(log.truncated ? { logTruncated: true } : {}) } });
   }
+  // The recent events stay in the record too: a data restore (rollback --restore-data) rolls the audit stream back
+  // with kv/, but not aura/release/, so the record keeps what the restored stream lost (forensics; never re-audited).
+  record.recent = [...(Array.isArray(prev.recent) ? prev.recent : []), ...events.map((e) => ({ at: record.at, ...e }))].slice(-KEY_AUDIT_RECENT);
   return { events, record };
 }
 
@@ -273,14 +293,17 @@ export function writeKeyAuditRecord(dataRoot, record) {
  * activation or status read). `pem` is checked to be an Ed25519 public key first (nothing invalid
  * is ever written); a revoke takes a key id or fingerprint.
  */
-export function trustKey(dataRoot, { pem, by = 'host', reason = null, now = new Date() }) {
+export function trustKey(dataRoot, { pem, by = 'host', reason = null, trustedTree = null, now = new Date() }) {
+  // Never a private key (createPublicKey derives a public key from one): the signing key must not land on the data volume.
+  if (/PRIVATE KEY/.test(String(pem))) refuse('bad-key', 'this is a PRIVATE key: give the public key (*.pub) only; nothing was written');
   const k = parsePublicKey(pem);
   const L = layout(dataRoot);
-  const rev = existsSync(join(L.trustedKeys, 'revoked.txt')) ? parseRevoked(readFileSync(join(L.trustedKeys, 'revoked.txt'), 'utf8')) : new Set();
-  if (rev.has(k.keyId)) refuse('key-revoked', `key ${k.keyId} is revoked on this install: a revoked key is never trusted again`);
+  const st = trustState(dataRoot, trustedTree);
+  if (st.operator.revoked.includes(k.keyId) || st.release.revoked.includes(k.keyId)) refuse('key-revoked', `key ${k.keyId} is revoked on this install: a revoked key is never trusted again`);
   mkdirSync(L.trustedKeys, { recursive: true });
   const file = `operator-${k.keyId}.pub`;
-  writeFileDurable(join(L.trustedKeys, file), `${String(pem).trim()}\n`);
+  // The canonical SPKI form, never the text as given.
+  writeFileDurable(join(L.trustedKeys, file), String(k.key.export({ type: 'spki', format: 'pem' })));
   appendKeysLog(dataRoot, { at: nowIso(now), op: 'trust-key', keyId: k.keyId, fingerprint: k.fingerprint, file, by, reason });
   return { keyId: k.keyId, fingerprint: k.fingerprint, file };
 }

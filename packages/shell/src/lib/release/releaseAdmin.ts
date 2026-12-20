@@ -161,30 +161,42 @@ export function heldState(deps: Pick<ReleaseAdminDeps, 'updater'>, marker: core.
 export class KeyAuditError extends Error {}
 
 let keyAuditChain: Promise<unknown> = Promise.resolve();
+/** After a failed audit the non-strict callers (status reads) wait this long: no row per poll while the record cannot be written. */
+const KEY_AUDIT_BACKOFF_MS = 60_000;
+let keyAuditFailedAt = 0;
+/** Tests: forget a previous failure (the back-off is process state). */
+export function resetKeyAuditBackoff(): void { keyAuditFailedAt = 0; }
 
 /**
  * Every change of the release trust set is audited (os/release/activate.mjs keyAuditPlan): a release that
  * brings other os/release-keys (release.keys-changed), a change of aura/release/trusted-keys by the host
  * command or by hand (release.trusted-keys), the first set found (release.keys-baseline). Runs at boot, on
  * a status read, and before a build or an activation uses the set (strict there: an unaudited change is
- * never used; the record advances only after the rows are written, so a failure re-audits, never loses one).
- * Serialized: two concurrent callers never audit the same change twice. Returns the number of rows written.
+ * not used; the record advances only after the rows are written, so a failure re-audits, never loses one).
+ * Serialized: two concurrent callers never audit the same change twice. A failure part-way can repeat a row at
+ * the retry (same `plan` id in its detail: a duplicate, never a gap). Not atomic with its use: a host change
+ * between this audit and the build's own read of the set is audited at the next call (accepted for Alpha).
+ * Returns the number of rows written.
  */
 export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false }: { strict?: boolean } = {}): Promise<number> {
   const run = async (): Promise<number> => {
     if (!deps.recordAudit) return 0;
+    if (!strict && keyAuditFailedAt && Date.now() - keyAuditFailedAt < KEY_AUDIT_BACKOFF_MS) return 0;
     const act = await deps.activation();
     if (!act.keyAuditPlan || !act.writeKeyAuditRecord) return 0;
     const tree = deps.trustedTree();
     const releaseId = tree ? act.status(deps.dataDir).pointer?.current ?? null : null;
     const plan = act.keyAuditPlan(deps.dataDir, { trustedTree: tree, releaseId });
-    for (const e of plan.events) await deps.recordAudit(e.action, { target: 'system', detail: e.detail });
+    const planId = (plan.record as { at?: string } | null)?.at ?? null;
+    for (const e of plan.events) await deps.recordAudit(e.action, { target: 'system', detail: { ...e.detail, plan: planId } });
     act.writeKeyAuditRecord(deps.dataDir, plan.record);
+    keyAuditFailedAt = 0;
     return plan.events.length;
   };
   const p = keyAuditChain.then(run, run);
   keyAuditChain = p.catch(() => undefined);
   try { return await p; } catch (err) {
+    keyAuditFailedAt = Date.now();
     if (strict) throw new KeyAuditError(`the release key set could not be audited: ${(err as Error).message}`);
     console.warn(`[release] key-set audit failed: ${(err as Error).message}`);
     return 0;
@@ -364,6 +376,8 @@ async function restoreAfterWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, r: { fr
 export async function postRollback(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { restoreData?: unknown; confirmInsecure?: unknown }): Promise<Response> {
   const dev = developer(deps); if (dev) return dev;
   const t = trusted(deps); if (t instanceof Response) return t;
+  // R-2 K1: not strict here: a rollback is the recovery path and must work while the audit store is down.
+  await auditKeySet(deps);
   const act = await deps.activation();
   let target: { from: string; to: string };
   // After an automatic rollback after writes (the release already went back, data kept), the owner's remaining choice
@@ -484,6 +498,8 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   }
   const refused = convertSourceRefused(deps, tree.head);
   if (refused) return refused;
+  const unaudited = await keyAuditRefusal(deps);
+  if (unaudited) return unaudited;
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', level: 'fresh',
     payload: { op: 'system-mode.convert', head: tree.head, composition },
@@ -594,6 +610,8 @@ export function releaseActivator(deps: ReleaseAdminDeps): ReleaseActivation {
       if (deps.developerMode()) return { ok: false, reason: DEVELOPER_MODE_RELEASE };
       const t = deps.trustedTree();
       if (!t) return { ok: false, reason: 'this install does not run from a release' };
+      const unaudited = await keyAuditRefusal(deps);
+      if (unaudited) return { ok: false, reason: ((await unaudited.json()) as { message: string }).message };
       const act = await deps.activation();
       const pre = act.preflight(deps.dataDir, { id: releaseId, trustedTree: t, channel: await deps.channel() });
       // A system-patch release is locally modified by design: the channel rule is the base release's (7b binds it).

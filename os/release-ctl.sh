@@ -38,7 +38,8 @@
 #                              Both append a line to aura/release/keys.log (operator: $AURA_OPERATOR, else
 #                              $SUDO_USER/$USER, else "host"); the shell audits every key-set change
 #                              (release.trusted-keys, release.keys-changed) at its next boot, build,
-#                              activation or status read, also a change made by hand.
+#                              activation or status read, also a change made by hand. (rollback/use above
+#                              switch the release, and with it os/release-keys: audited at that boot.)
 #
 # A switch takes the one activation lock (os/release/lock.mjs: refused while a
 # build or activation runs), rewrites pointer.json durably (current ↔ previous),
@@ -106,7 +107,7 @@ const NO_PROOT_FILE = 'docker-compose.no-proot.yml';
 const [cmd, ...rest] = process.argv.slice(2);
 const flags = new Set(rest.filter((a) => a.startsWith('--') && !a.includes('=')));
 const values = Object.fromEntries(rest.filter((a) => a.startsWith('--') && a.includes('=')).map((a) => [a.slice(2, a.indexOf('=')), a.slice(a.indexOf('=') + 1)]));
-const args = rest.filter((a) => !a.startsWith('--') || a === '-');
+const args = rest.filter((a) => !a.startsWith('--'));
 
 const die = (code, msg) => { console.error(`release-ctl: ${msg}`); process.exit(code); };
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
@@ -348,11 +349,14 @@ switch (cmd) {
   case 'revoke-key': {
     const by = process.env.AURA_OPERATOR || process.env.SUDO_USER || process.env.USER || 'host';
     const reason = values.reason ?? null;
+    const unknown = rest.filter((a) => a.startsWith('--') && !a.startsWith('--reason='));
+    if (unknown.length || args.length !== 1) die(64, `${cmd}: one ${cmd === 'trust-key' ? 'key file (or -)' : 'key id'} and only --reason=TEXT (got ${rest.join(' ')})`);
     if (!args[0]) die(64, `usage: release-ctl.sh ${cmd} ${cmd === 'trust-key' ? '<file.pub|->' : '<keyId|fingerprint>'} [--reason=TEXT]`);
     try {
       if (cmd === 'trust-key') {
         const pem = readFileSync(args[0] === '-' ? 0 : args[0], 'utf8');
-        const k = trustKey(DATA, { pem, by, reason });
+        const cur = readJson(L.pointer)?.current ?? null;
+        const k = trustKey(DATA, { pem, by, reason, trustedTree: cur && complete(cur) ? L.release(cur) : null });
         console.log(`release-ctl: trust-key: ${k.keyId} trusted (aura/release/trusted-keys/${k.file}); audited by the shell as release.trusted-keys`);
       } else {
         const r = revokeKey(DATA, { ref: args[0], by, reason });
