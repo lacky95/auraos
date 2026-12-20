@@ -217,8 +217,11 @@ test('D121 F1 (C18 P2): per-app volume order: owned scoped, else owned/claimed l
     (e) => e.name === 'RuntimeOwnershipError' && e.code === code && e.runtime === 'container' && e.resource?.kind === 'volume' && /aura runtime/.test(e.hint));
   refused(found('unowned'), 'runtime-ownership-ambiguous');
   refused(found('absent', 'unowned'), 'runtime-ownership-ambiguous');
-  assert.equal(perAppVolumeSource(found('owned', 'unowned'), 'box'), 'aura-io.test.app-data', 'F1 step 2: an owned legacy volume, even beside an unowned scoped one');
+  refused(found('owned', 'unowned'), 'runtime-ownership-ambiguous'); // F2: an unowned scoped volume refuses, even beside an owned legacy one
   refused(found('unowned', 'absent', { legacy: { class: 'foreign', reason: 'other-system', systemId: '99999999-2222-4333-8444-555555555555' } }), 'runtime-ownership-foreign');
+  // The other installation's systemId is logged for the operator, never shown to the app.
+  assert.throws(() => perAppVolumeSource(found('unowned', 'absent', { legacy: { class: 'foreign', reason: 'other-system', systemId: '99999999-2222-4333-8444-555555555555' } }), 'box'),
+    (e) => !JSON.stringify({ m: e.message, h: e.hint, r: e.resource }).includes('99999999') && e.resource.systemId === undefined);
   // Through the resolver: the template-named sidecar refuses; nothing silently falls back to the subpath.
   assert.throws(() => resolveSidecarSpec({ template: 'box' }, ctx({ perAppVolume: (n) => (n === 'aura-io.test.app-data' ? found('unowned') : undefined) })),
     (e) => e.code === 'runtime-ownership-ambiguous' && /aura runtime adopt/.test(e.hint));

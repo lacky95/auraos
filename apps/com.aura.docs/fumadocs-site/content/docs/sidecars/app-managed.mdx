@@ -31,7 +31,7 @@ work any more either.
 
 Apps that used the docker mode moved to the OS path in AuraOS 0.0.60 and
 kept their data: the OS uses an existing `aura-<appId>-<volume>`
-volume this installation owns (or its D121 scoped copy) for the template-named
+volume this installation owns (or its scoped `aura-<scope>-…` name) for the template-named
 sidecar ([lookup order](/docs/sidecars/templates)), and their first OS start took over
 the container they had run themselves (`takeover`).
 

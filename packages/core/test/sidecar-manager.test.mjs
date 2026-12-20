@@ -47,7 +47,10 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
     if (verb === 'volume') {
       // `volume inspect --format {{json .Labels}} <name>`: the volumes given (name → labels; null: no labels).
       const name = args.at(-1);
-      if (args[1] === 'inspect' && name in volumes) reply(cb, 0, `${JSON.stringify(volumes[name])}\n`);
+      const v = volumes[name];
+      if (args[1] === 'inspect' && v?.__daemonError) reply(cb, 1, '', v.__daemonError);
+      else if (args[1] === 'inspect' && v?.__raw !== undefined) reply(cb, 0, v.__raw);
+      else if (args[1] === 'inspect' && name in volumes) reply(cb, 0, `${JSON.stringify(v)}\n`);
       else reply(cb, 1, '', `Error response from daemon: get ${name}: no such volume`);
     }
     else if (verb === 'image') {
@@ -936,4 +939,27 @@ test('P2: a suffixed sidecar never looks at the per-app volumes (subpath, no pro
   const { mgr } = fixture(t);
   await mgr.spawn(INST, { template: 'box', suffix: 'a1' }, { instanceId: INST });
   assert.equal(d.calls.some((a) => a[0] === 'volume'), false);
+});
+
+test('P2: a daemon failure on the volume probe refuses (runtime-unreachable), never reads as absent, nothing runs', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [SCOPED_VOL]: { __daemonError: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' } });
+  await assert.rejects(spawn(), (e) => e?.name === 'RuntimeUnavailableError' && e.code === 'runtime-unreachable' && !/docker\.sock/.test(e.message));
+  assert.equal(d.calls.some((a) => a[0] === 'create' || a[0] === 'run'), false, 'no subpath fallback, no run');
+});
+
+test('P2: unreadable volume labels refuse as ambiguous', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [LEGACY_VOL]: { __raw: 'not json{' } });
+  await assert.rejects(spawn(), refusedWith('runtime-ownership-ambiguous', /unreadable-labels/));
+  assert.equal(d.calls.some((a) => a[0] === 'create'), false);
+});
+
+test('P2: an unowned scoped volume refuses even beside an owned legacy volume (F2)', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [SCOPED_VOL]: null, [LEGACY_VOL]: volLabels(SID) });
+  await assert.rejects(spawn(), refusedWith('runtime-ownership-ambiguous', new RegExp(SCOPED_VOL)));
+  assert.equal(d.calls.some((a) => a[0] === 'create'), false);
+});
+
+test("P2: a foreign refusal never shows the other installation's systemId to the app", async (t) => {
+  const { spawn } = await spawnBox(t, { [LEGACY_VOL]: volLabels(OTHER) });
+  await assert.rejects(spawn(), (e) => e.code === 'runtime-ownership-foreign' && !JSON.stringify({ m: e.message, h: e.hint, r: e.resource }).includes(OTHER));
 });

@@ -49,7 +49,7 @@ import { systemTreeMount, systemTreeNodeModules } from '../spawn/systemTreeArgs.
 import { envFileLines, withEnvFile } from './envFile.js';
 import { OWNERSHIP_PS_COLUMNS, labelArgs, ownedFilterArgs, volumeName } from './names.js';
 import { OWNERSHIP_KEYS, ASSOCIATION_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type RuntimeResourceKind } from '../ownership.js';
-import { RuntimeOwnershipError } from '../types.js';
+import { RuntimeOwnershipError, RuntimeUnavailableError } from '../types.js';
 import { deriveScope } from './ownership.js';
 
 /** What the sidecar mechanism needs of the container runner. */
@@ -396,8 +396,10 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: {
         const r = await docker(['volume', 'inspect', '--format', '{{json .Labels}}', name]);
         if (r.code !== 0) {
           if (/no such volume/i.test(r.stderr + r.stdout)) return { name, state: 'absent' };
-          // Unreadable is never absent: absent would fall back to an empty subpath over existing data.
-          throw new Error(`docker volume inspect ${name} failed: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+          // Unreadable is never absent: absent would fall back to an empty subpath over existing data. The daemon's
+          // words go to the log only (they may name host paths); the caller gets a runtime-unavailable refusal.
+          console.warn(`[sidecars] docker volume inspect ${name} failed: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+          throw new RuntimeUnavailableError('runtime-unreachable', 'container', `the container runtime could not read the volume ${name}: the sidecar is not started`);
         }
         let labels: Record<string, string> = {};
         try { labels = (JSON.parse(r.stdout.trim() || 'null') as Record<string, string> | null) ?? {}; }

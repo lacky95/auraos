@@ -327,33 +327,49 @@ export function parseSpawnRequest(body: unknown): SidecarSpawnRequest {
 
 /**
  * D121 F1 (C18 P2): which volume a template's per-app volume `aura-<appId>-<vol>` mounts, in this order:
- *   1. the installation's scoped volume (what the D121 migration copied to), when it verifies as owned;
- *   2. else the unscoped legacy volume, when it verifies as owned or is recorded in the D-6 claim;
- *   3. else, when neither exists: null, the caller's subpath `.sidecars/<owner>/<vol>` of the app data volume;
- *   4. else (a volume exists but is not this installation's): refused (D105 `runtime-ownership-ambiguous`, or
- *      `-foreign` for another installation's), never mounted and never replaced by an empty subpath.
- * The unscoped original of a migrated install is the migration's never-written rollback point: with an owned scoped
- * copy present it is not looked at. Activation of step 4 (owner acceptance pending): the operator adopts the
- * volume (`aura runtime ownership` shows it, `aura runtime adopt --legacy --preview` plans the D-6 claim; claims reach
- * the runtime through `containerSidecars({ claims })`). A softer policy (for example a warning and the subpath)
- * would replace only the final `throw` below; it must stay an explicit owner decision.
+ *   1. the installation's scoped volume `aura-<scope>-aura-<appId>-<vol>` (the D121 migration's labelled copy of a
+ *      claimed legacy volume), when it verifies as owned;
+ *   2. an unowned volume at the scoped name refuses (F2: it sits in this installation's own scope prefix, so it is
+ *      a collision or a partial copy), even when an owned legacy volume exists (review r4-p2 LOW, recorded decision);
+ *   3. else the unscoped legacy volume, when it verifies as owned or is recorded in the D-6 claim;
+ *   4. else, when neither exists: null, the caller's subpath `.sidecars/<owner>/<vol>` of the app data volume;
+ *   5. else (the legacy volume exists but is not this installation's): refused (D105 `runtime-ownership-ambiguous`,
+ *      or `-foreign` for another installation's), never mounted and never replaced by an empty subpath.
+ * Once the scoped copy exists the unscoped original is the migration's never-written rollback point and is not
+ * looked at. The D-4 inventory has no evidence for SDK-era per-app volumes (only the shell's own mounts count for
+ * volumes), so the migration neither claims nor copies them: on a migrated install such a legacy volume stays
+ * unlabelled and refuses here until the owner adopts it: `aura runtime ownership` names it, and recording a claim needs `aura runtime adopt
+ * --apply` for volumes (D121 D-6, not implemented yet: option B). Claims reach the runtime through
+ * `containerSidecars({ claims })`. Owner acceptance of the refusal is pending: a softer policy (for example a
+ * warning and the subpath) would replace only `refuse` below, and must stay an explicit owner decision.
+ * Not covered here: the volume can vanish between this probe and `docker run` (Docker then creates an empty,
+ * unlabelled one, which the next spawn refuses), and a running sidecar adopted by reconcile keeps the volume it
+ * was started with; its next spawn() resolves again and refuses before the same-hash adopt path.
  */
 export function perAppVolumeSource(found: RuntimePerAppStorage | undefined, template: string): string | null {
   if (!found) return null;
   const { scoped, legacy } = found;
   if (scoped.state === 'owned') return scoped.name;
+  if (scoped.state === 'unowned') throw refuse(found.runtime, template, scoped);
   if (legacy.state === 'owned') return legacy.name;
-  if (scoped.state === 'absent' && legacy.state === 'absent') return null;
-  const held = [scoped, legacy].find((x): x is Extract<RuntimeStorageState, { state: 'unowned' }> => x.state === 'unowned')!;
+  if (legacy.state === 'absent') return null;
+  throw refuse(found.runtime, template, legacy);
+}
+
+/**
+ * The refusal the app sees. Another installation's systemId is not the app's to know: it is logged for the
+ * operator (and `aura runtime ownership` shows it), never put in the message, hint or resource.
+ */
+function refuse(runtime: string, template: string, held: Extract<RuntimeStorageState, { state: 'unowned' }>): RuntimeOwnershipError {
   const foreign = held.class === 'foreign';
-  throw new RuntimeOwnershipError(foreign ? 'runtime-ownership-foreign' : 'runtime-ownership-ambiguous', found.runtime,
+  if (held.systemId) console.warn(`[sidecars] template '${template}': ${held.name} is labelled for installation ${held.systemId}: not mounted`);
+  return new RuntimeOwnershipError(foreign ? 'runtime-ownership-foreign' : 'runtime-ownership-ambiguous', runtime,
     `template '${template}': the per-app volume ${held.name} exists but is not verified as this installation's `
-      + `(${held.class}, ${held.reason}${held.systemId ? `, installation ${held.systemId}` : ''}); the sidecar is not started: `
-      + 'it is never mounted, and its data is never replaced by an empty volume',
+      + `(${held.class}, ${held.reason}); the sidecar is not started: it is never mounted, and its data is never replaced by an empty volume`,
     foreign
-      ? `aura runtime ownership names it; it belongs to installation ${held.systemId}: release it there, or remove it outside Aura if it is not needed`
-      : `aura runtime ownership names it; claim it with \`aura runtime adopt --legacy --preview\` (owner approval), or remove it outside Aura if it is not needed`,
-    { ref: `volume:${held.name}`, name: held.name, kind: 'volume', class: held.class, reason: held.reason, ...(held.systemId ? { systemId: held.systemId } : {}) });
+      ? 'aura runtime ownership names it; it belongs to another installation: release it there, or remove it outside Aura if it is not needed'
+      : 'aura runtime ownership names it; the owner adopts it (a volume claim needs `aura runtime adopt --apply`, not available yet) or removes it outside Aura if it is not needed',
+    { ref: `volume:${held.name}`, name: held.name, kind: 'volume', class: held.class, reason: held.reason });
 }
 
 export function resolveSidecarSpec(req: SidecarSpawnRequest, ctx: ResolveContext): ResolvedSidecarSpec {
