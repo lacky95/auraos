@@ -91,15 +91,29 @@ export interface ContainerGuardDeps {
   log?: (line: string) => void;
   /** R-4 B: the deployment's scope witnesses (absent: no scope check at all, unchanged behaviour). */
   witnesses?: () => ScopeWitnessInput;
-  /** Inspects this shell and its `/data` volume for W2/W3 when they are not among the candidates (default: docker inspect). */
+  /**
+   * Inspects this shell and its `/data` volume for W2/W3 (default: docker inspect). Null: it does not exist; a
+   * throw (any other failure) fails the check, so the last verified state stands.
+   */
   inspect?: (type: Extract<EngineType, 'container' | 'volume'>, id: string) => Promise<EngineResource | null>;
 }
 
+/**
+ * Inspects one container or volume: null only when it does not exist. Any other failure (daemon unreachable,
+ * timeout, unreadable output) throws, so the check fails and the last verified state stands: an unread witness is
+ * never taken as a passed one.
+ */
 const asyncInspect = async (type: 'container' | 'volume', id: string): Promise<EngineResource | null> => {
+  let out: string;
   try {
-    const parsed = JSON.parse(await asyncDocker(type === 'container' ? ['inspect', '--type', 'container', id] : ['volume', 'inspect', id])) as unknown[];
-    return parsed[0] ? fromInspectJson(type, parsed[0]) : null;
-  } catch { return null; }
+    out = await asyncDocker(type === 'container' ? ['inspect', '--type', 'container', id] : ['volume', 'inspect', id]);
+  } catch (err) {
+    const e = err as Error & { stderr?: string };
+    if (/no such (object|container|volume)/i.test(`${e.stderr ?? ''} ${e.message}`)) return null;
+    throw err;
+  }
+  const parsed = JSON.parse(out) as unknown[];
+  return parsed[0] ? fromInspectJson(type, parsed[0]) : null;
 };
 
 export interface ContainerGuard {
@@ -181,8 +195,11 @@ export function createContainerGuard(deps: ContainerGuardDeps): ContainerGuard {
     // The scope witnesses are audited on their own (they are reported under any state; precedence only picks the state).
     const prevScopeKey = scopeKey;
     scopeKey = sc ? JSON.stringify([sc.declared, sc.failures]) : '';
+    if (next === 'scope-mismatch' && (prev !== 'scope-mismatch' || scopeKey !== prevScopeKey)) {
+      // Also on entering it from a daemon-level state with the same failures (their audit named that state).
+      log(`[runtime:container] scope-mismatch: ${scopeMismatchRefusal(sc!).message}`);
+    }
     if (scopeKey && scopeKey !== prevScopeKey) {
-      if (next === 'scope-mismatch') log(`[runtime:container] scope-mismatch: ${scopeMismatchRefusal(sc!).message}`);
       deps.audit?.(OWNERSHIP_GUARD_AUDIT.scopeDetected, 'failed', { state: next, previous: prev, expected: sc!.expected, declared: sc!.declared, failures: sc!.failures });
     } else if (!scopeKey && prevScopeKey) {
       log(`[runtime:container] scope-mismatch cleared: the deployment's names match the scope derived from this systemId`);

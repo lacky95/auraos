@@ -187,8 +187,9 @@ export function registerIdentity(program: Command): void {
  * copied data volume at /data (never `docker exec` into a running shell: the shell is named per installation scope,
  * `aura-<scope>-shell`, and must be stopped). The deployment is redeclared afterwards, as its own step.
  */
-export const REIDENTIFY_HOST_HINT = 'this is a host command. Run it on the host with the copy\'s shell stopped, in a one-off container that mounts the copied data volume at /data '
-  + '(AURA_DATA_DIR=/data aura system reidentify); then redeclare the copy\'s deployment (Normal: release-ctl.sh env --redeclare --confirm redeclare; '
+export const REIDENTIFY_HOST_HINT = 'this is a host command. Run it on the host with the copy\'s shell stopped, in a one-off container of the installation\'s shell image '
+  + '(aura-<scope>-shell, the image its shell runs) that mounts the copied data volume at /data (AURA_DATA_DIR=/data aura system reidentify); then redeclare the copy\'s deployment '
+  + '(Normal: AURA_APP_DATA_VOLUME=<the copy\'s data volume> release-ctl.sh env --redeclare --confirm redeclare, the volume named explicitly; '
   + 'Developer: os/install/identity-env.sh --redeclare-from --volume <data volume> in the copy\'s own checkout) and start it';
 
 /** The report as text: categories and counts only. */

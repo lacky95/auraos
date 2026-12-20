@@ -400,4 +400,6 @@ test('R-4: the reidentify host hint names a one-off container with the shell sto
   assert.match(REIDENTIFY_HOST_HINT, /one-off container/);
   assert.match(REIDENTIFY_HOST_HINT, /release-ctl\.sh env --redeclare/);
   assert.match(REIDENTIFY_HOST_HINT, /identity-env\.sh --redeclare-from/);
+  assert.match(REIDENTIFY_HOST_HINT, /shell image \(aura-<scope>-shell/);
+  assert.match(REIDENTIFY_HOST_HINT, /AURA_APP_DATA_VOLUME=<the copy's data volume> release-ctl\.sh env --redeclare/);
 });

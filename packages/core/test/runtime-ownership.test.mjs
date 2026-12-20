@@ -1038,8 +1038,9 @@ test('R-4 O4 guard: scope-mismatch blocks (D105 runtime-scope-mismatch, runtime-
 
 test('R-4 O4 guard: duplicate-identity wins while both hold; when the duplicate goes, it is cleared and the scope-mismatch remains', async () => {
   const audits = [];
+  const logs = [];
   let d = coherent({ duplicate: true });
-  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), log: () => {},
+  const g = createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), log: (l) => logs.push(l),
     witnesses: () => ({ network: 'aura-deadbeef-net' }), inspect: async (t, id) => dockerOwnershipEngine(recordingDocker(d).cli).inspect(t, id),
     audit: (a) => audits.push(a) });
   assert.equal((await g.evaluate()).state, 'duplicate-identity');
@@ -1049,7 +1050,39 @@ test('R-4 O4 guard: duplicate-identity wins while both hold; when the duplicate 
   assert.equal((await g.evaluate()).state, 'scope-mismatch');
   assert.ok(audits.includes(OWNERSHIP_GUARD_AUDIT.cleared), 'the duplicate is cleared');
   assert.equal(audits.filter((a) => a === OWNERSHIP_GUARD_AUDIT.scopeDetected).length, 1, 'the unchanged scope failures are not audited again');
+  assert.equal(logs.filter((l) => /\] scope-mismatch: /.test(l)).length, 1, 'entering scope-mismatch from duplicate-identity is logged (once)');
+  await g.evaluate();
+  assert.equal(logs.filter((l) => /\] scope-mismatch: /.test(l)).length, 1, 'staying in it with the same failures logs nothing more');
   assert.throws(() => g.assertMutable(), (e) => runtimeRefusal(e)?.code === 'runtime-scope-mismatch');
+});
+
+test('R-4 O4 guard: a witness that cannot be read (inspect error other than not found) fails the check; the last verified state stands', async () => {
+  const audits = [];
+  let mode = 'ok';
+  const d = coherent({ volumeLabels: volLabels(OTHER) });
+  const eng = () => dockerOwnershipEngine(recordingDocker(d).cli);
+  const mk = () => createContainerGuard({ systemId: () => OWN, self: () => SELF, candidates: async () => shellsOf(d)(), log: () => {},
+    witnesses: () => ({ network: NET, dataVolume: VOL }), audit: (a) => audits.push(a),
+    inspect: async (t, id) => {
+      if (t === 'volume' && mode === 'fail') throw new Error('Cannot connect to the Docker daemon');
+      if (t === 'volume' && mode === 'gone') return null;
+      return eng().inspect(t, id);
+    } });
+  const g = mk();
+  assert.equal((await g.evaluate()).state, 'scope-mismatch');
+  assert.deepEqual(g.scope().failures.map((f) => f.witness), ['W3']);
+  mode = 'fail';
+  assert.equal(await g.evaluate(), null, 'the check failed');
+  assert.equal(g.state(), 'scope-mismatch', 'a W3-only mismatch never flips to ok on an unreadable volume');
+  assert.equal(g.blocked(), true);
+  assert.deepEqual(audits, [OWNERSHIP_GUARD_AUDIT.scopeDetected], 'no cleared/detected flap');
+  // A first check that cannot read a witness is unverified (fail closed), never ok.
+  const fresh = mk();
+  assert.equal(await fresh.evaluate(), null);
+  assert.equal(fresh.state(), 'unverified');
+  // A volume that does not exist (inspect null) is no witness: not a read failure.
+  mode = 'gone';
+  assert.equal((await g.evaluate()).state, 'ok');
 });
 
 test('R-4 O4 guard: self unknown checks W1 only; without witnesses the guard is unchanged', async () => {
