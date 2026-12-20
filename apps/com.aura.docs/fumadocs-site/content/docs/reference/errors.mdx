@@ -244,6 +244,12 @@ Category `runtime-unavailable`. The runtime is installed but disabled.
 
 **Fix:** The owner enables it in Settings → Runtimes, or sets another runtime for the app.
 
+### `runtime-unreachable`
+
+Category `runtime-unavailable`. The runtime is installed but its engine could not be read (for example the Docker daemon failed); the operation is refused instead of guessing.
+
+**Fix:** Retry when the runtime is healthy: `aura status`, `aura runtime ls`.
+
 ### `runtime-unresolved`
 
 Category `runtime-unavailable`. The Runtime Settings or the installation record could not be read, so the runtime cannot be decided (fails closed).

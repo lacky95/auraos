@@ -94,7 +94,8 @@ export const RUNTIME_BOOLEAN_CAPABILITIES: readonly RuntimeCapability[] = Object
 /** A runtime's settings object, validated against its schema by stream R. */
 export type RuntimeSettings = Record<string, unknown>;
 
-export type RuntimeUnavailableCode = 'runtime-not-installed' | 'runtime-disabled';
+/** `runtime-unreachable`: the runtime is installed but its engine could not be read (a daemon failure); never read as "absent". */
+export type RuntimeUnavailableCode = 'runtime-not-installed' | 'runtime-disabled' | 'runtime-unreachable';
 
 /** Q17: the runtime an app names (or the default) is unknown or disabled. No fallback. */
 export class RuntimeUnavailableError extends Error {
@@ -102,7 +103,7 @@ export class RuntimeUnavailableError extends Error {
   constructor(readonly code: RuntimeUnavailableCode, readonly runtime: string, message?: string) {
     super(message ?? (code === 'runtime-disabled'
       ? `runtime ${runtime} is disabled`
-      : `runtime ${runtime} is not installed`));
+      : code === 'runtime-unreachable' ? `runtime ${runtime} could not be read` : `runtime ${runtime} is not installed`));
   }
 }
 
@@ -288,6 +289,7 @@ export const CATEGORY_OF_CODE: Readonly<Record<RuntimeRefusalCode, RuntimeErrorC
   'feature-unsupported': 'unsupported-feature',
   'runtime-not-installed': 'runtime-unavailable',
   'runtime-disabled': 'runtime-unavailable',
+  'runtime-unreachable': 'runtime-unavailable',
   'runtime-unresolved': 'runtime-unavailable',
   'runtime-decision-needed': 'conflict',
   'ari-unsupported': 'unsupported-operation',

@@ -35,7 +35,7 @@
  */
 import { execFile } from 'node:child_process';
 import type {
-  RuntimeManagedWorkload, RuntimePullCredential, RuntimeWorkloadCreate, RuntimeWorkloadRun, RuntimeWorkloadRunResult, RuntimeWorkloadState, RuntimeWorkloads,
+  RuntimeManagedWorkload, RuntimePerAppStorage, RuntimePullCredential, RuntimeStorageState, RuntimeWorkloadCreate, RuntimeWorkloadRun, RuntimeWorkloadRunResult, RuntimeWorkloadState, RuntimeWorkloads,
 } from '../ari.js';
 import type { ResolvedSidecarSpec } from '../../app-manager/sidecar-spec.js';
 import type { SidecarRuntimeFacts } from './backends.js';
@@ -47,9 +47,9 @@ import { APP_HOME_PATH } from '../../homes/types.js';
 import { MOUNT_ROOT_PATH, MY_TOOLS_PATH } from '../spawn/paths.js';
 import { systemTreeMount, systemTreeNodeModules } from '../spawn/systemTreeArgs.js';
 import { envFileLines, withEnvFile } from './envFile.js';
-import { OWNERSHIP_PS_COLUMNS, labelArgs, ownedFilterArgs } from './names.js';
+import { OWNERSHIP_PS_COLUMNS, labelArgs, ownedFilterArgs, volumeName } from './names.js';
 import { OWNERSHIP_KEYS, ASSOCIATION_KEYS, classifyOwnership, ownershipFromFields, ownershipMetadata, type RuntimeResourceKind } from '../ownership.js';
-import { RuntimeOwnershipError } from '../types.js';
+import { RuntimeOwnershipError, RuntimeUnavailableError } from '../types.js';
 import { deriveScope } from './ownership.js';
 
 /** What the sidecar mechanism needs of the container runner. */
@@ -328,7 +328,15 @@ async function lastWords(ref: string): Promise<string> {
  * The container module's OS-sidecar operations over the runner's facts. `opts.systemId`: this installation's D47
  * systemId (D121): what it creates carries it, and it lists, adopts and removes only what verifies as its own.
  */
-export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseImage: string; systemId: () => string }): ContainerSidecarOps {
+export function containerSidecars(runner: ContainerSidecarFacts, opts: {
+  baseImage: string; systemId: () => string;
+  /**
+   * D-6: exact engine refs (`volume:<name>`) of the owner-approved claim record, the same set `containerOwnership`
+   * takes. Not wired yet: `aura runtime adopt --apply` (which records claims) is pending, so a claimed-but-unlabelled
+   * legacy volume is recognised as soon as the composition root hands the record in here.
+   */
+  claims?: () => ReadonlySet<string>;
+}): ContainerSidecarOps {
   const pulls = new Map<string, Promise<void>>();
   /**
    * D121 (F2): this installation's OS sidecars (`extra`: further filters), each row classified on its own labels;
@@ -378,7 +386,34 @@ export function containerSidecars(runner: ContainerSidecarFacts, opts: { baseIma
       const { id: _id, ...state } = found;
       return state;
     },
-    storageExists: async (name) => (await docker(['volume', 'inspect', name])).code === 0,
+    // D121 F1 (C18 P2): both names of a per-app sidecar volume, each classified on its own labels by the one
+    // ownership vocabulary (`classifyOwnership`, D-5/D-11) and the D-6 claim refs (`opts.claims`, the resolver's
+    // `volume:<name>` refs). The kernel decides what to mount (sidecar-spec `perAppVolumeSource`).
+    async perAppStorage(logical): Promise<RuntimePerAppStorage> {
+      const systemId = opts.systemId();
+      const claims = opts.claims?.() ?? new Set<string>();
+      const one = async (name: string): Promise<RuntimeStorageState> => {
+        const r = await docker(['volume', 'inspect', '--format', '{{json .Labels}}', name]);
+        if (r.code !== 0) {
+          if (/no such volume/i.test(r.stderr + r.stdout)) return { name, state: 'absent' };
+          // Unreadable is never absent: absent would fall back to an empty subpath over existing data. The daemon's
+          // words go to the log only (they may name host paths); the caller gets a runtime-unavailable refusal.
+          console.warn(`[sidecars] docker volume inspect ${name} failed: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+          throw new RuntimeUnavailableError('runtime-unreachable', 'container', `the container runtime could not read the volume ${name}: the sidecar is not started`);
+        }
+        let labels: Record<string, string> = {};
+        try { labels = (JSON.parse(r.stdout.trim() || 'null') as Record<string, string> | null) ?? {}; }
+        catch { return { name, state: 'unowned', class: 'ambiguous', reason: 'unreadable-labels' }; }
+        const v = classifyOwnership(labels, systemId, { expectKind: 'volume', claimed: claims.has(`volume:${name}`) });
+        if (v.class === 'owned') {
+          // A verified label set names the logical volume it is (the migration writes `aura-<appId>-<vol>`).
+          if (v.reason === 'verified' && labels[OWNERSHIP_KEYS.logical] !== logical) return { name, state: 'unowned', class: 'ambiguous', reason: 'logical-mismatch' };
+          return { name, state: 'owned', reason: v.reason };
+        }
+        return { name, state: 'unowned', class: v.class, reason: v.reason, ...(v.systemId ? { systemId: v.systemId } : {}) };
+      };
+      return { runtime: 'container', logical, scoped: await one(volumeName(deriveScope(systemId), logical)), legacy: await one(logical) };
+    },
     async prepareImage(image, credential) {
       if ((await docker(['image', 'inspect', '--format', '{{.Id}}', image])).code === 0) return;
       const cred = (await credential?.()) ?? null;

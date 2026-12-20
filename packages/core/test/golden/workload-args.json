@@ -832,21 +832,6 @@
   "sidecar:b12-home-identity": {
     "calls": [
       [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
-      ],
-      [
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -942,51 +927,6 @@
         "id1"
       ],
       [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
-      ],
-      [
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -1029,21 +969,6 @@
         "{{.Config.User}}"
       ],
       [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
-      ],
-      [
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -1077,21 +1002,6 @@
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
         "aura-6cd3d3e7-io.test.app-2--homeuser-root"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
       ]
     ],
     "refusal": {
@@ -1156,17 +1066,16 @@
     [
       "volume",
       "inspect",
+      "--format",
+      "{{json .Labels}}",
+      "aura-6cd3d3e7-aura-io.test.app-data"
+    ],
+    [
+      "volume",
+      "inspect",
+      "--format",
+      "{{json .Labels}}",
       "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -1294,17 +1203,16 @@
     [
       "volume",
       "inspect",
+      "--format",
+      "{{json .Labels}}",
+      "aura-6cd3d3e7-aura-io.test.app-data"
+    ],
+    [
+      "volume",
+      "inspect",
+      "--format",
+      "{{json .Labels}}",
       "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -1452,21 +1360,6 @@
         "private.example/team/app/runtime:1"
       ],
       [
-        "volume",
-        "inspect",
-        "aura-io.test.app-data"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-pg"
-      ],
-      [
-        "volume",
-        "inspect",
-        "aura-io.test.app-legacy"
-      ],
-      [
         "inspect",
         "--format",
         "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -1508,21 +1401,6 @@
     }
   },
   "sidecar:remove-exec-logs-reconcile": [
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
     [
       "inspect",
       "--format",
@@ -1632,21 +1510,6 @@
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "id1"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -1918,17 +1781,16 @@
     [
       "volume",
       "inspect",
+      "--format",
+      "{{json .Labels}}",
+      "aura-6cd3d3e7-aura-io.test.app-data"
+    ],
+    [
+      "volume",
+      "inspect",
+      "--format",
+      "{{json .Labels}}",
       "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -2043,21 +1905,6 @@
   ],
   "sidecar:spawn-grandchild-adopt-recreate": [
     [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
-    [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -2166,21 +2013,6 @@
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "id1"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -2293,40 +2125,10 @@
       "id2"
     ],
     [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
-    [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-6cd3d3e7-io.test.app-2--kid"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -2436,21 +2238,6 @@
     ]
   ],
   "sidecar:spawn-inherit-home-identity": [
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
     [
       "inspect",
       "--format",
@@ -2564,21 +2351,6 @@
   ],
   "sidecar:spawn-inherit-tools-symlink": [
     [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
-    [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -2682,21 +2454,6 @@
     ]
   ],
   "sidecar:spawn-isolated-adopt": [
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
     [
       "inspect",
       "--format",
@@ -2806,40 +2563,10 @@
       "id1"
     ],
     [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
-    [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
       "aura-6cd3d3e7-io.test.app-2--iso"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",
@@ -2941,16 +2668,15 @@
     [
       "volume",
       "inspect",
-      "aura-io.test.app-data"
+      "--format",
+      "{{json .Labels}}",
+      "aura-6cd3d3e7-aura-io.test.app-legacy"
     ],
     [
       "volume",
       "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
+      "--format",
+      "{{json .Labels}}",
       "aura-io.test.app-legacy"
     ],
     [
@@ -3040,21 +2766,6 @@
     ]
   ],
   "sidecar:spawn-own-tools-mount-root": [
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
     [
       "inspect",
       "--format",
@@ -3174,21 +2885,6 @@
   ],
   "sidecar:spawn-privileged-net": [
     [
-      "volume",
-      "inspect",
-      "aura-io.test.app-data"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
-    ],
-    [
       "inspect",
       "--format",
       "{{.Name}}\t{{.State.Status}}\t{{json .Config.Labels}}\t{{.RestartCount}}\t{{.Id}}",
@@ -3293,17 +2989,16 @@
     [
       "volume",
       "inspect",
-      "aura-io.test.app-data"
+      "--format",
+      "{{json .Labels}}",
+      "aura-6cd3d3e7-aura-io.test.app-pg"
     ],
     [
       "volume",
       "inspect",
+      "--format",
+      "{{json .Labels}}",
       "aura-io.test.app-pg"
-    ],
-    [
-      "volume",
-      "inspect",
-      "aura-io.test.app-legacy"
     ],
     [
       "inspect",

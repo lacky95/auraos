@@ -31,7 +31,7 @@ const own = (c) => OWNERSHIP_READ_KEYS.map((k) => c.labels[k] ?? '').join('\t');
 const sidecarLabels = (systemId, parent, name) => ownershipMetadata({ systemId, kind: 'sidecar', logical: `${parent}--${name}`, parent, app: APP });
 
 /** In-memory docker: just enough of the CLI for SidecarManager. */
-function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [], onCreate, onPull, imageUsers = {} } = {}) {
+function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [], onCreate, onPull, imageUsers = {}, volumes = {} } = {}) {
   const containers = new Map();   // name → { id, state, labels, args }
   const calls = [];
   let nextId = 1;
@@ -44,7 +44,15 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
     assert.equal(cmd, 'docker');
     calls.push(args);
     const [verb] = args;
-    if (verb === 'volume') reply(cb, 1, '', 'no such volume');
+    if (verb === 'volume') {
+      // `volume inspect --format {{json .Labels}} <name>`: the volumes given (name → labels; null: no labels).
+      const name = args.at(-1);
+      const v = volumes[name];
+      if (args[1] === 'inspect' && v?.__daemonError) reply(cb, 1, '', v.__daemonError);
+      else if (args[1] === 'inspect' && v?.__raw !== undefined) reply(cb, 0, v.__raw);
+      else if (args[1] === 'inspect' && name in volumes) reply(cb, 0, `${JSON.stringify(v)}\n`);
+      else reply(cb, 1, '', `Error response from daemon: get ${name}: no such volume`);
+    }
     else if (verb === 'image') {
       if (args.includes('{{.Id}}') && missingImages.includes(args.at(-1))) reply(cb, 1, '', 'No such image');
       else if (args.includes('{{.Config.User}}')) reply(cb, 0, `${imageUsers[args[2]] ?? ''}\n`);
@@ -130,7 +138,7 @@ function fixture(t, opts = {}) {
   };
   const mgr = new SidecarManager({
     runner,
-    workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => SID }),
+    workloads: containerSidecars(runner, { baseImage: 'aura-base', systemId: () => SID, ...(opts.claims ? { claims: () => new Set(opts.claims) } : {}) }),
     registry: { getById: (id) => (id === APP ? { id: APP, scopeId: opts.scopeId ?? 'system', services, tools: opts.appTools?.() ?? opts.tools ?? [], permissions: ['sidecars.spawn'] } : undefined) },
     permissions: { hasPermission: (_app, p) => perms.includes(p) },
     tokens,
@@ -854,4 +862,104 @@ test('D94 fail closed: an unreadable infrastructure render refuses the sidecar s
   // No config (null): the spawn goes ahead exactly as before.
   const { mgr: m3 } = fixture(t, { infraView: async () => null });
   assert.equal((await m3.spawn(INST, { template: 'box' }, { instanceId: INST })).created, true);
+});
+
+// ─── D121 F1 (C18 P2): the per-app sidecar volume, owned only ──────────────────
+// Lookup order: the scoped `aura-<scope>-aura-<appId>-<vol>` when owned; else the unscoped legacy volume when owned
+// or D-6 claimed; else (neither exists) the subpath; else refused (D105), never mounted, never an empty subpath.
+
+const LEGACY_VOL = `aura-${APP}-data`;
+const SCOPED_VOL = `aura-${deriveScope(SID)}-${LEGACY_VOL}`;
+/** The labels the D121 migration gives its scoped copy (migrate-d121.mjs ownershipLabels, logical without the scope). */
+const volLabels = (systemId, logical = LEGACY_VOL) => ownershipMetadata({ systemId, kind: 'volume', logical });
+const dataMount = (d) => flag(d.containers.get(`${SC}${INST}--box`).args, '--mount').find((m) => m.includes('target=/data,') || m.endsWith('target=/data'));
+const spawnBox = async (t, volumes, opts = {}) => {
+  const d = fakeDocker(t, { volumes });
+  const { mgr } = fixture(t, opts);
+  return { d, spawn: () => mgr.spawn(INST, { template: 'box' }, { instanceId: INST }) };
+};
+const refusedWith = (code, re) => (e) => e?.name === 'RuntimeOwnershipError' && e.code === code && re.test(e.message) && /aura runtime/.test(e.hint);
+
+test('P2: the owned scoped volume is mounted', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [SCOPED_VOL]: volLabels(SID) });
+  await spawn();
+  assert.match(dataMount(d), new RegExp(`source=${SCOPED_VOL}(,|$)`));
+});
+
+test('P2: an owned (labelled) legacy volume is mounted when no scoped one exists', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [LEGACY_VOL]: volLabels(SID) });
+  await spawn();
+  assert.match(dataMount(d), new RegExp(`source=${LEGACY_VOL}(,|$)`));
+});
+
+test('P2: an unlabelled legacy volume recorded in the D-6 claim is mounted', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [LEGACY_VOL]: null }, { claims: [`volume:${LEGACY_VOL}`] });
+  await spawn();
+  assert.match(dataMount(d), new RegExp(`source=${LEGACY_VOL}(,|$)`));
+});
+
+test("P2: a legacy volume labelled for another installation is refused (D105), nothing is created", async (t) => {
+  const { d, spawn } = await spawnBox(t, { [LEGACY_VOL]: volLabels(OTHER) });
+  await assert.rejects(spawn(), refusedWith('runtime-ownership-foreign', new RegExp(LEGACY_VOL)));
+  assert.equal(d.calls.some((a) => a[0] === 'create' || a[0] === 'run'), false);
+});
+
+test('P2: an unlabelled, unclaimed legacy volume is refused (runtime-ownership-ambiguous, hint aura runtime adopt)', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [LEGACY_VOL]: null });
+  await assert.rejects(spawn(), (e) => refusedWith('runtime-ownership-ambiguous', /unlabelled/)(e) && /aura runtime adopt/.test(e.hint)
+    && e.resource?.ref === `volume:${LEGACY_VOL}`);
+  assert.equal(d.calls.some((a) => a[0] === 'create'), false);
+});
+
+test('P2: an unowned scoped volume (own systemId, incomplete or other logical) is refused, not skipped', async (t) => {
+  const { spawn } = await spawnBox(t, { [SCOPED_VOL]: volLabels(SID, 'aura-other.app-data') });
+  await assert.rejects(spawn(), refusedWith('runtime-ownership-ambiguous', /logical-mismatch/));
+  const { spawn: spawn2 } = await spawnBox(t, { [SCOPED_VOL]: { 'aura.system-id': SID } });
+  await assert.rejects(spawn2(), refusedWith('runtime-ownership-ambiguous', new RegExp(SCOPED_VOL)));
+});
+
+test('P2: neither volume exists → the subpath of the app data volume', async (t) => {
+  const { d, spawn } = await spawnBox(t, {});
+  await spawn();
+  const m = dataMount(d);
+  assert.match(m, /source=appvol/);
+  assert.match(m, /\/\.sidecars\/box\/data/);
+});
+
+test('P2: a migrated install (owned scoped copy + unlabelled original) mounts the copy, never the rollback original', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [SCOPED_VOL]: volLabels(SID), [LEGACY_VOL]: null });
+  await spawn();
+  assert.match(dataMount(d), new RegExp(`source=${SCOPED_VOL}(,|$)`));
+  const touching = d.calls.filter((a) => a[0] !== 'volume' && a.some((x) => x.includes(`source=${LEGACY_VOL},`) || x.endsWith(`source=${LEGACY_VOL}`) || x === LEGACY_VOL || x.startsWith(`${LEGACY_VOL}:`)));
+  assert.deepEqual(touching, [], 'the unscoped original is never mounted (no create, seed or run names it)');
+});
+
+test('P2: a suffixed sidecar never looks at the per-app volumes (subpath, no probe)', async (t) => {
+  const d = fakeDocker(t, { volumes: { [LEGACY_VOL]: null } });
+  const { mgr } = fixture(t);
+  await mgr.spawn(INST, { template: 'box', suffix: 'a1' }, { instanceId: INST });
+  assert.equal(d.calls.some((a) => a[0] === 'volume'), false);
+});
+
+test('P2: a daemon failure on the volume probe refuses (runtime-unreachable), never reads as absent, nothing runs', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [SCOPED_VOL]: { __daemonError: 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock' } });
+  await assert.rejects(spawn(), (e) => e?.name === 'RuntimeUnavailableError' && e.code === 'runtime-unreachable' && !/docker\.sock/.test(e.message));
+  assert.equal(d.calls.some((a) => a[0] === 'create' || a[0] === 'run'), false, 'no subpath fallback, no run');
+});
+
+test('P2: unreadable volume labels refuse as ambiguous', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [LEGACY_VOL]: { __raw: 'not json{' } });
+  await assert.rejects(spawn(), refusedWith('runtime-ownership-ambiguous', /unreadable-labels/));
+  assert.equal(d.calls.some((a) => a[0] === 'create'), false);
+});
+
+test('P2: an unowned scoped volume refuses even beside an owned legacy volume (F2)', async (t) => {
+  const { d, spawn } = await spawnBox(t, { [SCOPED_VOL]: null, [LEGACY_VOL]: volLabels(SID) });
+  await assert.rejects(spawn(), refusedWith('runtime-ownership-ambiguous', new RegExp(SCOPED_VOL)));
+  assert.equal(d.calls.some((a) => a[0] === 'create'), false);
+});
+
+test("P2: a foreign refusal never shows the other installation's systemId to the app", async (t) => {
+  const { spawn } = await spawnBox(t, { [LEGACY_VOL]: volLabels(OTHER) });
+  await assert.rejects(spawn(), (e) => e.code === 'runtime-ownership-foreign' && !JSON.stringify({ m: e.message, h: e.hint, r: e.resource }).includes(OTHER));
 });

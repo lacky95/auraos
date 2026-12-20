@@ -7,7 +7,13 @@
 //   pnpm --filter @aura/core test
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSpawnRequest, resolveSidecarSpec, specHash, SpecError } from '../dist/app-manager/sidecar-spec.js';
+import { parseSpawnRequest, perAppVolumeSource, resolveSidecarSpec, specHash, SpecError } from '../dist/app-manager/sidecar-spec.js';
+
+/** What the runtime's perAppStorage reports for `aura-io.test.app-data`: legacy state, scoped state. */
+const st = (name, state, extra = {}) => (state === 'unowned' ? { name, state, class: 'ambiguous', reason: 'unlabelled', ...extra }
+  : state === 'owned' ? { name, state, reason: 'verified' } : { name, state });
+const found = (legacy, scoped = 'absent', extra = {}) => ({ runtime: 'container', logical: 'aura-io.test.app-data',
+  scoped: st('aura-0a1b2c3d-aura-io.test.app-data', scoped, extra.scoped), legacy: st('aura-io.test.app-data', legacy, extra.legacy) });
 
 const services = [
   { name: 'box', image: 'alpine:3', command: ['sleep', 'infinity'], env: { A: '1' }, envInherit: ['K1'],
@@ -26,7 +32,7 @@ const ctx = (over = {}) => ({
   can: () => false,
   appDataSubpath: 'scopes/users/default/apps/io.test.app',
   appDataVolume: 'aura_aura-app-data',
-  legacyVolumeExists: () => false,
+  perAppVolume: () => undefined,
   ...over,
 });
 
@@ -98,9 +104,9 @@ test('volumes: per sidecar by default, per template when shared, legacy per-app 
     { name: 'data', target: '/data', source: 'aura_aura-app-data', subpath: `${base}/box-a1/data` },
     { name: 'cache', target: '/cache', source: 'aura_aura-app-data', subpath: `${base}/box/cache` },
   ]);
-  const legacy = resolveSidecarSpec({ template: 'box' }, ctx({ legacyVolumeExists: (n) => n === 'aura-io.test.app-data' }));
+  const legacy = resolveSidecarSpec({ template: 'box' }, ctx({ perAppVolume: (n) => (n === 'aura-io.test.app-data' ? found('owned', 'absent') : undefined) }));
   assert.deepEqual(legacy.volumes[0], { name: 'data', target: '/data', source: 'aura-io.test.app-data' });
-  const notForSuffixed = resolveSidecarSpec({ template: 'box', suffix: 'z' }, ctx({ legacyVolumeExists: () => true }));
+  const notForSuffixed = resolveSidecarSpec({ template: 'box', suffix: 'z' }, ctx({ perAppVolume: () => found('unowned', 'unowned') }));
   assert.ok(notForSuffixed.volumes[0].subpath, 'only the template-named sidecar takes over the legacy volume');
   rejects(() => resolveSidecarSpec({ template: 'escape' }, ctx()), 400, /only the SDK docker path/);
 });
@@ -198,4 +204,25 @@ test('D107: services[].network: instance only when asked, or by default for an i
   assert.notEqual(specHash(r({ ...base, network: 'instance' })), specHash(r(base)));
   assert.equal(r({ ...base, inheritHome: true }).network, 'instance');
   assert.equal('network' in r({ ...base, inheritHome: true, network: 'shared' }), false);
+});
+
+test('D121 F1 (C18 P2): per-app volume order: owned scoped, else owned/claimed legacy, else subpath only when none exists, else refused', () => {
+  assert.equal(perAppVolumeSource(found('absent', 'owned'), 'box'), 'aura-0a1b2c3d-aura-io.test.app-data', 'scoped owned');
+  assert.equal(perAppVolumeSource(found('unowned', 'owned'), 'box'), 'aura-0a1b2c3d-aura-io.test.app-data', 'migrated: the scoped copy, never the rollback original');
+  assert.equal(perAppVolumeSource(found('owned'), 'box'), 'aura-io.test.app-data', 'legacy owned');
+  assert.equal(perAppVolumeSource({ ...found('absent'), legacy: { name: 'aura-io.test.app-data', state: 'owned', reason: 'claimed' } }, 'box'), 'aura-io.test.app-data', 'legacy claimed (D-6)');
+  assert.equal(perAppVolumeSource(found('absent'), 'box'), null, 'neither exists: subpath');
+  assert.equal(perAppVolumeSource(undefined, 'box'), null);
+  const refused = (f, code) => assert.throws(() => perAppVolumeSource(f, 'box'),
+    (e) => e.name === 'RuntimeOwnershipError' && e.code === code && e.runtime === 'container' && e.resource?.kind === 'volume' && /aura runtime/.test(e.hint));
+  refused(found('unowned'), 'runtime-ownership-ambiguous');
+  refused(found('absent', 'unowned'), 'runtime-ownership-ambiguous');
+  refused(found('owned', 'unowned'), 'runtime-ownership-ambiguous'); // F2: an unowned scoped volume refuses, even beside an owned legacy one
+  refused(found('unowned', 'absent', { legacy: { class: 'foreign', reason: 'other-system', systemId: '99999999-2222-4333-8444-555555555555' } }), 'runtime-ownership-foreign');
+  // The other installation's systemId is logged for the operator, never shown to the app.
+  assert.throws(() => perAppVolumeSource(found('unowned', 'absent', { legacy: { class: 'foreign', reason: 'other-system', systemId: '99999999-2222-4333-8444-555555555555' } }), 'box'),
+    (e) => !JSON.stringify({ m: e.message, h: e.hint, r: e.resource }).includes('99999999') && e.resource.systemId === undefined);
+  // Through the resolver: the template-named sidecar refuses; nothing silently falls back to the subpath.
+  assert.throws(() => resolveSidecarSpec({ template: 'box' }, ctx({ perAppVolume: (n) => (n === 'aura-io.test.app-data' ? found('unowned') : undefined) })),
+    (e) => e.code === 'runtime-ownership-ambiguous' && /aura runtime adopt/.test(e.hint));
 });

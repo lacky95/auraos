@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { AppManifest } from '../types/manifest.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
+import type { RuntimePerAppStorage, RuntimeStorageState } from '../runtimes/ari.js';
+import { RuntimeOwnershipError } from '../runtimes/types.js';
 // The App Home path (homes contract leaf, D116 APP_HOME_PATH; same value as builds' SHARED_HOME_PATH).
 import { APP_HOME_PATH as SHARED_HOME_PATH } from '../homes/types.js';
 import { isEnvValueRef, type EnvValue, type SidecarHome } from '../types/setupManifest.js';
@@ -182,8 +184,11 @@ export interface ResolveContext {
   /** App-level data subpath on the app-data volume (`…/apps/<appId>`). */
   appDataSubpath: string;
   appDataVolume: string;
-  /** Does the pre-`.sidecars` per-app volume `aura-<appId>-<vol>` exist? (SDK precedence) */
-  legacyVolumeExists: (name: string) => boolean;
+  /**
+   * What the runtime found under both names of the pre-`.sidecars` per-app volume `aura-<appId>-<vol>` (SDK
+   * precedence; D121 F1, `RuntimeWorkloads.perAppStorage`), by that logical name; undefined: neither exists.
+   */
+  perAppVolume: (logical: string) => RuntimePerAppStorage | undefined;
   /**
    * D108: the resolver of setup references in the template's env, present
    * only when the app has an effective configuration (`ready`). Without it a
@@ -320,6 +325,53 @@ export function parseSpawnRequest(body: unknown): SidecarSpawnRequest {
   return b as unknown as SidecarSpawnRequest;
 }
 
+/**
+ * D121 F1 (C18 P2): which volume a template's per-app volume `aura-<appId>-<vol>` mounts, in this order:
+ *   1. the installation's scoped volume `aura-<scope>-aura-<appId>-<vol>` (the D121 migration's labelled copy of a
+ *      claimed legacy volume), when it verifies as owned;
+ *   2. an unowned volume at the scoped name refuses (F2: it sits in this installation's own scope prefix, so it is
+ *      a collision or a partial copy), even when an owned legacy volume exists (review r4-p2 LOW, recorded decision);
+ *   3. else the unscoped legacy volume, when it verifies as owned or is recorded in the D-6 claim;
+ *   4. else, when neither exists: null, the caller's subpath `.sidecars/<owner>/<vol>` of the app data volume;
+ *   5. else (the legacy volume exists but is not this installation's): refused (D105 `runtime-ownership-ambiguous`,
+ *      or `-foreign` for another installation's), never mounted and never replaced by an empty subpath.
+ * Once the scoped copy exists the unscoped original is the migration's never-written rollback point and is not
+ * looked at. The D-4 inventory has no evidence for SDK-era per-app volumes (only the shell's own mounts count for
+ * volumes), so the migration neither claims nor copies them: on a migrated install such a legacy volume stays
+ * unlabelled and refuses here until the owner adopts it: `aura runtime ownership` names it, and recording a claim needs `aura runtime adopt
+ * --apply` for volumes (D121 D-6, not implemented yet: option B). Claims reach the runtime through
+ * `containerSidecars({ claims })`. Owner acceptance of the refusal is pending: a softer policy (for example a
+ * warning and the subpath) would replace only `refuse` below, and must stay an explicit owner decision.
+ * Not covered here: the volume can vanish between this probe and `docker run` (Docker then creates an empty,
+ * unlabelled one, which the next spawn refuses), and a running sidecar adopted by reconcile keeps the volume it
+ * was started with; its next spawn() resolves again and refuses before the same-hash adopt path.
+ */
+export function perAppVolumeSource(found: RuntimePerAppStorage | undefined, template: string): string | null {
+  if (!found) return null;
+  const { scoped, legacy } = found;
+  if (scoped.state === 'owned') return scoped.name;
+  if (scoped.state === 'unowned') throw refuse(found.runtime, template, scoped);
+  if (legacy.state === 'owned') return legacy.name;
+  if (legacy.state === 'absent') return null;
+  throw refuse(found.runtime, template, legacy);
+}
+
+/**
+ * The refusal the app sees. Another installation's systemId is not the app's to know: it is logged for the
+ * operator (and `aura runtime ownership` shows it), never put in the message, hint or resource.
+ */
+function refuse(runtime: string, template: string, held: Extract<RuntimeStorageState, { state: 'unowned' }>): RuntimeOwnershipError {
+  const foreign = held.class === 'foreign';
+  if (held.systemId) console.warn(`[sidecars] template '${template}': ${held.name} is labelled for installation ${held.systemId}: not mounted`);
+  return new RuntimeOwnershipError(foreign ? 'runtime-ownership-foreign' : 'runtime-ownership-ambiguous', runtime,
+    `template '${template}': the per-app volume ${held.name} exists but is not verified as this installation's `
+      + `(${held.class}, ${held.reason}); the sidecar is not started: it is never mounted, and its data is never replaced by an empty volume`,
+    foreign
+      ? 'aura runtime ownership names it; it belongs to another installation: release it there, or remove it outside Aura if it is not needed'
+      : 'aura runtime ownership names it; the owner adopts it (a volume claim needs `aura runtime adopt --apply`, not available yet) or removes it outside Aura if it is not needed',
+    { ref: `volume:${held.name}`, name: held.name, kind: 'volume', class: held.class, reason: held.reason });
+}
+
 export function resolveSidecarSpec(req: SidecarSpawnRequest, ctx: ResolveContext): ResolvedSidecarSpec {
   const tpl = (ctx.manifest.services ?? []).find((s) => s.name === req.template);
   if (!tpl) {
@@ -372,9 +424,12 @@ export function resolveSidecarSpec(req: SidecarSpawnRequest, ctx: ResolveContext
     }
     // Same precedence as the SDK's resolveVolume, so a template first run by
     // the SDK keeps its data when it moves to the OS path: a pre-existing
-    // per-app volume wins, else `<appData>/.sidecars/<owner>/<vol>`.
-    const legacy = `aura-${ctx.appId}-${v.name}`;
-    if (name === tpl.name && ctx.legacyVolumeExists(legacy)) return { name: v.name, target: v.target, source: legacy };
+    // per-app volume this installation owns wins (D121 F1 order in
+    // perAppVolumeSource), else `<appData>/.sidecars/<owner>/<vol>`.
+    if (name === tpl.name) {
+      const source = perAppVolumeSource(ctx.perAppVolume(`aura-${ctx.appId}-${v.name}`), tpl.name);
+      if (source) return { name: v.name, target: v.target, source };
+    }
     const owner = v.shared ? tpl.name : name;
     return { name: v.name, target: v.target, source: ctx.appDataVolume, subpath: `${ctx.appDataSubpath}/.sidecars/${owner}/${v.name}` };
   });

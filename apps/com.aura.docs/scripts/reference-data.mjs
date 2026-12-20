@@ -74,6 +74,7 @@ export const RUNTIME_CODE_TEXT = {
   'feature-unsupported': { why: 'The runtime does not support a feature the request needs.', fix: 'Use another runtime, or do without the feature (`missing` names it).' },
   'runtime-not-installed': { why: 'The runtime the app names (or the default) is not installed.', fix: 'Install it, or set another runtime for the app: `aura runtime ls`.' },
   'runtime-disabled': { why: 'The runtime is installed but disabled.', fix: 'The owner enables it in Settings → Runtimes, or sets another runtime for the app.' },
+  'runtime-unreachable': { why: 'The runtime is installed but its engine could not be read (for example the Docker daemon failed); the operation is refused instead of guessing.', fix: 'Retry when the runtime is healthy: `aura status`, `aura runtime ls`.' },
   'runtime-unresolved': { why: 'The Runtime Settings or the installation record could not be read, so the runtime cannot be decided (fails closed).', fix: 'Retry; the owner checks `aura runtime ls` and the shell log.' },
   'runtime-decision-needed': { why: 'The runtime migration left an open decision for this app; it waits for the owner and does not start.', fix: '`aura runtime migrate --report`, then `--adopt-default <app>` or `--keep <app> proot`.' },
   'ari-unsupported': { why: 'A runtime module needs a newer Aura Runtime Interface than this AuraOS implements.', fix: 'Update AuraOS, or install a runtime module built for this ARI.' },
