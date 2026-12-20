@@ -205,8 +205,8 @@ export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false, time
   keyAuditChain = p.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const bounded = strict ? p : Promise.race([p, new Promise<never>((_, reject) => {
+    // Not unref'd: it is always cleared in `finally`, and an awaited caller needs it to fire.
     timer = setTimeout(() => reject(new Error(`no answer within ${timeoutMs} ms`)), timeoutMs);
-    timer.unref?.();
   })]);
   try { return await bounded; } catch (err) {
     keyAuditFailedAt = Date.now();
