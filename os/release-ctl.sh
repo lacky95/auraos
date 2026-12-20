@@ -21,9 +21,12 @@
 #                              volume's aura/system.json (AURA_APP_DATA_VOLUME=<this /data volume> required).
 #                              Refused (exit 3, nothing written) on the original: while any container (any
 #                              state), volume or network labelled with the previously declared systemId exists,
-#                              or a container labelled for another installation uses this volume; on an invalid
-#                              system.json; on a data volume labelled for another systemId. --orphan-runtime with
-#                              the previous systemId typed again leaves those resources behind (they are listed).
+#                              or a container of another (or no) installation uses this volume; on an invalid
+#                              system.json; on a data volume labelled for another systemId; on a started deployment
+#                              that declares no systemId (pre-D121: migrate-d121). --orphan-runtime with the
+#                              previous systemId (none declared: the volume name) typed again leaves those
+#                              resources behind (they are listed). Takes the activation lock; a change between its
+#                              checks and the write is caught by the kernel's identity check and runtime guard.
 #   up                         start the shell of the current release (compose up of its own
 #                              docker-compose.release.yml with compose.env, plus the install's
 #                              aura/release/compose.infra.yml when install.sh --config wrote one, and
@@ -63,7 +66,7 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 # /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
 link_release() {
   REL="$DATA/releases/$1"
@@ -240,17 +243,19 @@ function writeEnv(id) {
 // systemId (containers of any state, volumes, networks), or a container labelled for another installation that uses
 // this data volume. `--orphan-runtime` with the previous systemId typed again leaves them behind (listed).
 const SELF = hostname();
+/** This container's own line in a `docker ps` listing: only when the hostname is a container id (docker run's default). */
+const isSelf = (line) => /^[0-9a-f]{12,64}$/.test(SELF) && line.startsWith(SELF.slice(0, 12));
 /** `docker <a>` lines, or a fail-closed refusal: a resource list that cannot be read never counts as empty. */
 function dockerLines(a, what) {
   const r = docker(a);
-  if (r.status !== 0) die(1, `cannot list ${what} (docker ${a[0]} ${a[1]}): nothing was written`);
+  if (r.status !== 0) die(1, `cannot list ${what} (docker ${a[0]} ${a[1]}; is the daemon reachable?): nothing was written`);
   return r.stdout.split('\n').map((x) => x.trim()).filter(Boolean);
 }
 /** Containers (any state), volumes and networks labelled aura.system-id=<id>, as printable lines. */
 function labelledResources(id) {
   const f = ['--filter', `label=aura.system-id=${id}`];
   return [
-    ...dockerLines(['ps', '-a', ...f, '--format', '{{.ID}} {{.Names}} {{.State}}'], 'containers').filter((l) => !SELF || !l.startsWith(SELF.slice(0, 12))).map((l) => `container ${l}`),
+    ...dockerLines(['ps', '-a', ...f, '--format', '{{.ID}} {{.Names}} {{.State}}'], 'containers').filter((l) => !isSelf(l)).map((l) => `container ${l}`),
     ...dockerLines(['volume', 'ls', ...f, '--format', '{{.Name}}'], 'volumes').map((l) => `volume ${l}`),
     ...dockerLines(['network', 'ls', ...f, '--format', '{{.Name}}'], 'networks').map((l) => `network ${l}`),
   ];
@@ -270,12 +275,23 @@ function redeclare() {
     } else opt[key] = true;
   }
   if (opt['--confirm'] !== 'redeclare') die(64, 'env --redeclare needs the typed confirmation: --confirm redeclare');
+  // The activation lock: no switch rewrites compose.env between this read and the write.
+  const jobId = newJobId();
+  let lock;
+  try { lock = acquireLock(L.lock, { jobId, by: 'release-ctl.redeclare', autoHeartbeat: false }); }
+  catch (e) { if (e instanceof LockError) die(2, e.message); throw e; }
+  try { redeclareLocked(opt); } finally { lock.release(); }
+}
+function redeclareLocked(opt) {
   const sys = readJson(join(DATA, 'aura', 'system.json'));
   const next = sys?.systemId;
   if (typeof next !== 'string' || !SYSTEM_ID_RE.test(next)) die(3, 'aura/system.json is missing or not a valid system identity: nothing was written');
   const prev = readEnvFile();
   const before = prev.AURA_SYSTEM_ID || null;
   if (before !== null && !SYSTEM_ID_RE.test(before)) die(3, 'compose.env declares an AURA_SYSTEM_ID that is not a canonical systemId: nothing was written');
+  // A started deployment that declares no identity is pre-D121: its identity, names and legacy volumes move with the
+  // D121 migration (which claims them), never by a redeclare.
+  if (before === null && prev.AURA_RELEASE) die(3, 'compose.env declares no AURA_SYSTEM_ID but names a release: a pre-D121 installation moves with the D121 migration (release-ctl.sh migrate-d121 <id> plan ...), never a redeclare (nothing was written)');
   if (process.env.AURA_SYSTEM_ID && process.env.AURA_SYSTEM_ID !== next) die(3, `AURA_SYSTEM_ID=${process.env.AURA_SYSTEM_ID} in the environment disagrees with aura/system.json (${next}): nothing was written`);
   const scope = scopeOf(next);
   if (before === next) {
@@ -288,19 +304,24 @@ function redeclare() {
   if (!own) die(3, 'cannot tell which volume this container holds at /data (docker inspect of this container): nothing was written');
   if (volume !== own) die(3, `AURA_APP_DATA_VOLUME=${volume} is not the volume that holds this system.json (/data is ${own}): nothing was written`);
   const lab = docker(['volume', 'inspect', '-f', '{{index .Labels "aura.system-id"}}', own]);
-  if (lab.status !== 0) die(1, `cannot read the labels of ${own} (docker volume inspect): nothing was written`);
+  if (lab.status !== 0) die(1, `cannot read the labels of ${own} (docker volume inspect; is the daemon reachable?): nothing was written`);
   const holder = lab.stdout.trim();
   if (holder && holder !== '<no value>' && holder !== next) die(3, `the data volume ${own} is labelled aura.system-id=${holder}, not ${next}: a copy never runs on another installation's volume (nothing was written)`);
-  // Containers of ANY kind (shell, instance, sidecar, helper), stopped included, that use this volume.
+  // Containers of ANY kind (shell, instance, sidecar, helper), stopped included, that use this volume, but this one.
   const users = dockerLines(['ps', '-a', '--filter', `volume=${own}`, '--format', '{{.ID}} {{.Names}} {{.State}} {{.Label "aura.system-id"}}'], 'the containers using the data volume')
-    .filter((l) => !SELF || !l.startsWith(SELF.slice(0, 12)))
-    .filter((l) => { const sid = l.split(' ')[3]; return sid && sid !== '<no' && sid !== next; });
-  if (users.length) die(3, `the data volume ${own} is used by a container of another installation (this looks like the original; nothing was written):\n  ${users.map((l) => `container ${l}`).join('\n  ')}`);
-  const left = before ? labelledResources(before) : [];
+    .filter((l) => !isSelf(l));
+  const sidOf = (l) => { const sid = l.split(' ')[3]; return sid && sid !== '<no' ? sid : null; };
+  const foreign = users.filter((l) => sidOf(l) && sidOf(l) !== next);
+  if (foreign.length) die(3, `the data volume ${own} is used by a container of another installation (this looks like the original; nothing was written):\n  ${foreign.map((l) => `container ${l}`).join('\n  ')}`);
+  // An unlabelled container on this volume may be a pre-D121 original (its shell carries no labels): like the
+  // previous id's resources, it is left behind only with the typed confirmation.
+  const left = [...users.filter((l) => !sidOf(l)).map((l) => `container ${l} (unlabelled, uses ${own})`), ...(before ? labelledResources(before) : [])];
   if (left.length) {
-    if (!opt['--orphan-runtime']) die(3, `resources labelled with the previously declared systemId ${before} exist: this may be the ORIGINAL installation (nothing was written). Reidentify and redeclare the copy instead, or remove them, or pass --orphan-runtime --confirm-orphan ${before} to leave them behind:\n  ${left.join('\n  ')}`);
-    if (opt['--confirm-orphan'] !== before) die(3, `--orphan-runtime needs the typed confirmation --confirm-orphan ${before} (the previously declared systemId): nothing was written`);
-    console.error(`release-ctl: --orphan-runtime: leaving behind ${left.length} resource(s) of systemId ${before} (never touched by this installation again):\n  ${left.join('\n  ')}`);
+    const confirm = before ?? own;
+    const whose = before ? `labelled with the previously declared systemId ${before}` : `of no declared installation using ${own}`;
+    if (!opt['--orphan-runtime']) die(3, `resources ${whose} exist: this may be the ORIGINAL installation (nothing was written). Reidentify and redeclare the copy instead, or remove them, or pass --orphan-runtime --confirm-orphan ${confirm} to leave them behind:\n  ${left.join('\n  ')}`);
+    if (opt['--confirm-orphan'] !== confirm) die(3, `--orphan-runtime needs the typed confirmation --confirm-orphan ${confirm} (${before ? 'the previously declared systemId' : 'none declared: the data volume'}): nothing was written`);
+    console.error(`release-ctl: --orphan-runtime: leaving behind ${left.length} resource(s) (never touched by this installation again):\n  ${left.join('\n  ')}`);
   }
   const env = { ...prev, AURA_SYSTEM_ID: next, AURA_SCOPE: scope, COMPOSE_PROJECT_NAME: `aura-${scope}`, AURA_APP_DATA_VOLUME: own };
   for (const [k, v] of Object.entries(env)) if (!/^[A-Za-z0-9_.:@\/+-]*$/.test(String(v))) die(1, `refusing a compose.env value for ${k}`);

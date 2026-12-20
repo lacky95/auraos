@@ -21,10 +21,12 @@
 # reads aura/system.json from volume <name> in a one-off helper container (--network none, read-only; image
 # $AURA_HELPER_IMAGE, default aura-base) and rewrites the three lines for ITS systemId, atomically. Refused (exit 3,
 # nothing written): an invalid system.json; a volume labelled aura.system-id for another systemId; a container of any
-# kind and state labelled for another installation that uses the volume (`docker ps -a --filter volume=<name>`); any
-# container (any state), volume or network labelled with the previously declared systemId (this may be the original):
-# --orphan-runtime with that systemId typed again (--confirm-orphan) leaves them behind, listed. Already declared:
-# exit 0, nothing written.
+# kind and state labelled for another installation that uses the volume (`docker ps -a --filter volume=<name>`). Also,
+# as this may be the original: an UNLABELLED container using the volume (a pre-D121 shell carries no labels), and any
+# container (any state), volume or network labelled with the previously declared systemId: --orphan-runtime with
+# that systemId (none declared: the volume name) typed again (--confirm-orphan) leaves them behind, listed. Already
+# declared: exit 0, nothing written. A daemon that cannot be reached: exit 1. A change between these checks and the
+# write is caught at boot by the kernel's identity check and runtime guard.
 set -eu
 UUID_RE='^[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}$'
 
@@ -57,9 +59,11 @@ if [ "${1:-}" = --redeclare-from ]; then
   done
   ENV_FILE=${ENV_FILE:-.env}
   printf '%s\n' "$VOLUME" | grep -q '^[A-Za-z0-9][A-Za-z0-9_.-]*$' || usage "--redeclare-from needs --volume <name> (the data volume that holds the copy's system.json)"
+  docker info >/dev/null 2>&1 || { echo "identity-env: the Docker daemon cannot be reached (nothing was written)" >&2; exit 1; }
   docker volume inspect "$VOLUME" >/dev/null 2>&1 || die "no volume $VOLUME on this daemon (nothing was written)"
-  # system.json from the volume: a one-off helper, no network, read-only root and mount, no capabilities.
-  sys=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+  # system.json from the volume: a one-off helper, local image only, no network, read-only root and mount, no
+  # capabilities (system.json is 0644 under traversable directories, so root needs no DAC_OVERRIDE).
+  sys=$(docker run --rm --pull never --network none --read-only --user 0 --cap-drop ALL --security-opt no-new-privileges \
     -v "$VOLUME:/data:ro" --entrypoint cat "${AURA_HELPER_IMAGE:-aura-base}" /data/aura/system.json 2>/dev/null) \
     || die "cannot read aura/system.json from $VOLUME (helper image ${AURA_HELPER_IMAGE:-aura-base}; nothing was written)"
   ids=$(printf '%s\n' "$sys" | sed -n 's/.*"systemId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sort -u)
@@ -80,8 +84,11 @@ if [ "${1:-}" = --redeclare-from ]; then
   foreign=$(printf '%s\n' "$users" | awk -v id="$id" 'NF >= 4 && $4 != id && $4 != "<no" { print "  container " $0 }')
   [ -z "$foreign" ] || die "the data volume $VOLUME is used by a container of another installation (this looks like the original; nothing was written):
 $foreign"
+  # An unlabelled container on this volume may be a pre-D121 original: left behind only with the typed confirmation.
+  left=$(printf '%s\n' "$users" | awk -v v="$VOLUME" 'NF >= 1 && (NF < 4 || $4 == "<no") { print "  container " $1 " " $2 " " $3 " (unlabelled, uses " v ")" }')
+  left=${left:+$left
+}
   if [ -n "$before" ]; then
-    left=''
     for kind in container volume network; do
       case $kind in
         container) out=$(docker ps -a --filter "label=aura.system-id=$before" --format '{{.ID}} {{.Names}} {{.State}}') ;;
@@ -91,14 +98,16 @@ $foreign"
       left="$left$(printf '%s\n' "$out" | sed -n "s/^\(..*\)$/  $kind \1/p")
 "
     done
-    left=$(printf '%s' "$left" | grep . || true)
-    if [ -n "$left" ]; then
-      [ -n "$ORPHAN" ] || die "resources labelled with the previously declared systemId $before exist: this may be the ORIGINAL installation (nothing was written). Reidentify and redeclare the copy instead, or remove them, or pass --orphan-runtime --confirm-orphan $before to leave them behind:
+  fi
+  left=$(printf '%s' "$left" | grep . || true)
+  if [ -n "$left" ]; then
+    if [ -n "$before" ]; then confirm=$before whose="labelled with the previously declared systemId $before" what="the previously declared systemId"
+    else confirm=$VOLUME whose="of no declared installation using $VOLUME" what="none declared: the volume name"; fi
+    [ -n "$ORPHAN" ] || die "resources $whose exist: this may be the ORIGINAL installation (nothing was written). Reidentify and redeclare the copy instead, or remove them, or pass --orphan-runtime --confirm-orphan $confirm to leave them behind:
 $left"
-      [ "$CONFIRM_ORPHAN" = "$before" ] || die "--orphan-runtime needs the typed confirmation --confirm-orphan $before (the previously declared systemId; nothing was written)"
-      echo "identity-env: --orphan-runtime: leaving behind the resources of systemId $before (never touched by this installation again):
+    [ "$CONFIRM_ORPHAN" = "$confirm" ] || die "--orphan-runtime needs the typed confirmation --confirm-orphan $confirm ($what; nothing was written)"
+    echo "identity-env: --orphan-runtime: leaving behind (never touched by this installation again):
 $left" >&2
-    fi
   fi
   write_identity "$id" "$sc"
   echo "identity-env: redeclared systemId $id (scope $sc, project aura-$sc) in $ENV_FILE${before:+; was $before}"

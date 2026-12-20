@@ -390,7 +390,7 @@ done < <(cd "$DEST" && find . -mindepth 1 -print0)
 if command -v aura >/dev/null 2>&1; then
   AURA_DATA_DIR="$DEST" aura system reidentify --yes || die "could not give the copy a new system identity: run AURA_DATA_DIR=$DEST aura system reidentify --yes"
 else
-  echo "NOTE: aura CLI not found: the copy creates its own system identity on first boot (or run: AURA_DATA_DIR=$DEST aura system reidentify --yes)."
+  echo "NOTE: aura CLI not found: the copy is NOT reidentified yet. Run AURA_DATA_DIR=$DEST aura system reidentify --yes before you redeclare its deployment (identity-env.sh --redeclare-from / release-ctl.sh env --redeclare) or boot it: a redeclare without it declares the source's systemId (README step 6.2)."
 fi
 
 echo

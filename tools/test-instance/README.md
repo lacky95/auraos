@@ -153,7 +153,9 @@ It reads `aura/system.json` from the volume in a one-off container (`--network n
 - `system.json` on the volume is missing or not a valid identity;
 - the volume is labelled `aura.system-id` for another installation;
 - a container of another installation uses the volume (any kind, stopped included);
-- any container (any state), volume or network labelled with the `systemId` the `.env` declared before still exists on this daemon: this may be the original. On a separate test host there is none. `--orphan-runtime --confirm-orphan <previous systemId>` leaves them behind deliberately; they are listed.
+- this may be the original: an unlabelled container uses the volume (an older shell carries no labels), or any container (any state), volume or network labelled with the `systemId` the `.env` declared before still exists on this daemon. On a separate test host there is none. `--orphan-runtime --confirm-orphan <previous systemId>` (none declared: `--confirm-orphan <volume>`) leaves them behind deliberately; they are listed.
+
+The helper image must already be on the host (`--pull never`). A daemon that cannot be reached exits 1.
 
 When `.env` already declares that identity it changes nothing (exit 0). `make up` and `make identity` never redeclare.
 
@@ -172,16 +174,19 @@ docker volume rm test-copy-data
 
 ### 6.6 Normal layout
 
-A copy of a Normal-layout installation follows the same order, with the release tools instead of the checkout (the copy's daemon needs the release images): restore into a neutral volume, reidentify, create `aura-<scope>-app-data` with the copy's labels and copy into it (or keep the neutral volume), then redeclare `compose.env` with its one writer and start it:
+A copy of a Normal-layout installation follows the same order, with the release tools instead of the checkout (the copy's daemon needs the release images): restore into a neutral volume, reidentify, create `aura-<scope>-app-data` with the copy's labels and copy into it (or keep the neutral volume), then redeclare `compose.env` with its one writer and start it. `<C>` is the copy's new `systemId` (`aura/system.json` after step 6.2) and `<scope>` its scope (the first 8 hex of `sha256("aura-scope/1:<C>")`); the labels are the ones `install.sh` gives the data volume:
 
 ```sh
+docker volume create --label aura.system-id=<C> --label aura.managed-by=auraos --label aura.kind=volume \
+  --label aura.logical=app-data --label aura.contract=1 aura-<scope>-app-data
+# copy the neutral volume into it as in step 6.5, then:
 docker run --rm --security-opt label=disable -e AURA_APP_DATA_VOLUME=<volume> -v <volume>:/data \
   -v /var/run/docker.sock:/var/run/docker.sock <release image> /os/release-ctl.sh env --redeclare --confirm redeclare
 docker run --rm --security-opt label=disable -v <volume>:/data \
   -v /var/run/docker.sock:/var/run/docker.sock <release image> /os/release-ctl.sh up
 ```
 
-`AURA_APP_DATA_VOLUME` must name the volume mounted at `/data`. The refusals are those of step 6.4 (the override is the same `--orphan-runtime --confirm-orphan <previous systemId>`).
+`AURA_APP_DATA_VOLUME` must name the volume mounted at `/data`. The refusals are those of step 6.4 (the override is the same `--orphan-runtime --confirm-orphan <previous systemId>`), plus: a started deployment whose `compose.env` declares no `systemId` is a pre-D121 installation and moves with the D121 migration (`release-ctl.sh migrate-d121`), never with a redeclare.
 
 ## 7. First boot
 
