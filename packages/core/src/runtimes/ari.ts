@@ -585,6 +585,18 @@ export interface RuntimeWorkloadState {
 export interface RuntimeManagedWorkload { ref: string; instanceId: string; state?: string; record?: string }
 
 /**
+ * One runtime storage volume as `perAppStorage` found it (plain data). `owned`: this installation's (`verified`
+ * labels with the expected logical name, or `claimed` in the D-6 claim record). `unowned`: it exists but is foreign
+ * (`systemId`: the other installation) or ambiguous (unlabelled, incomplete, another logical name): never mounted.
+ */
+export type RuntimeStorageState =
+  | { name: string; state: 'absent' }
+  | { name: string; state: 'owned'; reason: string }
+  | { name: string; state: 'unowned'; class: 'foreign' | 'ambiguous'; reason: string; systemId?: string };
+/** Both names of a per-app sidecar volume: the installation's scoped one first, then the unscoped legacy one. */
+export interface RuntimePerAppStorage { runtime: string; logical: string; scoped: RuntimeStorageState; legacy: RuntimeStorageState }
+
+/**
  * One OS sidecar as the kernel decided it (Phase 6 D-S): the resolved spec
  * (sidecar-spec.ts: what the app may run, checked against its templates and
  * permissions), the record the runtime keeps with it, the env and the
@@ -665,8 +677,15 @@ export interface RuntimeWorkloads {
   /** Refs of the OS-managed workloads of an instance that sidecar `owner` spawned. */
   spawnedBy(instanceId: string, owner: string): Promise<string[]>;
   inspect(ref: string): Promise<RuntimeWorkloadState | null>;
-  /** A runtime storage volume of that name exists (a pre-OS-sidecar per-app volume). */
-  storageExists(name: string): Promise<boolean>;
+  /**
+   * A per-app sidecar volume of logical name `aura-<appId>-<vol>` (pre-OS-sidecar, SDK era), looked up under both
+   * names it can have (D121 F1, C18 P2): the installation's scoped name (what the D121 migration copies to) and the
+   * unscoped legacy name (the migration's never-written rollback point). Each is absent, owned (verified labels of
+   * this installation, or recorded in the D-6 claim) or unowned (foreign or ambiguous), classified by the runtime's
+   * own ownership vocabulary. The kernel picks from these (`perAppVolumeSource`); it never mounts an unowned one.
+   * Throws when the runtime cannot be read (never reported as absent).
+   */
+  perAppStorage(logical: string): Promise<RuntimePerAppStorage>;
   /**
    * The image is present (fetched once, concurrent callers with the same
    * credential share the fetch). `credential` is asked only when it is

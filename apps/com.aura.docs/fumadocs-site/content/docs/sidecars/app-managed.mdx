@@ -31,7 +31,8 @@ work any more either.
 
 Apps that used the docker mode moved to the OS path in AuraOS 0.0.60 and
 kept their data: the OS uses an existing `aura-<appId>-<volume>`
-volume for the template-named sidecar, and their first OS start took over
+volume this installation owns (or its D121 scoped copy) for the template-named
+sidecar ([lookup order](/docs/sidecars/templates)), and their first OS start took over
 the container they had run themselves (`takeover`).
 
 ## Migrate an app
@@ -48,8 +49,8 @@ A template with `privileged`, `capabilities`, `devices` or `publish` also
 needs `sidecars.privileged`. `inheritDockerSocket` is refused.
 
 **2. Volumes.** Plain volumes (`{ name, target }`) keep their data, nothing
-to do: an existing `aura-<appId>-<volume>` docker volume wins for the
-template-named sidecar, else `<app data>/.sidecars/<service>/<volume>`,
+to do: an existing `aura-<appId>-<volume>` docker volume this installation
+owns wins for the template-named sidecar (an unowned one refuses the start), else `<app data>/.sidecars/<service>/<volume>`,
 where the docker mode put new ones too. Volumes with `volume` or `subpath`
 are refused (400): copy the data into `<app data>/.sidecars/<service>/<volume>`
 and remove the two fields. A volume that only gave the sidecar the app's

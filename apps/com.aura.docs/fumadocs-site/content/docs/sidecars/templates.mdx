@@ -91,10 +91,22 @@ On the OS path a volume lives in your app's own data dir:
 |---|---|
 | default | `<app data>/.sidecars/<sidecar-name>/<volume>`, one dir per sidecar |
 | `"shared": true` | `<app data>/.sidecars/<template-name>/<volume>`, one dir for every sidecar of the template |
-| an existing `aura-<appId>-<volume>` docker volume | used instead, for the sidecar named like its template |
+| an existing `aura-<appId>-<volume>` docker volume this installation owns | used instead, for the sidecar named like its template |
 
 The last row is for migration: a service that the SDK's docker path ran
-before keeps its data when it moves to the OS path. Because everything else
+before keeps its data when it moves to the OS path. The OS looks for that
+volume in this order (D121): the installation's scoped copy
+`aura-<scope>-aura-<appId>-<volume>` (what the D121 migration made) when its
+ownership labels verify; else the unscoped `aura-<appId>-<volume>` when it is
+labelled for this installation or recorded in its adopt claim; else, when
+neither exists, the subpath above. A volume of either name that is not
+verified as this installation's refuses the sidecar start
+(`runtime-ownership-ambiguous`, or `runtime-ownership-foreign` for another
+installation's): it is never mounted, and never silently replaced by an
+empty subpath. `aura runtime ownership` names it; the owner claims it
+(`aura runtime adopt --legacy --preview`, owner approval) or removes it. A
+migrated installation mounts its scoped copy; the unscoped original stays
+the migration's untouched rollback point. Because everything else
 lives in the app's data dir, `aura mount add <appId> --data` reaches the
 sidecar's state, and backup, move and uninstall take it along.
 

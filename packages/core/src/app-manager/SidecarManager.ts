@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { AppRegistry } from '../catalog/index.js';
 import type { ContainerSidecarBackend } from '../runtimes/container/backends.js';
-import type { RuntimeWorkloads } from '../runtimes/ari.js';
+import type { RuntimePerAppStorage, RuntimeWorkloads } from '../runtimes/ari.js';
 import type { InstanceTokens } from './InstanceTokens.js';
 import type { FanoutTarget, MountManager } from './MountManager.js';
 import type { PermissionManager } from '../permissions/PermissionManager.js';
@@ -376,11 +376,14 @@ export class SidecarManager {
     const rt = this.opts.runner.sidecarRuntime();
     const appDataSubpath = dirname(inst.instanceDataDir).slice(rt.dataDir.length).replace(/^\/+/, '');
 
-    // Legacy per-app volumes only matter for templates the SDK ran before.
-    const legacy = new Set<string>();
-    for (const v of (manifest.services ?? []).flatMap((s) => s.volumes ?? [])) {
-      const name = `aura-${inst.appId}-${v.name}`;
-      if (await this.wl().storageExists(name)) legacy.add(name);
+    // Legacy per-app volumes only matter for templates the SDK ran before (the template-named sidecar):
+    // both names, classified by the runtime (D121 F1); resolveSidecarSpec picks or refuses (perAppVolumeSource).
+    const perApp = new Map<string, RuntimePerAppStorage>();
+    if ((req.name ?? (req.suffix ? null : req.template)) === req.template) {
+      for (const v of (manifest.services ?? []).find((s) => s.name === req.template)?.volumes ?? []) {
+        const logical = `aura-${inst.appId}-${v.name}`;
+        if (!perApp.has(logical)) perApp.set(logical, await this.wl().perAppStorage(logical));
+      }
     }
     // D108: setup values only for a template that references one (every other spawn is unchanged).
     const refs = Object.values((manifest.services ?? []).find((s) => s.name === req.template)?.env ?? {}).some(isEnvValueRef);
@@ -392,7 +395,7 @@ export class SidecarManager {
       can: (p) => this.opts.permissions.hasPermission(inst.appId, p),
       appDataSubpath,
       appDataVolume: rt.appDataVolume,
-      legacyVolumeExists: (n) => legacy.has(n),
+      perAppVolume: (n) => perApp.get(n),
       ...(setupValues ? { setupEnv: setupValues } : {}),
     });
     // B12: an inheritHome sidecar runs as its app's identity; a conflicting template user is refused (D105).

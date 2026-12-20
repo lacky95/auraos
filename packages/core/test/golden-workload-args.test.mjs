@@ -68,7 +68,11 @@ function fakeDocker(t, { failStart = false, dieOnBoot = false, missingImages = [
     calls.push(args.map((a, i) => (args[i - 1] === '--env-file' ? fs.readFileSync(a, 'utf-8').split('\n').filter(Boolean) : a)));
     // `docker --config <dir> pull …`: a credentialed pull (the auth file dir is the throwaway one).
     const [verb] = args[0] === '--config' ? args.slice(2) : args;
-    if (verb === 'volume') reply(cb, args.at(-1) === `aura-${APP}-legacy` ? 0 : 1, '', 'no such volume');
+    // D121 F1 (C18 P2): the pre-OS-sidecar volume is this installation's (labelled); only an owned one is mounted.
+    if (verb === 'volume') {
+      if (args.at(-1) === `aura-${APP}-legacy`) reply(cb, 0, `${JSON.stringify(ownershipMetadata({ systemId: SID, kind: 'volume', logical: `aura-${APP}-legacy` }))}\n`);
+      else reply(cb, 1, '', 'no such volume');
+    }
     else if (verb === 'image') {
       if (args.includes('{{.Id}}') && missingImages.includes(args.at(-1))) reply(cb, 1, '', 'No such image');
       // B12b: the image's own Config.User (empty: root).

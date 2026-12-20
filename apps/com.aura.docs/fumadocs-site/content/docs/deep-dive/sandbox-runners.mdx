@@ -364,8 +364,11 @@ what may be asked live, pure and docker-free, in `sidecar-spec.ts`:
   `image` ≠ template → `sidecars.anyImage`; `privileged` / `capabilities` /
   `devices` / `publish` → `sidecars.privileged`; `inheritDockerSocket` →
   403, always (no sidecar gets the Docker socket); `volume` / `subpath` → 400.
-  Volumes resolve to `aura-<appId>-<vol>` if that legacy volume exists (only
-  for the template-named sidecar), else a volume-subpath of the app-data
+  Volumes resolve (only for the template-named sidecar; D121 F1,
+  `perAppVolumeSource`) to the owned scoped `aura-<scope>-aura-<appId>-<vol>`,
+  else the owned or claimed legacy `aura-<appId>-<vol>`; an existing unowned
+  one refuses the spawn (`runtime-ownership-ambiguous`/`-foreign`); only when
+  neither exists a volume-subpath of the app-data
   volume at `<app data>/.sidecars/<sidecar or template if shared>/<vol>`.
 - `specHash` is a sha256 over the canonical JSON (keys sorted at every
   level) of the resolved spec, first 16 hex chars.
