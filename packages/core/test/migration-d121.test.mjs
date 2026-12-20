@@ -1107,3 +1107,47 @@ test('C12 R-a: a new workload the daemon is already auto-removing (--rm race) is
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ─── C18 P2 option A: an SDK-era per-app sidecar volume is claimed, copied (labelled) and then mounted scoped ─────
+
+test('C18 P2 (A): a claimed per-app sidecar volume is copied to aura-<scope>-aura-<appId>-<vol> with owner labels; P2 then mounts the copy, never the original', async (t) => {
+  const f = legacy();
+  f.vol('aura-io.x.a-data', { 'pg/PG_VERSION': '16', 'pg/base/1': 'rows' });
+  // The real scope of SID (the kernel derives it; the fixtures' SCOPE is a stand-in), as the resolver's inventory names it.
+  const { deriveScope } = await import('../dist/runtimes/container/ownership.js');
+  const scope = deriveScope(SID);
+  const inv = inventory({ scope });
+  // The item exactly as the resolver's inventory makes it from the manifest evidence (runtime-ownership.test.mjs).
+  inv.claim.items.splice(-1, 0, { ref: 'volume:aura-io.x.a-data', name: 'aura-io.x.a-data', kind: 'volume', current: { class: 'ambiguous', reason: 'unlabelled' },
+    evidence: ['per-app-volume-of:io.x.a/data'], dependencies: [], change: 'record' });
+  const { dir, made } = setup(f, inv);
+  const SV = `aura-${scope}-aura-io.x.a-data`;
+  assert.ok(made.plan.volumes.some((v) => v.from === 'aura-io.x.a-data' && v.to === SV), 'claimed and planned');
+  const before = new Map([...f.st.volumes.get('aura-io.x.a-data').files]);
+  const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.equal(j.state, 'applied');
+  const copy = f.st.volumes.get(SV);
+  assert.deepEqual(copy.labels, { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'volume', 'aura.logical': 'aura-io.x.a-data', 'aura.contract': '1' });
+  assert.deepEqual(new Map([...copy.files]), before, 'contents copied');
+  assert.deepEqual(new Map([...f.st.volumes.get('aura-io.x.a-data').files]), before, 'the original is untouched: the rollback point');
+  assert.deepEqual(f.st.volumes.get('aura-io.x.a-data').labels, {}, 'the original stays unlabelled');
+
+  // P2 on the migrated install: the runtime's probe (real containerSidecars over this daemon state) and the kernel's pick.
+  const childProcess = (await import('node:child_process')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  t.mock.method(childProcess, 'execFile', (cmd, args, _o, cb) => {
+    const v = args[0] === 'volume' && args[1] === 'inspect' ? f.st.volumes.get(args.at(-1)) : undefined;
+    queueMicrotask(() => (v ? cb(null, `${JSON.stringify(v.labels)}\n`, '') : cb(Object.assign(new Error('no such volume'), { code: 1 }), '', `Error: no such volume: ${args.at(-1)}`)));
+    return { stdin: { end() {} } };
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const { containerSidecars } = await import('../dist/runtimes/container/sidecars.js');
+  const { perAppVolumeSource } = await import('../dist/app-manager/sidecar-spec.js');
+  const found = await containerSidecars({}, { baseImage: 'aura-base', systemId: () => SID }).perAppStorage('aura-io.x.a-data');
+  assert.equal(found.scoped.name, SV);
+  assert.equal(found.scoped.state, 'owned');
+  assert.equal(found.legacy.state, 'unowned');
+  assert.equal(perAppVolumeSource(found, 'db'), SV, 'the scoped copy is mounted; the unlabelled original never is');
+  rmSync(dir, { recursive: true, force: true });
+});

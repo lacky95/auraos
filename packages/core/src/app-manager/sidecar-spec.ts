@@ -336,9 +336,10 @@ export function parseSpawnRequest(body: unknown): SidecarSpawnRequest {
  *   5. else (the legacy volume exists but is not this installation's): refused (D105 `runtime-ownership-ambiguous`,
  *      or `-foreign` for another installation's), never mounted and never replaced by an empty subpath.
  * Once the scoped copy exists the unscoped original is the migration's never-written rollback point and is not
- * looked at. The D-4 inventory has no evidence for SDK-era per-app volumes (only the shell's own mounts count for
- * volumes), so the migration neither claims nor copies them: on a migrated install such a legacy volume stays
- * unlabelled and refuses here until the owner adopts it: `aura runtime ownership` names it, and recording a claim needs `aura runtime adopt
+ * looked at. The D-4 inventory evidences a per-app volume from the installed app's manifest (`per-app-volume-of`,
+ * container/ownership.ts persistedEvidence), so the migration claims it and copies it, labelled, to the scoped name.
+ * An install migrated before that (or a system app's volume: its manifest is not on the data volume) keeps an
+ * unlabelled legacy volume, which refuses here until the owner adopts it (option B): `aura runtime ownership` names it, and recording a claim needs `aura runtime adopt
  * --apply` for volumes (D121 D-6, not implemented yet: option B). Claims reach the runtime through
  * `containerSidecars({ claims })`. Owner acceptance of the refusal is pending: a softer policy (for example a
  * warning and the subpath) would replace only `refuse` below, and must stay an explicit owner decision.

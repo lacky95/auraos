@@ -360,6 +360,11 @@ export interface AdoptEvidence {
    * `warm-pool`, `respawn-record`: persisted state under /data). Absent: `instance-record`.
    */
   instanceSources?: Record<string, string[]>;
+  /**
+   * `<appId>/<volume>` of every per-app sidecar volume an installed app's manifest declares (`services[].volumes[]`,
+   * the pre-OS-sidecar volume `aura-<appId>-<volume>`; C18 P2 option A). Evidence for that exact volume name only.
+   */
+  perAppVolumes?: string[];
 }
 
 export interface AdoptPreviewRequest {

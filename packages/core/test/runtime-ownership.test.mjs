@@ -854,3 +854,47 @@ test('O3: every resource of the Developer docker-compose.yml is owned (labels), 
   d.containers.at(-1).Config.Labels = { 'com.docker.compose.service': 'aura-base' };
   assert.ok(resolverOn(d).res.collisions().some((c) => c.resource.name === baseName));
 });
+
+// ─── C18 P2 option A: per-app sidecar volumes are evidenced from the installed apps' manifests ────────────────
+
+const manifestFs = (extraFiles = {}) => {
+  const files = {
+    '/data/scopes/global/apps/io.x.app/app.manifest.json': JSON.stringify({ id: 'io.x.app', services: [{ name: 'db', volumes: [{ name: 'data', target: '/d' }, { name: 'raw', target: '/r', volume: 'elsewhere' }] }] }),
+    '/data/scopes/users/default/apps/io.u.app/app.manifest.json': JSON.stringify({ id: 'io.u.app', services: [{ name: 'w', volumes: [{ name: 'cache', target: '/c' }] }] }),
+    // A directory whose manifest names another id is no evidence (never guessed).
+    '/data/scopes/global/apps/io.liar/app.manifest.json': JSON.stringify({ id: 'io.other', services: [{ name: 'x', volumes: [{ name: 'data', target: '/d' }] }] }),
+    ...extraFiles,
+  };
+  const dirs = { '/data/scopes/global/apps': ['io.x.app', 'io.liar', '../etc'], '/data/scopes/users': ['default', '..'], '/data/scopes/users/default/apps': ['io.u.app'] };
+  return { readdir: (d) => dirs[d] ?? [], read: (f) => { if (!(f in files)) throw new Error('ENOENT'); return files[f]; } };
+};
+
+test('C18 P2 (A) persisted evidence: the installed apps\' declared per-app sidecar volumes (global + user scopes), exact and read only', () => {
+  const ev = persistedEvidence('/data', manifestFs());
+  assert.deepEqual(ev.perAppVolumes, ['io.u.app/cache', 'io.x.app/data'], 'volume/subpath templates and a mismatching manifest id are not evidence');
+  assert.deepEqual(mergeEvidence({ instanceIds: [] }, ev).perAppVolumes, ['io.u.app/cache', 'io.x.app/data']);
+  assert.equal('perAppVolumes' in mergeEvidence({ instanceIds: [] }, { instanceIds: [] }), false);
+});
+
+test('C18 P2 (A) inventory: an unlabelled aura-<appId>-<vol> is claimed (per-app-volume-of); a foreign-labelled one and a non-matching name get no evidence', () => {
+  const d = legacyWithTool();
+  d.volumes.push({ Name: 'aura-io.x.app-data', Labels: {} });
+  d.volumes.push({ Name: 'aura-io.u.app-cache', Labels: ownershipMetadata({ systemId: OTHER, kind: 'volume', logical: 'aura-io.u.app-cache' }) });
+  d.volumes.push({ Name: 'aura-io.x.app-other', Labels: {} });
+  const rec = recordingDocker(d);
+  const inv = offlineInventory('/data', { engine: dockerOwnershipEngine(rec.cli), self: TOOL,
+    read: (f) => { if (f === '/data/aura/system.json') return JSON.stringify({ systemId: OWN }); throw new Error('ENOENT'); }, fs: manifestFs() });
+  const it = Object.fromEntries(inv.claim.items.map((i) => [i.name, i]));
+  assert.deepEqual(it['aura-io.x.app-data'].evidence, ['per-app-volume-of:io.x.app/data']);
+  assert.equal(it['aura-io.x.app-data'].refusal, undefined, 'claimable: the migration copies it');
+  assert.equal(it['aura-io.x.app-data'].change, 'record');
+  assert.equal(it['aura-io.u.app-cache'], undefined, 'another installation\'s volume is never a legacy claim item');
+  assert.ok(inv.foreign.some((f) => f.name === 'aura-io.u.app-cache'));
+  assert.equal(it['aura-io.x.app-other'].refusal?.code, 'no-evidence', 'only the declared name is evidenced');
+  // Even asked for explicitly, the foreign one carries no per-app evidence and is refused.
+  const res = createContainerResolver({ systemId: OWN, engine: dockerOwnershipEngine(rec.cli), self: TOOL, selfRole: 'tool' });
+  const p = res.adoptPreview({ refs: ['volume:aura-io.u.app-cache'], evidence: { perAppVolumes: ['io.u.app/cache'] } });
+  assert.deepEqual(p.items[0].evidence, []);
+  assert.ok(p.items[0].refusal);
+  assertReadOnly(rec.calls);
+});
