@@ -80,6 +80,14 @@ what is new; re-read at the gate)*:
 - **Fresh install before R1.1:** a fresh install needs
   `aura admin homes ownership --dry-run`, then `--apply <digest>`, before your
   Terminal starts. R1.1 provisions fresh homes correctly.
+- **Uninstalling an app detaches its mounts.** Uninstalling or deleting an app
+  detaches it from every app that had it mounted and forgets those mounts:
+  reinstalling it does not bring them back (mount it again with
+  `aura mount add`).
+- **Before removing an installation,** run `aura admin release-mounts` while
+  the shell is up: it detaches every cross-app mount and checks none remains.
+  It covers only the mounts AuraOS makes under its mount roots, so check for
+  any mount under the data volume yourself before removing the volume.
 - *(Each accepted `blocks: release` row of the known-failures record, in user
   terms, with its workaround.)*
 

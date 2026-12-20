@@ -85,7 +85,7 @@ function built<T extends object>(r: T | { invalid: string }): T {
   return r as T;
 }
 
-const ROUTES: Array<{ route: string; req: AdminRequest; other: AdminRequest; action: string }> = [
+const ROUTES: Array<{ route: string; req: AdminRequest; other: AdminRequest; action: string; level?: 'fresh' }> = [
   {
     route: '/api/admin/cap-doctor',
     req: built(capDoctorFixRequest({ names: ['git', 'adb', 'git'] })).req,
@@ -99,7 +99,8 @@ const ROUTES: Array<{ route: string; req: AdminRequest; other: AdminRequest; act
     action: 'admin.change',
   },
   { route: '/api/admin/reap-orphans', req: reapOrphansRequest(false), other: reapOrphansRequest(true), action: 'admin.change' },
-  { route: '/api/admin/release-mounts', req: releaseMountsRequest(), other: reapOrphansRequest(false), action: 'admin.change' },
+  // Strips every running app's mounts, only before a removal: the owner's password (review M-2).
+  { route: '/api/admin/release-mounts', req: releaseMountsRequest(), other: reapOrphansRequest(false), action: 'admin.change', level: 'fresh' },
   {
     route: '/api/admin/install-aura-shim',
     req: installAuraShimRequest(['/os/toolchain/bin/aura', '/usr/local/bin/aura']),
@@ -109,19 +110,19 @@ const ROUTES: Array<{ route: string; req: AdminRequest; other: AdminRequest; act
 ];
 
 for (const r of ROUTES) {
-  test(`${r.route}: the System Terminal asks (202, one click), then acts once as the approving owner`, async () => {
+  test(`${r.route}: the System Terminal asks (202, ${r.level === 'fresh' ? 'the password' : 'one click'}), then acts once as the approving owner`, async () => {
     const first = await ownerAction(ctx(), r.req, deps());
     assert.ok(first instanceof Response);
     assert.equal(first.status, 202);
     const body = await first.json() as Record<string, any>;
     assert.equal(body.error, 'needs-approval');
     assert.equal(body.action, r.action);
-    assert.equal(body.level, 'session');
+    assert.equal(body.level, r.level ?? 'session');
     assert.equal(body.display.title, r.req.title);
     const id = body.approvalId as string;
 
     // Approved for this exact request only.
-    assert.equal((await store.approve(id, DECIDER)).ok, true);
+    assert.equal((await store.approve(id, { ...DECIDER, fresh: r.level === 'fresh' })).ok, true);
     const mismatch = await ownerAction(ctx({ 'x-aura-approval': id }), r.other, deps());
     assert.ok(mismatch instanceof Response);
     assert.equal((await mismatch.json() as { refused?: string }).refused, 'mismatch');

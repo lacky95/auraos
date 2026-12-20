@@ -297,6 +297,11 @@ export class MountManager {
   private mounts = new Map<string, Map<string, AuraMount>>();
   /** Background fan-out work, awaited by `settled()` (tests, e2e). */
   private fanout: Promise<void> = Promise.resolve();
+  /**
+   * Set by `releaseAllMounts` (the removal of this installation): no bind is made again for the rest of
+   * this shell's life, or one could come back between the release and the volume's removal.
+   */
+  private released = false;
 
   constructor(private readonly opts: MountManagerOpts) {}
 
@@ -400,6 +405,7 @@ export class MountManager {
    * stop the rest from coming back, and none of it may block a spawn.
    */
   async reapply(instanceId: string): Promise<{ restored: number; failed: number }> {
+    if (this.released) { console.warn(`[MountManager] ${RELEASED}: not restoring the mounts of ${instanceId}`); return { restored: 0, failed: 0 }; }
     const specs = this.readDecls(instanceId);
     if (specs.length === 0) { this.pruneStale(instanceId); return { restored: 0, failed: 0 }; }
     if (!this.capable().ok) return { restored: 0, failed: specs.length };
@@ -486,7 +492,7 @@ export class MountManager {
     try {
       return readFileSync('/proc/self/mountinfo', 'utf-8')
         .split('\n')
-        .map((l) => l.split(' ')[4] ?? '')
+        .map((l) => unescapeMountinfo(l.split(' ')[4] ?? ''))
         .filter((p) => p.startsWith(`${this.opts.dataDir}/`)
           && (p.includes(`/${MOUNT_DIR_NAME}/`) || (p.startsWith(canonicalRoot) && !p.includes('/.state/'))));
     } catch {
@@ -722,6 +728,8 @@ export class MountManager {
     opts: { persist?: boolean; origin?: MountOrigin },
   ): Promise<AuraMount> {
     const { kind, id } = spec;
+    // Every add, re-bind, restore and fan-out comes through here.
+    if (this.released) throw new Error(`${RELEASED}: every bind was released for the removal of this installation; no new mount until the shell restarts`);
 
     if (this.mounts.get(instanceId)?.has(id)) {
       throw new Error(`${id} is already mounted into ${instanceId}`);
@@ -949,13 +957,21 @@ export class MountManager {
     what: string, match: (m: AuraMount) => boolean, matchDecl: (d: AddMountSpec) => boolean,
   ): { detached: number; failed: number } {
     let detached = 0, failed = 0;
+    /** Per consumer, the mount ids whose detach failed: they stay listed AND declared (cache and file in step). */
+    const stuck = new Map<string, Set<string>>();
     if (this.opts.mounts) {
       for (const [consumer, set] of [...this.mounts]) {
         let changed = false;
         for (const m of [...set.values()]) {
           if (!match(m)) continue;
           try { this.rt().detach(consumer, m.hostDest); }
-          catch (err) { failed++; console.warn(`[MountManager] could not detach ${m.id} from ${consumer}: ${(err as Error).message}`); continue; }
+          catch (err) {
+            failed++;
+            if (!stuck.has(consumer)) stuck.set(consumer, new Set());
+            stuck.get(consumer)!.add(m.id);
+            console.warn(`[MountManager] could not detach ${m.id} from ${consumer}: ${(err as Error).message}`);
+            continue;
+          }
           set.delete(m.id);
           detached++;
           changed = true;
@@ -971,7 +987,7 @@ export class MountManager {
       if (!name.endsWith('.json')) continue;
       const key = name.slice(0, -'.json'.length);
       const specs = this.readDecls(key);
-      const kept = specs.filter((d) => !matchDecl(d));
+      const kept = specs.filter((d) => !matchDecl(d) || !!stuck.get(key)?.has(this.mountId(d.targetAppId, kindOf(d))));
       if (kept.length !== specs.length) this.writeDeclFile(key, kept);
     }
     if (detached || failed) console.log(`[MountManager] removed ${what}: ${detached} bind(s) detached, ${failed} failed`);
@@ -987,10 +1003,20 @@ export class MountManager {
    * volume would recurse into a bind left behind and delete its source.
    * Never on a restart or shutdown: re-adopted instances keep their binds.
    *
+   * From the first call on, this shell makes no bind again (add, restore,
+   * re-bind and fan-out refuse with `mounts-released`) until it restarts, so
+   * none comes back before the volume is removed. Queued fan-out work is
+   * settled first. Scope: only the binds this manager makes; other mounts
+   * under the volume are not its to judge, so the host-side guard before
+   * `docker volume rm` stays the authoritative check.
+   *
    * Throws a `MountReleaseError` (code `mount-release-incomplete`) naming
    * every surviving mountpoint; the caller must not remove the volume then.
+   * Survivors stay listed (only the detached binds leave the cache).
    */
-  releaseAllMounts(): { released: string[] } {
+  async releaseAllMounts(): Promise<{ released: string[] }> {
+    this.released = true;
+    await this.settled();
     const released: string[] = [];
     // Deepest first (a `work/<app>` bind sits under a consumer root); a stacked bind is listed once.
     const paths = [...new Set(this.liveMountPaths())].sort((a, b) => b.length - a.length);
@@ -1000,8 +1026,12 @@ export class MountManager {
       try { this.rt().detach(parsed.instanceId, this.rt().hostPath(path)); released.push(path); }
       catch (err) { console.warn(`[MountManager] release ${path}: ${(err as Error).message}`); }
     }
-    this.mounts.clear();
     const survivors = [...new Set(this.liveMountPaths())];
+    const live = new Set(survivors.map((p) => this.rt().hostPath(p)));
+    for (const [consumer, set] of [...this.mounts]) {
+      for (const m of [...set.values()]) if (!live.has(m.hostDest)) set.delete(m.id);
+      if (set.size === 0) this.mounts.delete(consumer);
+    }
     if (survivors.length) throw new MountReleaseError(survivors);
     if (released.length) console.log(`[MountManager] released ${released.length} bind(s); none remain`);
     return { released };
@@ -1042,6 +1072,7 @@ export class MountManager {
     opts: { inherit: boolean; exclude: string[]; forceRo: boolean },
   ): Promise<{ restored: number; inherited: number; failed: number }> {
     let restored = 0, inherited = 0, failed = 0;
+    if (this.released) { console.warn(`[MountManager] ${RELEASED}: not restoring the mounts of ${consumer}`); return { restored, inherited, failed }; }
     if (!this.capable().ok) return { restored, inherited, failed };
     const have = () => this.mounts.get(consumer) ?? new Map<string, AuraMount>();
     for (const spec of this.readDecls(consumer)) {
@@ -1312,7 +1343,7 @@ export class MountManager {
   private readModeAt(path: string): MountMode {
     try {
       const line = readFileSync('/proc/self/mountinfo', 'utf-8')
-        .split('\n').find((l) => l.split(' ')[4] === path);
+        .split('\n').find((l) => unescapeMountinfo(l.split(' ')[4] ?? '') === path);
       return (line?.split(' ')[5] ?? '').split(',').includes('ro') ? 'ro' : 'rw';
     } catch { return 'rw'; }
   }
@@ -1351,6 +1382,14 @@ export class MountManager {
       throw new Error(`refusing mount: ${mount.containerPath} arrived in ${instanceId} without its idmapping`);
     }
   }
+}
+
+/** The refusal after `releaseAllMounts`: this shell makes no bind again until it restarts. */
+const RELEASED = 'mounts-released';
+
+/** `/proc/self/mountinfo` escapes space, tab, newline and backslash in a path as `\ooo` (octal). */
+function unescapeMountinfo(field: string): string {
+  return field.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
 }
 
 /** `releaseAllMounts` left binds behind: the installation's volume must not be removed. */
