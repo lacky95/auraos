@@ -109,8 +109,11 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
         process.on('SIGTERM', onTerm);
         cleanups.push(() => { process.removeListener('SIGINT', onInt); process.removeListener('SIGTERM', onTerm); });
       }
-      const onData = (d: Buffer) => {
-        if (ws.readyState === WebSocket.OPEN) ws.send(Buffer.concat([Buffer.from([STDIN]), d]));
+      // A string when someone set an encoding on stdin before us (the `aura jump`
+      // picker reads keys as utf8, and an encoding cannot be unset): send bytes.
+      const onData = (d: Buffer | string) => {
+        const bytes = typeof d === 'string' ? Buffer.from(d, 'utf8') : d;
+        if (ws.readyState === WebSocket.OPEN) ws.send(Buffer.concat([Buffer.from([STDIN]), bytes]));
       };
       const onEnd = () => sendJson({ op: 'eof' });
       stdin.on('data', onData);
