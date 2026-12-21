@@ -175,10 +175,13 @@ export interface CheckoutSafety {
 }
 
 export function checkoutSafety(appDir: string): CheckoutSafety {
+  // An installed app dir belongs to its owner (5-main): git runs as that owner, as
+  // readAppSource does, or the root shell's git refuses it as dubious ownership.
+  const as = authorGitOptions(appDir);
   const lines = (args: string[]): string[] | null => {
     try {
       return execFileSync('git', ['-C', appDir, ...args],
-        { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: GIT_ENV }).toString().split('\n').filter(Boolean);
+        { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...GIT_ENV, ...as.env } }).toString().split('\n').filter(Boolean);
     } catch { return null; }
   };
   const changes = lines(['status', '--porcelain']);
