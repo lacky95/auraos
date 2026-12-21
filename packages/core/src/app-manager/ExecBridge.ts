@@ -148,6 +148,8 @@ export interface ExecBridgeDeps {
   sessionCredentials?(input: { instanceId: string; sessionId: string; ctx: SessionContext; caller: SessionCaller }): Record<string, string> | null;
   /** The session ended: its credentials stop verifying. */
   endSessionCredentials?(sessionId: string): void;
+  /** The session's Context keys (sessionContextEnv.ts): never one the session's env already has. */
+  sessionContextEnv?(input: { instanceId: string; sessionId: string; ctx: SessionContext; caller: SessionCaller }): Promise<Record<string, string>>;
 }
 
 const MAX_ARGV = 1024;
@@ -306,6 +308,8 @@ export class ExecBridge {
     const cwd = open.cwd ?? ctx.cwd;
     const sessionId = randomUUID();
     env['AURA_SESSION'] = sessionId;
+    const keys = await this.deps.sessionContextEnv?.({ instanceId, sessionId, ctx, caller }) ?? {};
+    for (const [k, v] of Object.entries(keys)) if (!(k in env) && !RESERVED_ENV.has(k)) env[k] = v;
     Object.assign(env, this.deps.sessionCredentials?.({ instanceId, sessionId, ctx, caller }) ?? {});
     return {
       ...ctx, env, sessionId, instanceId,

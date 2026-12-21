@@ -482,6 +482,23 @@ Anything you start in the session can use the token, including scripts from
 the app's tree: the same trust you already give them by running them with
 your home. A root tab and a sidecar session get no token.
 
+**Context keys in a session:** a session also gets the Context keys of the
+identity its token carries, by the same rule as an app's start (declared and
+granted, `aura grant ctx`, your vault first), so a model key or a login your
+Terminal has works in the session too:
+
+| `--home` | The session's Context keys |
+|---|---|
+| `private`, `ephemeral` | the keys granted to your Terminal (only when you jumped from your Terminal; otherwise none) |
+| `app` | the keys the app itself starts with, only when you are the instance's owner |
+
+A key never replaces the session's own environment (home, identity, `PATH`,
+`OS_API_BASE`, `AURA_*`), and protected keys never reach it. Keys granted with
+`aura grant ctx` are audited by name when a session gets them (`context.grant-use`,
+via `jump-session`). A root tab, a sidecar session and a session into a Terminal
+get none. Keys granted to your Terminal reach a session at once; the Terminal
+itself gets them on its next start.
+
 **Runtime limitation (container runtime, Linux):** a session as yourself
 (`private`, `ephemeral`) lists only its own processes. Linux shows a process
 list either per process owner or to everyone in the PID namespace, so showing

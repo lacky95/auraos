@@ -83,6 +83,7 @@ import { BASE_GROUP, BASE_PASSWD, identityAccountName, isNonRootIdentity, isSess
 import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/passwd.js';
 import type { SessionCaller, SessionContext } from './ExecBridge.js';
 import { sessionCredentials } from './sessionCredentials.js';
+import { sessionContextEnv } from './sessionContextEnv.js';
 import type { JumpHomeMode } from '../homes/types.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
@@ -556,6 +557,12 @@ export class AppManager {
         instance: (id) => { const i = this.instances.get(id); return i ? { appId: i.appId, owner: i.owner } : null; },
       }, input),
       endSessionCredentials: (sessionId) => this.tokens.endSession(sessionId),
+      sessionContextEnv: (input) => sessionContextEnv({
+        context: this.context,
+        instance: (id) => { const i = this.instances.get(id); return i ? { appId: i.appId, owner: i.owner } : null; },
+        declared: (appId) => this.registry.getById(appId)?.context,
+        audit: (entry) => new AdminAudit(() => defaultRedis()).record(entry),
+      }, input),
     });
     this.osSidecars  = new SidecarManager({
       runner:      this.container,
