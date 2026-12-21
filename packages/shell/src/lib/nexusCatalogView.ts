@@ -98,7 +98,7 @@ const INSTALL_FIELDS = ['install', 'installed', 'installedVersion', 'installing'
 export function generalCatalog(cat: Catalog, publicSources: ReadonlySet<string>): Catalog & { access: 'catalog' } {
   // The bundled seed by its kind, never by name: an owner's source may be called "seed".
   const apps = cat.apps
-    .filter((a) => a.sourceKind === 'seed' || (publicSources.has(a.sourceName) && a.sourceKind !== 'seed'))
+    .filter((a) => a.sourceKind === 'seed' || publicSources.has(a.sourceName))
     .map((a) => {
       const e = { ...a } as Record<string, unknown>;
       for (const f of INSTALL_FIELDS) delete e[f];
