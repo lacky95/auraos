@@ -304,7 +304,8 @@ test('install gate (D31): no approval, or a body autoApprove, stops at permissio
 
   // M1: over a dev checkout, force is bound: an approval of the plain install is not one for replacing it.
   mkdirSync(join(scopes[2].appsDir, 'io.gate.app', '.git'), { recursive: true });
-  await assert.rejects(() => until(mgr.install({ ref: dir, scope: 'user', approval: async () => true })), /dev checkout/);
+  await assert.rejects(() => until(mgr.install({ ref: dir, scope: 'user', approval: async () => true })),
+    (e) => e.name === 'DevCheckoutError' && e.code === 'dev-checkout' && e.checkout.clean === false && /dev checkout/.test(e.message));
   let forced = null;
   const force = mgr.install({ ref: dir, scope: 'user', replaceCheckout: true, approval: async (b) => { forced = b; return false; } });
   await until(force);

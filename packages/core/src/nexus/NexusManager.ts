@@ -29,7 +29,7 @@ import { fetchLocal } from './Fetchers/LocalFetcher.js';
 import { fetchGit } from './Fetchers/GitFetcher.js';
 import { fetchOci } from './Fetchers/OciFetcher.js';
 import { publishGit, publishOci } from './Publisher.js';
-import { checkoutRefusal, checkoutSafety, isDevCheckout, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE } from './AppSource.js';
+import { checkoutRefusal, checkoutSafety, DevCheckoutError, isDevCheckout, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE } from './AppSource.js';
 import { computePermissionDiff, installExposure } from './PermissionDiff.js';
 import { executionBinding, type ExecutionBinding } from '../identity/execution.js';
 import type {
@@ -571,7 +571,7 @@ export class NexusManager {
       const replacesCheckout = isDevCheckout(checkoutDir);
       if (!opts.replaceCheckout && replacesCheckout) {
         const checkout = checkoutSafety(checkoutDir);
-        if (!checkout.clean) throw new Error(checkoutRefusal(manifest.id, checkout, 'pass force'));
+        if (!checkout.clean) throw new DevCheckoutError(checkoutRefusal(manifest.id, checkout, 'pass force'), checkout);
       }
 
       // Retained data and App Hosts: compare with the saved installation BEFORE

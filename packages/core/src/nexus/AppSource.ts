@@ -210,6 +210,15 @@ export function checkoutRefusal(appId: string, s: CheckoutSafety, force: string)
     + `Commit and push it, or replace it anyway (${force}); the old tree, .git included, is kept in nexus/trash.`;
 }
 
+/** An install refused over a dev checkout that holds work (the shell answers 409 `dev-checkout`). */
+export class DevCheckoutError extends Error {
+  readonly code = 'dev-checkout';
+  constructor(message: string, public readonly checkout: CheckoutSafety) {
+    super(message);
+    this.name = 'DevCheckoutError';
+  }
+}
+
 export interface CheckoutStatus {
   repository: string | null;
   branch:     string | null;

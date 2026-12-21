@@ -132,6 +132,8 @@ export async function runInstall(
   } catch (err) {
     // Refused before approval, nothing written (e.g. foreign install inputs): the D105 body, 400.
     if (err instanceof core.InstallRefusedError) return errorResponse(400, err.body);
+    // Over a dev checkout with work in no release: what update answers, so the store can offer Replace.
+    if (err instanceof core.DevCheckoutError) return json({ error: err.message, code: err.code, checkout: err.checkout }, 409);
     return json({ error: (err as Error).message }, 500);
   }
 }
