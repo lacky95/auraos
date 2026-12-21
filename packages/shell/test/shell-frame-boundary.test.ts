@@ -85,6 +85,13 @@ test('a logical URL round-trips to its target', () => {
   assert.equal(parseLogicalFrameUrl('https://elsewhere/', 'app'), null);
 });
 
+test('a path with its own query keeps it, and the activity beside it', () => {
+  const target = { appId: 'w', instanceId: 'com.x.w', activityId: 'com.x.w#a4', path: '/?url=file%3A%2F%2F%2Fa.md' };
+  const url = logicalFrameUrl(target);
+  assert.equal(url, '/api/proxy/com.x.w/?url=file%3A%2F%2F%2Fa.md&_aura_activity=com.x.w%23a4');
+  assert.deepEqual(parseLogicalFrameUrl(url, 'w'), target);
+});
+
 test('server markup: a frame holds back its src until the handoff', () => {
   const html = iframeHtml('/api/proxy/i/', 'T');
   assert.match(html, /data-src=/);

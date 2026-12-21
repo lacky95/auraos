@@ -70,7 +70,9 @@ const HANDOFF_ROUTE = '/api/app-hosts/handoff';
 /** A view's logical address. Never loaded: `setAppFrameUrl` resolves it to the App Host. */
 export function logicalFrameUrl(t: AppFrameTarget): string {
   const stripped = (t.path ?? '').replace(/^\/+/, '');
-  const query = t.activityId ? `?_aura_activity=${encodeURIComponent(t.activityId)}` : '';
+  // The path may carry its own query (`/?url=…`): the activity joins it.
+  const sep = stripped.includes('?') ? '&' : '?';
+  const query = t.activityId ? `${sep}_aura_activity=${encodeURIComponent(t.activityId)}` : '';
   return `/api/proxy/${t.instanceId}/${stripped}${query}`;
 }
 
@@ -79,7 +81,9 @@ export function parseLogicalFrameUrl(url: string, appId: string): AppFrameTarget
   const m = url.match(/^\/api\/proxy\/([^/?#]+)\/([^?#]*)(?:\?([^#]*))?/);
   if (!m) return null;
   const activityId = new URLSearchParams(m[3] ?? '').get('_aura_activity');
-  return { appId, instanceId: m[1]!, path: `/${m[2] ?? ''}`, ...(activityId ? { activityId } : {}) };
+  // The path's own query stays, byte for byte; only the activity leaves it.
+  const own = (m[3] ?? '').split('&').filter((p) => p && !p.startsWith('_aura_activity=')).join('&');
+  return { appId, instanceId: m[1]!, path: `/${m[2] ?? ''}${own ? `?${own}` : ''}`, ...(activityId ? { activityId } : {}) };
 }
 
 // ── resolve ──────────────────────────────────────────────────────────────────
