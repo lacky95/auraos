@@ -23,7 +23,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 
 ## Tests
 
-- `node tools/run-tests.mjs --only=shell`: `access-enforce`, `access-report`, `gateway-owner-ui`, `auth-*`;
+- `node tools/run-tests.mjs --only=shell`: `access-enforce`, `access-report`, `gateway-owner-ui`, `nexus-catalog-access` (RP35-P1: the Nexus scoped catalog read), `auth-*`;
 - `pnpm security`;
 - e2e: `diagnose/approvals-unbypassable` and `access-policy`.
 

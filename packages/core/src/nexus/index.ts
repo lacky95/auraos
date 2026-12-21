@@ -24,7 +24,7 @@ export type {
   AppSourceInfo, CheckoutOpts, CheckoutResult, CheckoutStatus, FetchPlace, PublishMarker, SourceMode, SourceModeInfo,
 } from './AppSource.js';
 export { isOrasAvailable } from './Fetchers/OciFetcher.js';
-export { getNexusManager, initNexusManager, refreshNexusSources } from './singleton.js';
+export { getNexusManager, initNexusManager, refreshNexusSources, startNexusCatalogSync } from './singleton.js';
 export {
   secretKeyFor, sealedLoginValue, passwordForHost, SOURCE_SECRET_PATTERN, saveRegistryLogin, deleteRegistryLogin, loadRegistryCredentials, hasRegistryLogin,
   orasSync, orasAsync, orasTargetHost, authFileContent, isAuthFailure, authFailureReason, OrasAuthError,

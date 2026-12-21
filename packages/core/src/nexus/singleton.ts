@@ -108,3 +108,58 @@ export function initNexusManager(opts: { appsDir: string; dataDir: string }): Ne
   (globalThis as GlobalWithNexus)[GLOBAL_KEY] = instance;
   return instance;
 }
+
+/** The running background sync's stop (module state: bootSystem starts one per boot). */
+let stopSync: (() => void) | null = null;
+
+/** After boot, before the first sync (the boot's own work goes first). */
+export const CATALOG_SYNC_DELAY_MS = 30_000;
+/** Between background syncs. Reads in between revalidate on their own (CatalogAggregator TTLs). */
+export const CATALOG_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
+
+/** A non-negative integer from the environment, else the default; `off` (or 0 for both) disables. */
+function syncSetting(name: string, fallback: number): number | null {
+  const raw = (process.env[name] ?? '').trim();
+  if (raw === '') return fallback;
+  if (raw === 'off') return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
+}
+
+/**
+ * RP35-P1: the catalog syncs on its own, independent of the Nexus app running:
+ * once after boot, then periodically (between them a read older than the
+ * cache TTL revalidates, a publish busts its source, a sources change
+ * invalidates, `?refresh=1` forces). The kernel does it with each source's own
+ * configured login; it acts for no user and needs no caller. Best effort: a
+ * failure keeps the last known good catalog. Idempotent; the timers never hold
+ * the process. AURA_NEXUS_SYNC=off disables it; AURA_NEXUS_SYNC_DELAY_MS and
+ * AURA_NEXUS_SYNC_INTERVAL_MS (0: no periodic sync) tune it. Returns the stop.
+ */
+export function startNexusCatalogSync(
+  opts: { delayMs?: number; intervalMs?: number; sync?: () => Promise<unknown> } = {},
+): () => void {
+  stopSync?.();
+  stopSync = null;
+  if ((process.env['AURA_NEXUS_SYNC'] ?? '').trim() === 'off') return () => undefined;
+  const delay = opts.delayMs ?? syncSetting('AURA_NEXUS_SYNC_DELAY_MS', CATALOG_SYNC_DELAY_MS);
+  const interval = opts.intervalMs ?? syncSetting('AURA_NEXUS_SYNC_INTERVAL_MS', CATALOG_SYNC_INTERVAL_MS);
+  const sync = opts.sync ?? (async () => {
+    const nexus = getNexusManager();
+    await nexus.ensureSourcesLoaded();
+    await nexus.catalog.sync();
+  });
+  let running = false;
+  const once = (): void => {
+    if (running) return;
+    running = true;
+    sync().catch((err: unknown) => console.warn(`[nexus] catalog sync failed, keeping the last known good catalog: ${(err as Error)?.message ?? err}`))
+      .finally(() => { running = false; });
+  };
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+  if (delay !== null) { const t = setTimeout(once, delay); t.unref?.(); timers.push(t); }
+  if (interval) { const t = setInterval(once, interval); t.unref?.(); timers.push(t); }
+  const stop = (): void => { for (const t of timers) clearTimeout(t); };
+  stopSync = stop;
+  return stop;
+}

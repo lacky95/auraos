@@ -63,6 +63,9 @@ const VERIFIED = ['app-permission', 'owner'] as const;
  */
 const OWNER_MANAGES = { systemApp: TERMINAL_APP_ID, guard: 'rule' } as const;
 
+/** The built-in app store (core NEXUS_APP_ID; this file imports no core at runtime). */
+const NEXUS_APP_ID = 'com.aura.nexus';
+
 // ── shared open questions ───────────────────────────────────────────────────
 
 const SYSTEM_APP_CALLER = why(
@@ -866,6 +869,18 @@ const routes: RouteAccessManifest['routes'] = {
   // only with the owner's approval of the exact artifact, scope and
   // permissions, consumed once (lib/approvals/nexus.ts).
   '/api/nexus/install': { methods: { POST: TERMINAL_ASKS } },
+  // RP35-P1 (owner 2026-12-21): the store catalog. The owner (the desktop, Nexus through D45, the CLI through
+  // the trusted Terminal) reads all of it; the Nexus app's own system copy, by its own instance token (its page
+  // rendered without the owner's SSR claim), reads the general catalog only: the handler answers it the
+  // `catalog` view (public sources, no install state, no source error; lib/nexusCatalogView.ts). Forcing every
+  // source to re-fetch (`?refresh=1`) is the owner's. Held to its rule in every mode; the handler repeats it.
+  '/api/nexus': {
+    methods: {
+      GET: rule(INSTANCE, 'app', { systemApp: NEXUS_APP_ID, guard: 'rule', ...why(
+        'The owner reads the whole catalog with install states; the Nexus system copy by its own instance token reads the general catalog only (a scoped service read, never the owner). Every other app is refused, in every mode.') }),
+    },
+    variants: [{ id: 'refresh', methods: ['GET'], match: { on: 'query', name: 'refresh', equals: '1' }, rule: rule(OWNER, 'system', { guard: 'rule', ...why('Forcing every store source to re-fetch is the owner\'s action.') }) }],
+  },
   // Track P: installing a patched tree and opening an app's source are the
   // owner's decision (D9); the System Terminal asks for each.
   '/api/apps/[id]/activate': { methods: { POST: TERMINAL_ASKS } },
