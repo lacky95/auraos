@@ -238,20 +238,24 @@ export class CatalogAggregator {
     return this.merge(ordered, results);
   }
 
-  private inflight: { force: boolean; p: Promise<Catalog> } | null = null;
+  private inflight: { force: boolean; gen: number; p: Promise<Catalog> } | null = null;
+  /** Bumped by invalidate()/bustSource(): an aggregation started before never becomes the memo, nor is it shared. */
+  private gen = 0;
   /** One aggregation at a time; a forced one never reuses a cached run. */
   private reaggregate(force: boolean): Promise<Catalog> {
-    if (this.inflight && (this.inflight.force || !force)) return this.inflight.p;
+    if (this.inflight && this.inflight.gen === this.gen && (this.inflight.force || !force)) return this.inflight.p;
+    const gen = this.gen;
     const p = this.aggregate(force)
-      .then((c) => { this.memo = c; this.memoAt = Date.now(); return c; })
+      .then((c) => { if (gen === this.gen) { this.memo = c; this.memoAt = Date.now(); } return c; })
       .finally(() => { if (this.inflight?.p === p) this.inflight = null; });
-    this.inflight = { force, p };
+    this.inflight = { force, gen, p };
     return p;
   }
 
   /** Drop the in-memory memo (keeps disk caches) so the next `get()`
    *  re-aggregates against the current sources config. Cheap — no I/O. */
   invalidate(): void {
+    this.gen++;
     this.memo = null;
     this.memoAt = 0;
   }
@@ -259,6 +263,7 @@ export class CatalogAggregator {
   /** Drop the memo + one source's disk cache so the next read re-fetches it.
    *  Called after a publish so the store reflects the new app immediately. */
   bustSource(name: string): void {
+    this.gen++;
     this.memo = null;
     this.memoAt = 0;
     try {

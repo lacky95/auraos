@@ -154,6 +154,20 @@ test('a cache synced under another configuration of the source (login, URL) or w
   });
 });
 
+test('an aggregation started before invalidate() never becomes the memo', async () => {
+  const r = fakeRegistry();
+  await withPath(r.bin, async () => {
+    const a = agg(r.root);
+    const p = a.refresh();
+    a.invalidate();                               // e.g. a source got a login while it ran
+    const during = a.get();                        // a read after the invalidate never joins the stale run
+    await p;
+    assert.equal(a.memo, null, 'the stale result is not the memo');
+    await during;
+    assert.ok(a.memo && a.memoAt > 0, 'the read after the invalidate set its own memo');
+  });
+});
+
 test('startNexusCatalogSync: once after the delay, then periodically; stop ends it; AURA_NEXUS_SYNC=off disables it', async () => {
   let n = 0;
   const stop = startNexusCatalogSync({ delayMs: 10, intervalMs: 40, sync: async () => { n++; } });

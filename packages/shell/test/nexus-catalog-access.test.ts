@@ -206,7 +206,7 @@ test('catalogViewOf: owner level reads everything, the Nexus system token the ca
 });
 
 const entry = (id: string, sourceName: string, categories: string[] = []) => ({
-  id, name: id, sourceName, sourceKind: 'oci', categories,
+  id, name: id, sourceName, sourceKind: sourceName === 'seed' ? 'seed' : 'oci', categories,
   install: { status: 'installed' }, installed: true, installedVersion: '1.0.0', installing: false,
 });
 const cat = {
@@ -252,6 +252,9 @@ test('generalCatalog: no install state, only public sources and the seed, no sou
   assert.equal(out.stale, true);
   assert.equal(JSON.stringify(out).includes('10.0.0.5'), false, 'no source error text');
   assert.equal(JSON.stringify(out).includes('corp'), false);
+  // An owner's private source named "seed" is not the bundled seed.
+  const named = generalCatalog({ ...cat, apps: [...cat.apps, entry('io.priv.seedname', 'x')].map((a) => (a.id === 'io.priv.seedname' ? { ...a, sourceName: 'seed', sourceKind: 'oci' } : a)) } as Catalog, new Set(['public']));
+  assert.equal(named.apps.some((a) => a.id === 'io.priv.seedname'), false);
   const none = generalCatalog(cat, new Set());
   assert.deepEqual(none.apps.map((a) => a.id), ['io.seed.c']);
   assert.deepEqual([none.sources, none.syncedAt, none.stale], [[], undefined, undefined]);

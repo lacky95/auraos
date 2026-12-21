@@ -96,9 +96,9 @@ const INSTALL_FIELDS = ['install', 'installed', 'installedVersion', 'installing'
  * error text. Never an install state.
  */
 export function generalCatalog(cat: Catalog, publicSources: ReadonlySet<string>): Catalog & { access: 'catalog' } {
-  const isPublic = (name: string): boolean => name === 'seed' || publicSources.has(name);
+  // The bundled seed by its kind, never by name: an owner's source may be called "seed".
   const apps = cat.apps
-    .filter((a) => isPublic(a.sourceName))
+    .filter((a) => a.sourceKind === 'seed' || (publicSources.has(a.sourceName) && a.sourceKind !== 'seed'))
     .map((a) => {
       const e = { ...a } as Record<string, unknown>;
       for (const f of INSTALL_FIELDS) delete e[f];
