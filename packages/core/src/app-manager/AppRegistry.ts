@@ -1,4 +1,4 @@
-import { readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import chokidar from 'chokidar';
 import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
@@ -6,8 +6,18 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 
+/** What a manifest file looked like when it was read: a rename (git) changes the inode, an edit size or mtime. */
+function fileSignature(path: string): string | null {
+  try { const st = statSync(path); return `${st.ino}:${st.size}:${st.mtimeMs}`; } catch { return null; }
+}
+
 export class AppRegistry {
   private manifests = new Map<string, ScopedManifest>();
+  /** appId → the signature of the file its registered manifest was read from (`changedOnDisk`). */
+  private signatures = new Map<string, string>();
+  /** Told when a registered app's manifest was re-read from a watcher event (AppManager rebuilds its projections). */
+  private changeListener: ((appId: string) => void) | null = null;
+  private watchers: chokidar.FSWatcher[] = [];
   /** Scopes sorted ascending by priority (0=system, 1=global, 2=user). */
   private readonly scopes: ScopeDefinition[];
   /** Decides which manifest `hosts[]` take effect, however the app arrived. */
@@ -19,6 +29,35 @@ export class AppRegistry {
 
   setHostGuard(guard: ManifestHostGuard | null): void {
     this.hostGuard = guard;
+  }
+
+  /** Called with the app id whenever the watcher re-reads an already registered app's manifest. */
+  onManifestChange(listener: ((appId: string) => void) | null): void {
+    this.changeListener = listener;
+  }
+
+  private remember(m: ScopedManifest): void {
+    const sig = fileSignature(join(m.appDir, 'app.manifest.json'));
+    if (sig) this.signatures.set(m.id, sig); else this.signatures.delete(m.id);
+  }
+
+  /**
+   * Registered apps whose manifest file is no longer the one they were read
+   * from. The watcher misses edits: a file replaced by a rename (git checkout,
+   * stash, merge; editors' atomic saves) leaves chokidar's watch on the old
+   * inode, so later writes raise no event, and the registry kept an old
+   * manifest (stale permissions, tools, context[]) until something happened to
+   * re-read it. A stat per app is cheap enough for every reconcile tick.
+   * A missing file is not reported: the watcher's unlink and the install
+   * flows own removal.
+   */
+  changedOnDisk(): string[] {
+    const out: string[] = [];
+    for (const m of this.manifests.values()) {
+      const now = fileSignature(join(m.appDir, 'app.manifest.json'));
+      if (now !== null && now !== this.signatures.get(m.id)) out.push(m.id);
+    }
+    return out;
   }
 
   private guarded(m: ScopedManifest): ScopedManifest {
@@ -51,10 +90,16 @@ export class AppRegistry {
         depth: 1,
       });
 
+      this.watchers.push(watcher);
       watcher.on('add',    (path) => this.loadManifestFile(path, scope));
       watcher.on('change', (path) => this.loadManifestFile(path, scope));
       watcher.on('unlink', (path) => this.handleUnlink(path, scope));
     }
+  }
+
+  /** Stops the scope watchers (tests, shutdown). */
+  async close(): Promise<void> {
+    await Promise.all(this.watchers.splice(0).map((w) => w.close()));
   }
 
   private async scanScope(scope: ScopeDefinition): Promise<void> {
@@ -87,7 +132,9 @@ export class AppRegistry {
         }
         const isNew = !existing || existing.scopeId !== scope.id;
         this.manifests.set(base.id, candidate);
+        this.remember(candidate);
         if (isNew) OsEventBus.emit('app:installed', { appId: base.id });
+        else this.changeListener?.(base.id);
         console.log(`[AppRegistry] Loaded: ${base.id} v${base.version} (scope=${scope.id})`);
       }
     } catch (err) {
@@ -104,9 +151,11 @@ export class AppRegistry {
 
     // Winner was removed — try to unmask the next-best entry from lower scopes.
     this.manifests.delete(appId);
+    this.signatures.delete(appId);
     const lowerScope = this.findLowerScopeEntry(appId, scope.priority);
     if (lowerScope) {
       this.manifests.set(appId, lowerScope);
+      this.remember(lowerScope);
       OsEventBus.emit('app:installed', { appId });
       console.log(`[AppRegistry] ${appId}: unmasked from scope ${lowerScope.scopeId}`);
     } else {
@@ -152,8 +201,8 @@ export class AppRegistry {
    */
   public reloadFromDisk(appId: string): void {
     // Re-scan all scope dirs for this appId and re-apply priority merge.
-    this.manifests.delete(appId);
     const candidates: ScopedManifest[] = [];
+    let unreadable = -1; // the highest priority whose manifest exists but does not parse
     for (const scope of this.scopes) {
       const manifestPath = join(scope.appsDir, appId, 'app.manifest.json');
       if (!existsSync(manifestPath)) continue;
@@ -161,12 +210,30 @@ export class AppRegistry {
         const raw = JSON.parse(readFileSync(manifestPath, 'utf-8'));
         const base = AppManifestSchema.parse(raw);
         candidates.push({ ...base, scopeId: scope.id, appDir: join(scope.appsDir, base.id) });
-      } catch { /* skip */ }
+      } catch (err) {
+        unreadable = Math.max(unreadable, scope.priority);
+        console.error(`[AppRegistry] Invalid manifest at ${manifestPath}:`, err);
+      }
     }
-    if (candidates.length === 0) return;
     // Pick the highest-priority candidate.
-    const winner = candidates.sort((a, b) => this.scopePriority(b.scopeId) - this.scopePriority(a.scopeId))[0]!;
-    this.manifests.set(appId, this.guarded(winner));
+    const winner = candidates.sort((a, b) => this.scopePriority(b.scopeId) - this.scopePriority(a.scopeId))[0];
+    if (!winner && unreadable < 0) {
+      // No manifest in any scope: the app is gone (an uninstall's reloadScopedApp).
+      this.manifests.delete(appId);
+      this.signatures.delete(appId);
+      return;
+    }
+    if (!winner || unreadable > this.scopePriority(winner.scopeId)) {
+      // A manifest caught mid-edit (or broken) keeps the app as it was: dropping it,
+      // or falling back to a lower scope's copy, would change a running app until
+      // the next good read. Its signature is taken, so it is retried once it changes.
+      const existing = this.manifests.get(appId);
+      if (existing) this.remember(existing);
+      return;
+    }
+    const guarded = this.guarded(winner);
+    this.manifests.set(appId, guarded);
+    this.remember(guarded);
   }
 
   getAll(): ScopedManifest[] {

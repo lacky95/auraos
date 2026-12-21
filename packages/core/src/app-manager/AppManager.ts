@@ -1796,6 +1796,8 @@ export class AppManager {
     if (this.probeIdmap) void this.container.probeIdmappedMounts().catch(() => undefined);
     await this.prepareAppHostGuard();
     await this.registry.init();
+    // A watcher re-read of an installed app's manifest changes what is derived from it too.
+    this.registry.onManifestChange(() => this.refreshManifestDerived());
     this.refreshManifestDerived();
     console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}, keymap actions: ${keymapRegistry.list().length}`);
     // Adopt every sibling container that survived the last shell lifetime
@@ -4180,6 +4182,17 @@ export class AppManager {
     this.refreshManifestDerived();
   }
 
+  /** Re-reads every registered manifest whose file changed since it was read (AppRegistry.changedOnDisk). */
+  resyncManifests(): string[] {
+    const changed = this.registry.changedOnDisk();
+    for (const appId of changed) {
+      console.log(`[AppManager] ${appId}: app.manifest.json changed on disk, re-reading it`);
+      this.registry.reloadFromDisk(appId);
+    }
+    if (changed.length) this.refreshManifestDerived();
+    return changed;
+  }
+
   /**
    * Rebuild everything derived from manifests. One method so the set can never
    * drift again: these were previously refreshed by hand at two call sites,
@@ -4290,6 +4303,10 @@ export class AppManager {
   }
 
   private async reconcileOnce(): Promise<void> {
+    // Manifests edited outside the OS that the watcher missed (an open install
+    // edited through /mnt/aura, a git checkout/merge that renamed the file into
+    // place): re-read them, or permissions, tools and context[] stay stale.
+    this.resyncManifests();
     // 0) The boot scan for surviving containers failed: retry it. Until it
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();

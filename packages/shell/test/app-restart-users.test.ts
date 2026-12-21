@@ -18,6 +18,7 @@ test('a restart of an app with instances of two users restarts each user into th
   ];
   const fake = {
     getManifest: () => ({ id: 'com.aura.terminal', activityMode: 'none', componentType: 'service' }),
+    reloadManifest: () => {},
     getInstancesByApp: () => instances,
     getActivitiesByInstance: () => [],
     stop: async (id: string) => { stopped.push(id); },
@@ -46,6 +47,7 @@ test('one user: still one restart through stopAll', async () => {
   const calls: string[] = [];
   const fake = {
     getManifest: () => ({ id: 'io.ex.a', activityMode: 'none', componentType: 'service' }),
+    reloadManifest: (id: string) => { calls.push(`reload ${id}`); },
     getInstancesByApp: () => [{ instanceId: 'io.ex.a-1', owner: 'default', inPool: false }],
     getActivitiesByInstance: () => [],
     stop: async () => { calls.push('stop'); },
@@ -57,7 +59,7 @@ test('one user: still one restart through stopAll', async () => {
   g['__aura_app_manager__'] = fake;
   try {
     const r = await restartWithActivities('io.ex.a');
-    assert.deepEqual(calls, ['stopAll', 'start']);
+    assert.deepEqual(calls, ['reload io.ex.a', 'stopAll', 'start'], 'the manifest is re-read before anything stops');
     assert.equal(r.others, undefined);
   } finally {
     g['__aura_app_manager__'] = prev;
