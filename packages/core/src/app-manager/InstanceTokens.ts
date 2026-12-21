@@ -27,6 +27,12 @@ import { dirname } from 'node:path';
  * so every token minted for the previous life stops verifying. Rotating the
  * key file revokes everything.
  *
+ * Session tokens (`x`): a jump or exec session gets a token of an instance
+ * WITHOUT a new nonce (a spawn's token stays valid): the instance's current
+ * nonce plus the session id, which verifies only while the session is open
+ * here (`mintSession` / `endSession`, in memory: a shell restart ends them,
+ * as it ends the sessions). Never for a sidecar.
+ *
  * Accepted limit: anything holding the docker socket can read another
  * container's env and with it its token. The socket is host root already, so
  * that adds no exposure.
@@ -38,9 +44,11 @@ export interface TokenClaims {
   sidecar?: string;
   /** The `u` claim: the user the instance acts for, when it was minted with one. */
   userId?: string;
+  /** The `x` claim: the open jump/exec session this token was minted for. */
+  session?: string;
 }
 
-interface Payload { i: string; s?: string; n: string; u?: string }
+interface Payload { i: string; s?: string; n: string; u?: string; x?: string }
 
 const PREFIX = 'aura1';
 
@@ -56,6 +64,8 @@ export function consumerKey(instanceId: string, sidecar?: string): string {
 export class InstanceTokens {
   private key: Buffer | null = null;
   private readonly nonces = new Map<string, string>();
+  /** Open sessions with a token: session id → the instance the token names. */
+  private readonly sessions = new Map<string, string>();
 
   constructor(private readonly keyFile: string) {}
 
@@ -91,6 +101,23 @@ export class InstanceTokens {
       token: this.sign({ i: instanceId, ...(sidecar ? { s: sidecar } : {}), n: nonce, ...(userId ? { u: userId } : {}) }),
       nonce,
     };
+  }
+
+  /**
+   * A token of `instanceId` for one open session (`x`), on the instance's
+   * current nonce: no rotation, so the instance's own token keeps working.
+   * Null when the instance has no nonce (not running here).
+   */
+  mintSession(instanceId: string, sessionId: string, userId?: string): string | null {
+    const nonce = this.nonces.get(consumerKey(instanceId));
+    if (!nonce || !sessionId) return null;
+    this.sessions.set(sessionId, instanceId);
+    return this.sign({ i: instanceId, n: nonce, ...(userId ? { u: userId } : {}), x: sessionId });
+  }
+
+  /** The session ended: its token stops verifying. */
+  endSession(sessionId: string): void {
+    this.sessions.delete(sessionId);
   }
 
   /** Re-register a nonce read back from a container label (adoption, reconcile). */
@@ -139,8 +166,9 @@ export class InstanceTokens {
     try { p = JSON.parse(Buffer.from(payload, 'base64url').toString('utf-8')) as Payload; } catch { return null; }
     if (typeof p.i !== 'string' || typeof p.n !== 'string') return null;
     if (p.u !== undefined && (typeof p.u !== 'string' || !p.u)) return null;
+    if (p.x !== undefined && (typeof p.x !== 'string' || p.s !== undefined || this.sessions.get(p.x) !== p.i)) return null;
     const current = this.nonces.get(consumerKey(p.i, p.s));
     if (!current || current !== p.n) return null;
-    return { instanceId: p.i, ...(p.s ? { sidecar: p.s } : {}), ...(p.u ? { userId: p.u } : {}) };
+    return { instanceId: p.i, ...(p.s ? { sidecar: p.s } : {}), ...(p.u ? { userId: p.u } : {}), ...(p.x ? { session: p.x } : {}) };
   }
 }

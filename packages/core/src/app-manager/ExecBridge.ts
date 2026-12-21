@@ -41,6 +41,7 @@ import { homeRequirements } from '../homes/HomeResolver.js';
 import { HomeDeniedError, type JumpHomeMode } from '../homes/types.js';
 import { RuntimeCapabilityError, RuntimeExecError, missingCapabilities } from '../runtimes/types.js';
 import { isRootGrantToken } from './rootTabs.js';
+import { TERMINAL_APP_ID } from '../system/systemApps.js';
 import type { AuditInput } from '../auth/AdminAudit.js';
 import { userAttribution } from '../auth/AdminAudit.js';
 import type { SidecarInfo } from '../types/instance.js';
@@ -76,6 +77,8 @@ export interface SessionCaller {
   user?: { userId: string; role: 'owner' | 'member' };
   /** A root tab: the shell checked an approved, live root grant for this user and instance (J.6). */
   root?: boolean;
+  /** The caller came through this Terminal instance (its verified token): the session may act as it (sessionCredentials). */
+  via?: { instanceId: string };
 }
 
 /** The validated first frame of a session. */
@@ -141,6 +144,10 @@ export interface ExecBridgeDeps {
   sidecars(instanceId: string): SidecarInfo[];
   /** The kernel's decision for a session (identity, home, env): throws HomeDeniedError / RuntimeCapabilityError. */
   sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller }): Promise<SessionContext>;
+  /** The session's OS credentials (`OS_API_BASE`, `AURA_INSTANCE_TOKEN`; sessionCredentials.ts), or null. */
+  sessionCredentials?(input: { instanceId: string; sessionId: string; ctx: SessionContext; caller: SessionCaller }): Record<string, string> | null;
+  /** The session ended: its credentials stop verifying. */
+  endSessionCredentials?(sessionId: string): void;
 }
 
 const MAX_ARGV = 1024;
@@ -152,7 +159,7 @@ const SESSION_ENV = ['TERM', 'COLORTERM', 'LANG', 'LC_ALL'] as const;
 const ENV_VALUE = /^[A-Za-z0-9_.:@+-]{0,64}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Keys a caller never sets in a session: the kernel's. */
-const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'AURA_SESSION', 'PATH', 'SHELL']);
+const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'AURA_SESSION', 'PATH', 'SHELL', 'OS_API_BASE', 'AURA_INSTANCE_TOKEN']);
 const HOME_MODES: readonly JumpHomeMode[] = ['private', 'app', 'ephemeral'];
 /** An interactive jump without argv: bash if the image has it, else sh. */
 export const DEFAULT_JUMP_ARGV = ['sh', '-c', 'command -v bash >/dev/null 2>&1 && exec bash -i || exec sh -i'];
@@ -299,6 +306,7 @@ export class ExecBridge {
     const cwd = open.cwd ?? ctx.cwd;
     const sessionId = randomUUID();
     env['AURA_SESSION'] = sessionId;
+    Object.assign(env, this.deps.sessionCredentials?.({ instanceId, sessionId, ctx, caller }) ?? {});
     return {
       ...ctx, env, sessionId, instanceId,
       argv: open.argv ?? DEFAULT_JUMP_ARGV, tty: open.tty, cols: open.cols, rows: open.rows,
@@ -323,11 +331,16 @@ export class ExecBridge {
       }
     }
     const spec = await this.sessionSpec(instanceId, open, caller);
+    const ended = () => this.deps.endSessionCredentials?.(spec.sessionId);
+    let session: ExecSession;
     try {
-      return await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
+      session = await this.deps.runner(instanceId).openSession!(instanceId, spec, onOutput);
     } catch (err) {
+      ended();
       throw engineError(err);
     }
+    void session.exited.then(ended, ended);
+    return session;
   }
 
   /**
@@ -461,8 +474,10 @@ export function sessionCallerOf(principal: AccessPrincipal | null | undefined, l
     if (level === 'owner' && principal.role !== 'owner') return {};
     return { user: { userId: principal.userId, role: principal.role } };
   }
-  if (principal?.kind === 'instance' && level === 'owner') return { user: { userId: principal.userId ?? ownerId, role: 'owner' } };
-  if (principal?.kind === 'instance' && level === 'member' && !principal.sidecar && principal.userId) return { user: { userId: principal.userId, role: 'member' } };
+  // A session opened from the user's Terminal may act as that Terminal (sessionCredentials).
+  const via = principal?.kind === 'instance' && !principal.sidecar && principal.appId === TERMINAL_APP_ID ? { via: { instanceId: principal.instanceId } } : {};
+  if (principal?.kind === 'instance' && level === 'owner') return { user: { userId: principal.userId ?? ownerId, role: 'owner' }, ...via };
+  if (principal?.kind === 'instance' && level === 'member' && !principal.sidecar && principal.userId) return { user: { userId: principal.userId, role: 'member' }, ...via };
   return {};
 }
 

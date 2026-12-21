@@ -82,6 +82,7 @@ import { RuntimeCapabilityError, RuntimeModuleError } from '../runtimes/types.js
 import { BASE_GROUP, BASE_PASSWD, identityAccountName, isNonRootIdentity, isSessionIdentity } from './spawn/identityArgs.js';
 import { renderGroup, renderPasswd, type PasswdEntry } from '../identity/passwd.js';
 import type { SessionCaller, SessionContext } from './ExecBridge.js';
+import { sessionCredentials } from './sessionCredentials.js';
 import type { JumpHomeMode } from '../homes/types.js';
 import { selectOrphanSidecars } from './sidecars.js';
 import { SidecarParking, keepServicesOf } from './sidecarParking.js';
@@ -549,6 +550,12 @@ export class AppManager {
       workloads: (id) => this.moduleOf(id).workloads,
       sidecars: (id) => this.getSidecars(id),
       sessionContext: (id, req) => this.sessionContext(id, req),
+      sessionCredentials: (input) => sessionCredentials({
+        tokens: this.tokens,
+        osApiBase: () => this.container.sidecarRuntime().osApiBase,
+        instance: (id) => { const i = this.instances.get(id); return i ? { appId: i.appId, owner: i.owner } : null; },
+      }, input),
+      endSessionCredentials: (sessionId) => this.tokens.endSession(sessionId),
     });
     this.osSidecars  = new SidecarManager({
       runner:      this.container,

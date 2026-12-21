@@ -467,6 +467,21 @@ command lines, environment, mounts, home). A session never gains the app's
 group or any capability; access to an app's files as yourself goes through an
 authorized mount.
 
+**The OS from inside a session:** every session gets `OS_API_BASE` and its own
+`AURA_INSTANCE_TOKEN`, so `aura`, Claude Code, Codex and the MCP servers in
+your config work there as they do in your Terminal. The token is minted for
+this one session and stops working when the session ends (it also ends with
+the instance). Which identity it carries follows `--home`:
+
+| `--home` | The session's token acts as |
+|---|---|
+| `private`, `ephemeral` | your Terminal, for you: the same access as the Terminal itself (when you jumped from your Terminal; otherwise the app, for you) |
+| `app` | the app, for you: an ordinary app's access, so owner tools (for example the shell and Terminal MCP servers) stay closed |
+
+Anything you start in the session can use the token, including scripts from
+the app's tree: the same trust you already give them by running them with
+your home. A root tab and a sidecar session get no token.
+
 **Runtime limitation (container runtime, Linux):** a session as yourself
 (`private`, `ephemeral`) lists only its own processes. Linux shows a process
 list either per process owner or to everyone in the PID namespace, so showing
