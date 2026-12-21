@@ -149,8 +149,15 @@ aura admin infra apply -f infrastructure.yaml                   # stored, render
 aura admin infra credential set proxy --user svc-aura < password-file   # each credential the config names
 aura restart os                                                 # controlled restart of AuraOS
 aura status                                                     # the shell answers again
-cat /data/aura/boot/status.json                                 # infra: state "ok", restartRequired false
-aura admin infra doctor                                         # every check green
+aura admin infra doctor                                         # every check ok, including `boot`
+```
+
+A System Terminal restarts with AuraOS: continue once it has reconnected. The doctor's `boot` row
+must say `ok`; a `warn` there names what the shell has not applied yet. On the host, the shell's
+boot status shows the same directly:
+
+```bash
+docker exec aura-<scope>-shell cat /data/aura/boot/status.json   # infra: state "ok", restartRequired false
 ```
 
 Only then update AuraOS (Settings → About in the Developer layout, a release in the Normal
