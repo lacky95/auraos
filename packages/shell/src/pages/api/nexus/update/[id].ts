@@ -12,7 +12,9 @@ import { installGate, runInstall } from '../../../../lib/approvals/nexus.ts';
  * needs-approval (then again with `X-Aura-Approval`), or
  * `{ ok: false, needsIdentityChoice: true, conflict }` when the source now
  * serves a different app under this id (re-POST with `identity`).
- * A dev checkout (`aura dev checkout`) answers 409 unless `force: true`.
+ * A dev checkout (`aura dev checkout`) with work in no release answers 409
+ * `{ error, code: 'dev-checkout', checkout }` (core `CheckoutSafety`: what a
+ * replace would put in nexus/trash) unless `force: true`; a clean one updates.
  */
 export const POST: APIRoute = async ({ params, request }) => {
   const id = params['id'];

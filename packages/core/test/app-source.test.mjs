@@ -15,7 +15,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import {
-  buildPublishMarker, checkoutApp, cloneUrl, isDevCheckout, readAppSource, readPublishMarker,
+  buildPublishMarker, checkoutApp, checkoutRefusal, checkoutSafety, cloneUrl, isDevCheckout, readAppSource, readPublishMarker,
   resolveAppRepository, shellFetchPlace, stampManifest, PUBLISH_MARKER,
 } from '../dist/nexus/AppSource.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
@@ -247,6 +247,35 @@ test('the fetch runs in the first place that works, and says which', async () =>
     /app io\.test\.app: git: not found; shell: denied/);
   assert.equal(existsSync(join(b, '.git')), false);
   assert.equal((await checkoutApp(install(f.author, join(f.root, 'c')), m)).fetchedIn, 'shell', 'default: the shell');
+});
+
+test('checkoutSafety: only a checkout with nothing outside the remote is clean', () => {
+  const f = fixture();
+  assert.deepEqual(checkoutSafety(f.author), { clean: true, changes: [], unpushed: 0, stashes: 0 });
+
+  writeFileSync(join(f.author, 'index.js'), 'console.log(2)\n');
+  writeFileSync(join(f.author, 'new.js'), 'x\n');
+  mkdirSync(join(f.author, 'node_modules')); writeFileSync(join(f.author, 'node_modules', 'dep.js'), 'x\n');
+  const dirty = checkoutSafety(f.author);
+  assert.equal(dirty.clean, false);
+  assert.deepEqual(dirty.changes, [' M index.js', '?? new.js'], 'untracked counts, ignored does not');
+  assert.match(checkoutRefusal('io.test.app', dirty, 'pass force'),
+    /^'io\.test\.app' is a dev checkout with work in no release: 2 changed files \(index\.js, new\.js\)\. Commit and push it, or replace it anyway \(pass force\); the old tree, \.git included, is kept in nexus\/trash\.$/);
+
+  git(f.author, 'stash', '-q', '-u');
+  assert.deepEqual(checkoutSafety(f.author), { clean: false, changes: [], unpushed: 0, stashes: 1 });
+  git(f.author, 'stash', 'pop', '-q');
+
+  git(f.author, 'add', '-A'); git(f.author, 'commit', '-qm', 'two');
+  git(f.author, 'branch', 'side');
+  assert.deepEqual(checkoutSafety(f.author), { clean: false, changes: [], unpushed: 1, stashes: 0 });
+  assert.match(checkoutRefusal('io.test.app', checkoutSafety(f.author), 'x'), /: 1 unpushed commit\./);
+  git(f.author, 'push', '-q', 'origin', 'HEAD:main');
+  assert.equal(checkoutSafety(f.author).clean, true, 'pushed: nothing is lost');
+
+  const broken = join(f.root, 'broken'); mkdirSync(join(broken, '.git'), { recursive: true });
+  assert.deepEqual(checkoutSafety(broken), { clean: false, changes: null, unpushed: null, stashes: null }, 'unreadable is never clean');
+  assert.match(checkoutRefusal('a', checkoutSafety(broken), 'x'), /its git state could not be read, unpushed commits unknown/);
 });
 
 test('a failed checkout leaves no .git behind', async () => {

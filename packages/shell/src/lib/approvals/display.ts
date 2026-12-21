@@ -128,7 +128,7 @@ export function installDisplay(binding: InstallBinding, diff: PermissionDiff, re
     `Source: ${binding.source} ${binding.address}`,
     `Artifact: ${binding.digest}`,
   ];
-  if (binding.replaceCheckout) details.push(`Replaces your dev checkout of ${binding.appId} (uncommitted work is lost)`);
+  if (binding.replaceCheckout) details.push(`Replaces your dev checkout of ${binding.appId} (its old tree, .git included, is kept in nexus/trash)`);
   if (binding.action === 'app.patch.activate') {
     details.push('Replaces the installed source with this prepared tree; the previous tree is kept for rollback.');
   }

@@ -29,7 +29,7 @@ import { fetchLocal } from './Fetchers/LocalFetcher.js';
 import { fetchGit } from './Fetchers/GitFetcher.js';
 import { fetchOci } from './Fetchers/OciFetcher.js';
 import { publishGit, publishOci } from './Publisher.js';
-import { isDevCheckout, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE } from './AppSource.js';
+import { checkoutRefusal, checkoutSafety, isDevCheckout, SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE } from './AppSource.js';
 import { computePermissionDiff, installExposure } from './PermissionDiff.js';
 import { executionBinding, type ExecutionBinding } from '../identity/execution.js';
 import type {
@@ -409,8 +409,9 @@ export class NexusManager {
     sourceName?: string;
     /** The user's answer to an earlier `identity.choice` (re-sent install). */
     identity?:   IdentityDecision;
-    /** Replace the app even when it is a dev checkout (`aura dev checkout`).
-     *  The old dir, `.git` included, still goes to nexus/trash. */
+    /** Replace the app even when it is a dev checkout (`aura dev checkout`)
+     *  with work in no release. A clean checkout (`checkoutSafety`) is
+     *  replaced without it. The old dir, `.git` included, goes to nexus/trash. */
     replaceCheckout?: boolean;
   }): AsyncGenerator<NexusProgressEvent, InstallRecord, { approve: boolean } | void> {
     let targetScope: 'global' | 'user' = opts.scope ?? 'global';
@@ -565,10 +566,12 @@ export class NexusManager {
       if (manifest.id !== remoteId) manifest = await this.withoutRefusedHosts(stagingDir, manifest);
       else await this.assertHostsAllowed(manifest);
       const installer = this.installerFor(targetScope);
-      // A dev checkout holds work that is not in any release.
-      const replacesCheckout = isDevCheckout(join(installer.appsDir, manifest.id));
+      // A dev checkout may hold work that is in no release; a clean one is replaced.
+      const checkoutDir = join(installer.appsDir, manifest.id);
+      const replacesCheckout = isDevCheckout(checkoutDir);
       if (!opts.replaceCheckout && replacesCheckout) {
-        throw new Error(`${manifest.id} is a dev checkout (it has .git) — installing would replace your working tree. Commit/push your work, then pass force to replace it.`);
+        const checkout = checkoutSafety(checkoutDir);
+        if (!checkout.clean) throw new Error(checkoutRefusal(manifest.id, checkout, 'pass force'));
       }
 
       // Retained data and App Hosts: compare with the saved installation BEFORE
@@ -750,10 +753,14 @@ export class NexusManager {
       return null;
     }
     const scope = (current.scope === 'system' ? 'global' : current.scope) ?? 'global';
-    if (!opts.replaceCheckout && isDevCheckout(join(this.installerFor(scope).appsDir, appId))) {
-      yield { type: 'error', code: 'dev-checkout',
-              message: `'${appId}' is a dev checkout (it has .git) — update it with git, or force the update to replace it` };
-      return null;
+    const checkoutDir = join(this.installerFor(scope).appsDir, appId);
+    if (!opts.replaceCheckout && isDevCheckout(checkoutDir)) {
+      const checkout = checkoutSafety(checkoutDir);
+      if (!checkout.clean) {
+        yield { type: 'error', code: 'dev-checkout', checkout,
+                message: checkoutRefusal(appId, checkout, `aura nexus app update ${appId} --force`) };
+        return null;
+      }
     }
     const result = yield* this.install({
       ref: current.ref, scope, action: 'nexus.update', sourceName: current.sourceName,

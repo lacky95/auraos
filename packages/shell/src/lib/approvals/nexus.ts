@@ -121,7 +121,9 @@ export async function runInstall(
         await it.return(null).catch(() => undefined);
         return gate.needsApproval(ev.binding, ev.diff);
       }
-      if (ev.type === 'error') return json({ error: ev.message }, errorStatus(ev));
+      if (ev.type === 'error') {
+        return json({ error: ev.message, code: ev.code, ...(ev.checkout ? { checkout: ev.checkout } : {}) }, errorStatus(ev));
+      }
       if (ev.type === 'install.done') { await gate.grantContext(); await gate.auditExecution(); return json({ ok: true, record: ev.record }); }
       cursor = await it.next();
     }

@@ -16,12 +16,12 @@ export type { InstallState } from './NexusManager.js';
 export { compareVersions } from './version.js';
 export { publishGit, publishOci } from './Publisher.js';
 export {
-  checkoutApp, cloneUrl, isDevCheckout, readAppSource, readPublishMarker, resolveAppRepository, shellFetchPlace, stampManifest, PUBLISH_MARKER,
+  checkoutApp, checkoutRefusal, checkoutSafety, cloneUrl, isDevCheckout, readAppSource, readPublishMarker, resolveAppRepository, shellFetchPlace, stampManifest, PUBLISH_MARKER,
   effectiveSourceMode, installRecordPath, listWorkspaces, workspaceRoot, workspaceSubpath, patchRepoSubpath, withoutCredentials, SENSITIVE_APPS,
   SYSTEM_APP_LATER, SYSTEM_APP_LATER_MESSAGE,
 } from './AppSource.js';
 export type {
-  AppSourceInfo, CheckoutOpts, CheckoutResult, CheckoutStatus, FetchPlace, PublishMarker, SourceMode, SourceModeInfo,
+  AppSourceInfo, CheckoutOpts, CheckoutResult, CheckoutSafety, CheckoutStatus, FetchPlace, PublishMarker, SourceMode, SourceModeInfo,
 } from './AppSource.js';
 export { isOrasAvailable } from './Fetchers/OciFetcher.js';
 export { getNexusManager, initNexusManager, refreshNexusSources } from './singleton.js';

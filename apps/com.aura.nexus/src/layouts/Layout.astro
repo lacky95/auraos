@@ -1097,8 +1097,8 @@ const TABS: Array<{ id: NonNullable<Props['active']>; label: string; href: strin
 
         // ─── One flow for install + update ──────────────────────────────
         /* POST, then answer the store's questions in order — the app's
-         * identity (A/B/D), then the owner's approval — each answer a re-POST,
-         * as the CLI does. */
+         * identity (A/B/D), replacing a dev checkout, then the owner's
+         * approval — each answer a re-POST, as the CLI does. */
         async function runInstall(url, base, opts, fallbackError) {
           // A choice made up front (Install as… / a fresh copy) rides along from
           // the first request; otherwise the store's question fills it in.
@@ -1120,6 +1120,14 @@ const TABS: Array<{ id: NonNullable<Props['active']>; label: string; href: strin
               identity = await askIdentity(json.conflict, opts.name);
               if (!identity) return { cancelled: true };
               if (opts.onApproved) opts.onApproved();
+              continue;
+            }
+            // A dev checkout with work in no release: the store names that
+            // work; replacing it anyway is the owner's call (old tree → trash).
+            if (json.code === 'dev-checkout' && !body.force) {
+              var replace = await window.auraConfirm(json.error + '\n\nReplace it with the release anyway?', { ok: 'Replace', danger: true });
+              if (!replace) return { cancelled: true };
+              base = Object.assign({}, base, { force: true });
               continue;
             }
             if (json.needsApproval && json.approvalId && !approvalId) {

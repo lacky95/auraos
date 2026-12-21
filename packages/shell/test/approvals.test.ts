@@ -470,7 +470,7 @@ test('M1: replacing a dev checkout is bound and shown; an approval without it do
   await decide(body.approvalId, 'approve');
   const forced = await install(NEXUS_OWNER, { 'x-aura-approval': body.approvalId }, { ...BINDING, replaceCheckout: true });
   assert.deepEqual([forced.status, forced.body.refused], [202, 'mismatch']);
-  assert.ok(forced.body.display.details.includes('Replaces your dev checkout of com.example.notes (uncommitted work is lost)'));
+  assert.ok(forced.body.display.details.includes('Replaces your dev checkout of com.example.notes (its old tree, .git included, is kept in nexus/trash)'));
   assert.ok(!installDisplay(BINDING, DIFF, 'x').details.some((d) => /dev checkout/.test(d)));
   assert.equal((await install(NEXUS_OWNER, { 'x-aura-approval': body.approvalId })).body.ok, true, 'the exact request still works');
 });
