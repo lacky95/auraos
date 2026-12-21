@@ -135,6 +135,25 @@ test('a busted source (after a publish) syncs again on the next read instead of 
   });
 });
 
+test('a cache synced under another configuration of the source (login, URL) or without a fingerprint is never served', async () => {
+  const r = fakeRegistry();
+  await withPath(r.bin, async () => {
+    await agg(r.root).get();
+    const file = cacheFile(r.root);
+    const doc = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(typeof doc.fp, 'string', 'the cache records its source configuration');
+    writeFileSync(join(r.root, 'offline'), '');
+    // The same name, now with a login: the old listing is not this source's last known good.
+    const withLogin = () => ({ schema: 1, sources: [{ ...SOURCES().sources[0], auth: { type: 'basic', username: 'u', secret: 'NEXUS_SRC_REG_PASSWORD' } }] });
+    const c = await new CatalogAggregator({ rootDataDir: r.root, getSources: withLogin }).get();
+    assert.deepEqual(ids(c), [], 'not served after the configuration changed');
+    assert.equal(c.sources[0].ok, false);
+    // A file from before the fingerprint (no fp): not served either; the next read syncs.
+    writeFileSync(file, JSON.stringify({ ts: Date.now(), entries: doc.entries }));
+    assert.deepEqual(ids(await agg(r.root).get()), [], 'offline: nothing invented from an unfingerprinted file');
+  });
+});
+
 test('startNexusCatalogSync: once after the delay, then periodically; stop ends it; AURA_NEXUS_SYNC=off disables it', async () => {
   let n = 0;
   const stop = startNexusCatalogSync({ delayMs: 10, intervalMs: 40, sync: async () => { n++; } });

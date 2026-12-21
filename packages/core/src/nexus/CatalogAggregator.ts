@@ -20,8 +20,9 @@
 import { readInfraPolicy, refusePublic } from '../infra/index.js';
 import { renderDigest } from '../infra/index.js';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  existsSync, mkdirSync, readFileSync, statSync, writeFileSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import * as YAML from 'yaml';
@@ -137,6 +138,19 @@ export interface Catalog {
 /** One source's entries as last synced, from its disk cache (the persistent local catalog). */
 interface CachedSource { ts: number; entries: CatalogEntry[] }
 
+/**
+ * What a source's cache belongs to: its kind, address and login (never the
+ * priority). A cache synced under another configuration of the same name (a
+ * login added or removed, the URL changed, deleted and re-added) is no longer
+ * that source's last known good listing, and is never served (RP35-P1: a
+ * private listing must not survive as a public one).
+ */
+export function sourceFingerprint(src: SourceEntry): string {
+  const { name: _n, priority: _p, ...rest } = src as SourceEntry & Record<string, unknown>;
+  const canon = JSON.stringify(Object.keys(rest).sort().map((k) => [k, rest[k]]));
+  return createHash('sha256').update(canon).digest('hex').slice(0, 32);
+}
+
 type SourceResult = { ok: boolean; entries: CatalogEntry[]; featured?: string[]; error?: string; fetchedAt?: number; stale?: boolean };
 
 export interface CatalogAggregatorOpts {
@@ -217,7 +231,7 @@ export class CatalogAggregator {
     if (ordered.length === 0) return null;
     const results: SourceResult[] = [];
     for (const src of ordered) {
-      const rec = this.readCacheRecord(src.name);
+      const rec = this.readCacheRecord(src);
       if (!rec) return null;
       results.push({ ok: true, entries: rec.entries, fetchedAt: rec.ts, stale: Date.now() - rec.ts >= CACHE_TTL_MS });
     }
@@ -347,23 +361,23 @@ export class CatalogAggregator {
   /** Fetch one source, with disk-cache fallback. Never throws. */
   private async fetchSource(src: SourceEntry, force: boolean): Promise<SourceResult> {
     if (!force) {
-      const cached = this.readCacheRecord(src.name);
+      const cached = this.readCacheRecord(src);
       if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return { ok: true, entries: cached.entries, fetchedAt: cached.ts };
     }
     try {
       let entries: CatalogEntry[];
       let featured: string[] | undefined;
       switch (src.kind) {
-        case 'oci':       entries = await this.fetchOciCatalog(src, this.readCacheRecord(src.name)?.entries ?? []); break;
+        case 'oci':       entries = await this.fetchOciCatalog(src, this.readCacheRecord(src)?.entries ?? []); break;
         case 'git-index': ({ entries, featured } = await this.fetchGitIndexCatalog(src)); break;
         case 'git-app':   entries = this.fetchGitAppEntry(src); break;
       }
-      const fetchedAt = this.writeCache(src.name, entries);
+      const fetchedAt = this.writeCache(src, entries);
       return { ok: true, entries, featured, fetchedAt };
     } catch (err) {
       const msg = (err as Error).message;
       // Degrade to the last known good entries when available, otherwise report empty+error.
-      const stale = this.readCacheRecord(src.name);
+      const stale = this.readCacheRecord(src);
       if (stale) return { ok: false, entries: stale.entries, error: `${msg} (using stale cache)`, fetchedAt: stale.ts, stale: true };
       return { ok: false, entries: [], error: msg };
     }
@@ -506,28 +520,30 @@ export class CatalogAggregator {
 
   /**
    * A source's last synced entries and when (any age), or null when it has none:
-   * no file, unreadable, or busted (`ts: 0`, bustSource: the next read must sync).
-   * A file without a usable `ts` (older shells) dates from its mtime.
+   * no file, unreadable, busted (`ts: 0`, bustSource: the next read must sync),
+   * or synced under another configuration of that name (`fp`, sourceFingerprint;
+   * a file without one, from before RP35-P1, counts as another: one sync). A
+   * `ts` in the future (clock skew) counts as now.
    */
-  private readCacheRecord(name: string): CachedSource | null {
-    const p = this.cachePath(name);
+  private readCacheRecord(src: SourceEntry): CachedSource | null {
+    const p = this.cachePath(src.name);
     if (!existsSync(p)) return null;
     try {
-      const parsed = JSON.parse(readFileSync(p, 'utf-8')) as { ts?: unknown; entries?: CatalogEntry[] };
-      if (!Array.isArray(parsed.entries) || parsed.ts === 0) return null;
-      const ts = typeof parsed.ts === 'number' && parsed.ts > 0 ? parsed.ts : statSync(p).mtimeMs;
-      return { ts, entries: parsed.entries };
+      const parsed = JSON.parse(readFileSync(p, 'utf-8')) as { ts?: unknown; fp?: unknown; entries?: CatalogEntry[] };
+      if (!Array.isArray(parsed.entries) || typeof parsed.ts !== 'number' || parsed.ts <= 0) return null;
+      if (parsed.fp !== sourceFingerprint(src)) return null;
+      return { ts: Math.min(parsed.ts, Date.now()), entries: parsed.entries };
     } catch {
       return null;
     }
   }
 
-  /** Persist a source's entries; returns the sync time recorded. */
-  private writeCache(name: string, entries: CatalogEntry[]): number {
+  /** Persist a source's entries with its configuration's fingerprint; returns the sync time recorded. */
+  private writeCache(src: SourceEntry, entries: CatalogEntry[]): number {
     const ts = Date.now();
     try {
       mkdirSync(this.cacheDir, { recursive: true });
-      writeFileSync(this.cachePath(name), JSON.stringify({ ts, entries }));
+      writeFileSync(this.cachePath(src.name), JSON.stringify({ ts, fp: sourceFingerprint(src), entries }));
     } catch { /* best-effort */ }
     return ts;
   }

@@ -1,4 +1,5 @@
-// @security-test nexus-catalog-access
+// @security-test inv.delegation.owner-ui
+// @security-test inv.identity-by-token
 // RP35-P1 (owner decision 2026-12-21): GET /api/nexus. The Nexus app's own
 // server-side first paint (its instance token, no owner SSR claim) is a
 // scoped catalog read, allowed and answered the general catalog only; the
@@ -9,7 +10,7 @@
 //   cd packages/shell && npx tsx --test test/nexus-catalog-access.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Authorizer } from '@aura/core';
+import { Authorizer, OFFICIAL_INDEX_URL } from '@aura/core';
 import type { AccessPrincipal, InstancePrincipal, Catalog } from '@aura/core';
 import { createDecide } from '../src/lib/access/decide.ts';
 import { accessGate, type GateDeps } from '../src/lib/access/enforce.ts';
@@ -18,7 +19,7 @@ import { decideRule, type ObserverManager } from '../src/lib/access/observer.ts'
 import { candidateRules, effectiveRule } from '../src/lib/access/resolve.ts';
 import { ROUTE_ACCESS_MANIFEST as M } from '../src/lib/access/routeManifest.ts';
 import type { AccessVia, VerifiedIdentity } from '../src/lib/access/types.ts';
-import { catalogViewOf, generalCatalog, pageOf, paged, privateSourceNames } from '../src/lib/nexusCatalogView.ts';
+import { catalogViewOf, generalCatalog, pageOf, paged, publicSourceNames } from '../src/lib/nexusCatalogView.ts';
 
 const NEXUS = 'com.aura.nexus';
 const anon: AccessPrincipal = { kind: 'anonymous', verification: 'unverified' };
@@ -204,39 +205,56 @@ test('catalogViewOf: owner level reads everything, the Nexus system token the ca
   assert.equal(view(null), 401, 'no verdict: fail closed');
 });
 
-const entry = (id: string, sourceName: string) => ({
-  id, name: id, sourceName, sourceKind: 'oci',
+const entry = (id: string, sourceName: string, categories: string[] = []) => ({
+  id, name: id, sourceName, sourceKind: 'oci', categories,
   install: { status: 'installed' }, installed: true, installedVersion: '1.0.0', installing: false,
 });
 const cat = {
   schema: 1,
-  apps: [entry('io.pub.a', 'public'), entry('io.priv.b', 'corp'), entry('io.seed.c', 'seed')],
+  apps: [entry('io.pub.a', 'public', ['tools']), entry('io.priv.b', 'corp', ['secret-cat']), entry('io.seed.c', 'seed')],
   featured: ['io.pub.a', 'io.priv.b'],
-  categories: [{ slug: 'tools', label: 'Tools' }],
+  categories: [{ slug: 'tools', label: 'Tools' }, { slug: 'secret-cat', label: 'Secret' }, { slug: 'games', label: 'Games' }],
   sources: [
     { name: 'public', kind: 'oci', ok: false, apps: 1, error: 'dial tcp 10.0.0.5:443: timeout (using stale cache)', fetchedAt: 1000, stale: true },
-    { name: 'corp', kind: 'oci', ok: true, apps: 1, fetchedAt: 2000 },
+    { name: 'corp', kind: 'oci', ok: true, apps: 1, fetchedAt: 500 },
   ],
-  syncedAt: 1000,
+  syncedAt: 500,
   stale: true,
 } as unknown as Catalog;
 
-test('generalCatalog: no install state, no private source, no source error; freshness kept', () => {
-  const priv = privateSourceNames({ schema: 1, sources: [
+test('publicSourceNames: an allowlist of sources read with no credential at all', () => {
+  const auth = { type: 'basic', username: 'u', secret: 'NEXUS_SRC_CORP_PASSWORD' };
+  const pub = publicSourceNames({ schema: 1, sources: [
     { name: 'public', kind: 'oci', url: 'https://reg.example', priority: 0 },
-    { name: 'corp', kind: 'oci', url: 'https://reg.corp', priority: 1, auth: { username: 'u', secretKey: 'k' } },
-    { name: 'git-cred', kind: 'git-index', url: 'https://user:tok@git.example/x.git', priority: 2 },
+    { name: 'bare-host', kind: 'oci', url: 'reg2.example:5000', priority: 0 },
+    { name: 'corp', kind: 'oci', url: 'https://reg.corp', priority: 1, auth },
+    { name: 'corp-twin', kind: 'oci', url: 'https://reg.corp/other', priority: 1 },
+    { name: 'oci-cred', kind: 'oci', url: 'https://u:p@reg3.example', priority: 1 },
+    { name: 'official', kind: 'git-index', url: OFFICIAL_INDEX_URL, priority: 2 },
+    { name: 'yaml', kind: 'git-index', url: 'https://idx.example/store/index.yaml', priority: 2 },
+    { name: 'yaml-cred', kind: 'git-index', url: 'https://user:tok@idx.example/index.yaml', priority: 2 },
+    { name: 'cloned', kind: 'git-index', url: 'https://git.example/team/index.git', priority: 2 },
+    { name: 'ssh', kind: 'git-index', url: 'git@git.example:team/index.git', priority: 2 },
+    { name: 'gitapp', kind: 'git-app', url: 'https://git.example/team/app.git', priority: 3 },
   ] } as never);
-  assert.deepEqual([...priv].sort(), ['corp', 'git-cred']);
-  const out = generalCatalog(cat, priv);
+  assert.deepEqual([...pub].sort(), ['bare-host', 'official', 'public', 'yaml'].sort());
+});
+
+test('generalCatalog: no install state, only public sources and the seed, no source error; categories and freshness from them only', () => {
+  const out = generalCatalog(cat, new Set(['public']));
   assert.equal(out.access, 'catalog');
   assert.deepEqual(out.apps.map((a) => a.id), ['io.pub.a', 'io.seed.c']);
   for (const a of out.apps) for (const f of ['install', 'installed', 'installedVersion', 'installing']) assert.ok(!(f in a), `${a.id} ${f}`);
   assert.deepEqual(out.featured, ['io.pub.a']);
+  assert.deepEqual(out.categories.map((c) => c.slug), ['tools'], 'no category only a private app (or nobody) uses');
   assert.deepEqual(out.sources, [{ name: 'public', kind: 'oci', ok: false, apps: 1, fetchedAt: 1000, stale: true }]);
-  assert.equal(out.syncedAt, 1000);
+  assert.equal(out.syncedAt, 1000, 'not the private source\'s sync time');
   assert.equal(out.stale, true);
   assert.equal(JSON.stringify(out).includes('10.0.0.5'), false, 'no source error text');
+  assert.equal(JSON.stringify(out).includes('corp'), false);
+  const none = generalCatalog(cat, new Set());
+  assert.deepEqual(none.apps.map((a) => a.id), ['io.seed.c']);
+  assert.deepEqual([none.sources, none.syncedAt, none.stale], [[], undefined, undefined]);
 });
 
 test('paging: absent is the whole list; limit/offset page it; bad values are refused', () => {

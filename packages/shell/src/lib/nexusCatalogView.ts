@@ -1,4 +1,4 @@
-import { NEXUS_APP_ID, type Catalog, type SourcesConfig } from '@aura/core';
+import { NEXUS_APP_ID, OFFICIAL_INDEX_URL, type Catalog, type SourcesConfig } from '@aura/core';
 import { isOwnerPrincipal, isTrustedOwnerAgent } from './access/identify.ts';
 import type { VerifiedIdentity } from './access/types.ts';
 
@@ -13,7 +13,7 @@ import type { VerifiedIdentity } from './access/types.ts';
  *            installed here, a system record), every source's error text
  *   catalog  the Nexus system copy's server acting for nobody (its page
  *            rendered without the owner's SSR claim, D45): the general
- *            catalog only, from sources without a stored login; no install
+ *            catalog only, from sources it is provably public (publicSourceNames); no install
  *            state, no source error, no forced refresh (a refresh is the
  *            owner's action). The shell syncs an empty catalog for it with
  *            each source's own login: no owner is impersonated.
@@ -36,19 +36,52 @@ export function catalogViewOf(access: VerifiedIdentity | null | undefined, deps:
   }
   if (isOwnerPrincipal(p)) return { view: 'owner' };
   if (p.kind === 'instance' && access.via === 'instance-token' && !p.sidecar && !p.delegation) {
-    if (isTrustedOwnerAgent(p, deps as Parameters<typeof isTrustedOwnerAgent>[1])) return { view: 'owner' };
+    const relayedForOwner = access.relayedFor === 'owner';
+    if (isTrustedOwnerAgent(p, deps as Parameters<typeof isTrustedOwnerAgent>[1], { relayedForOwner })) return { view: 'owner' };
     if (p.appId === NEXUS_APP_ID && deps.isTrustedSystemCopy(NEXUS_APP_ID) === true) return { view: 'catalog' };
   }
   return { status: 403, error: 'owner-required', message: 'The store catalog is the owner\'s, or the Nexus app\'s own catalog read.' };
 }
 
-/** A source whose listing the owner's login opens (a private registry): never in the `catalog` view. */
-export function privateSourceNames(cfg: SourcesConfig): Set<string> {
+/** An http(s) URL without credentials in it, or null. */
+function plainHttpUrl(url: unknown): URL | null {
+  if (typeof url !== 'string') return null;
+  try {
+    const u = new URL(url);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && !u.username && !u.password ? u : null;
+  } catch { return null; }
+}
+
+/**
+ * The sources whose listing the kernel reads with no credential at all: only
+ * these reach the `catalog` view (an allowlist: anything not provably public
+ * is the owner's). Public: an OCI registry without a login, on a host no other
+ * source holds a login for (oras would use it), at a URL without credentials;
+ * the official store index; a git-index read as a plain https YAML URL
+ * without credentials. Never public: a git-index that is cloned (the shell's
+ * git may hold credentials for it), a git-app (registered from a repository
+ * that may be private), anything with credentials in its URL. The bundled
+ * seed (`sourceName: 'seed'`) is public.
+ */
+export function publicSourceNames(cfg: SourcesConfig): Set<string> {
+  // An OCI source may be written without a scheme (`reg.example:5000`): read it as https.
+  const ociUrl = (raw: unknown): URL | null =>
+    plainHttpUrl(/^[a-z][a-z0-9+.-]*:\/\//i.test(String(raw)) ? raw : `https://${String(raw)}`);
+  const hostOf = (raw: unknown): string => {
+    try { return new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(String(raw)) ? String(raw) : `https://${String(raw)}`).host; } catch { return String(raw); }
+  };
+  const loginHosts = new Set<string>();
+  for (const s of cfg.sources) if ((s as { auth?: unknown }).auth) loginHosts.add(hostOf((s as { url?: unknown }).url));
   const out = new Set<string>();
   for (const s of cfg.sources) {
-    const url = (s as { url?: unknown }).url;
-    const userinfo = typeof url === 'string' && /^[a-z][a-z0-9+.-]*:\/\/[^/@]*@/i.test(url);
-    if ((s as { auth?: unknown }).auth || userinfo) out.add(s.name);
+    const raw = (s as { url?: unknown }).url;
+    if (s.kind === 'oci') {
+      const u = ociUrl(raw);
+      if (u && !(s as { auth?: unknown }).auth && !loginHosts.has(u.host)) out.add(s.name);
+    } else if (s.kind === 'git-index') {
+      const u = plainHttpUrl(raw);
+      if (raw === OFFICIAL_INDEX_URL || (u && u.protocol === 'https:' && /\.ya?ml$/i.test(u.pathname))) out.add(s.name);
+    }
   }
   return out;
 }
@@ -58,26 +91,31 @@ const INSTALL_FIELDS = ['install', 'installed', 'installedVersion', 'installing'
 
 /**
  * The `catalog` view of an aggregated catalog: the entries of public sources
- * and the seed, featured and categories as they are, and each public source's
- * status without its error text. Never an install state.
+ * (publicSourceNames) and the seed; featured, categories and freshness only as
+ * those entries and sources give them; each public source's status without its
+ * error text. Never an install state.
  */
-export function generalCatalog(cat: Catalog, privateSources: ReadonlySet<string>): Catalog & { access: 'catalog' } {
+export function generalCatalog(cat: Catalog, publicSources: ReadonlySet<string>): Catalog & { access: 'catalog' } {
+  const isPublic = (name: string): boolean => name === 'seed' || publicSources.has(name);
   const apps = cat.apps
-    .filter((a) => !privateSources.has(a.sourceName))
+    .filter((a) => isPublic(a.sourceName))
     .map((a) => {
       const e = { ...a } as Record<string, unknown>;
       for (const f of INSTALL_FIELDS) delete e[f];
       return e as unknown as Catalog['apps'][number];
     });
   const ids = new Set(apps.map((a) => a.id));
+  const used = new Set(apps.flatMap((a) => a.categories ?? []));
+  const sources = cat.sources.filter((s) => publicSources.has(s.name)).map(({ error: _error, ...s }) => s);
+  const synced = sources.filter((s) => s.apps > 0 && s.fetchedAt).map((s) => s.fetchedAt!);
   return {
     schema: cat.schema,
     apps,
     featured: cat.featured.filter((id) => ids.has(id)),
-    categories: cat.categories,
-    sources: cat.sources.filter((s) => !privateSources.has(s.name)).map(({ error: _error, ...s }) => s),
-    ...(cat.syncedAt ? { syncedAt: cat.syncedAt } : {}),
-    ...(cat.stale ? { stale: true } : {}),
+    categories: cat.categories.filter((c) => used.has(c.slug)),
+    sources,
+    ...(synced.length ? { syncedAt: Math.min(...synced) } : {}),
+    ...(sources.some((s) => s.stale) ? { stale: true } : {}),
     access: 'catalog',
   };
 }
