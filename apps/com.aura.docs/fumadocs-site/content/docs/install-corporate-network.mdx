@@ -138,6 +138,42 @@ The doctor checks the config, its render, certificate expiry, the security optio
 config, the credential references (names only) and every configured endpoint through the proxy
 and CA. See [Infrastructure configuration](/docs/infrastructure-configuration#troubleshooting).
 
+## Adding a configuration to a running install
+
+An install that started without a configuration (or one installed before your network needed
+one) takes it in this order. Run the commands in the System Terminal (they ask the owner), or on
+the host with `docker exec aura-<scope>-shell` in front:
+
+```bash
+aura admin infra apply -f infrastructure.yaml                   # stored, rendered
+aura admin infra credential set proxy --user svc-aura < password-file   # each credential the config names
+aura restart os                                                 # controlled restart of AuraOS
+aura status                                                     # the shell answers again
+aura admin infra doctor                                         # every check ok, including `boot`
+```
+
+A System Terminal restarts with AuraOS: continue once it has reconnected. The doctor's `boot` row
+must say `ok`; a `warn` there names what the shell has not applied yet. On the host, the shell's
+boot status shows the same directly:
+
+```bash
+docker exec aura-<scope>-shell cat /data/aura/boot/status.json   # infra: state "ok", restartRequired false
+```
+
+Only then update AuraOS (Settings → About in the Developer layout, a release in the Normal
+layout; see [Updates and rollback](/docs/updates-and-rollback)). If `infra.state` is not `ok`, or
+`restartRequired` is still `true`, do not update: fix what `infra.issues` and the doctor name, and
+restart again.
+
+Why the restart: two parts of the running shell are fixed when its process starts. The shell's own
+link to the rendered config (`/etc/aura/infra`, which holds the Git URL rewrites to your mirror and
+the CA for Git) is created only at boot, so before a restart the shell's own Git, which the updater
+uses, still goes to the public origin and the update fails closed ("Could not reach …"). The
+proxy for the kernel's own requests is chosen at process start too: the kernel then reports
+`infra.state: degraded` with `restartRequired: true` until AuraOS restarts. Apps take the
+configuration at their next start, which the restart also gives them. Nothing falls back to the
+public internet in the meantime, and TLS verification is never turned off.
+
 ## What is not in the alpha
 
 Network-level enforcement (a relay that blocks direct egress), proxy credentials for apps,
