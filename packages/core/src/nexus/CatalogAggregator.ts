@@ -115,6 +115,10 @@ export interface SourceStatus {
   ok:    boolean;
   apps:  number;
   error?: string;
+  /** When the entries served for this source were synced from it (ms epoch); absent when it has none. */
+  fetchedAt?: number;
+  /** The entries are the last known good ones, not a sync within CACHE_TTL_MS (RP35-P1 freshness). */
+  stale?: boolean;
 }
 
 /** The merged, browsable catalog. Additive superset of IndexDocument. */
@@ -124,7 +128,16 @@ export interface Catalog {
   featured:   string[];
   categories: IndexDocument['categories'];
   sources:    SourceStatus[];
+  /** The oldest sync among the sources that have entries (ms epoch): how fresh the whole catalog is at worst. */
+  syncedAt?:  number;
+  /** Some source is served from its last known good entries (offline, or revalidating after a restart). */
+  stale?:     boolean;
 }
+
+/** One source's entries as last synced, from its disk cache (the persistent local catalog). */
+interface CachedSource { ts: number; entries: CatalogEntry[] }
+
+type SourceResult = { ok: boolean; entries: CatalogEntry[]; featured?: string[]; error?: string; fetchedAt?: number; stale?: boolean };
 
 export interface CatalogAggregatorOpts {
   rootDataDir: string;
@@ -164,6 +177,18 @@ export class CatalogAggregator {
    */
   async get(): Promise<Catalog> {
     if (this.memo && Date.now() - this.memoAt < MEMO_TTL_MS) return this.memo;
+    // RP35-P1: after a restart (no memo) the persistent local catalog answers at
+    // once, marked stale, while one sync revalidates it. Only a source with no
+    // cache at all (an empty catalog) makes this read wait for the sync.
+    if (!this.memo) {
+      const known = this.lastKnownGood();
+      if (known) {
+        this.memo = known;
+        this.memoAt = 0;
+        this.reaggregate(false).catch(() => undefined);
+        return known;
+      }
+    }
     const next = this.reaggregate(false);
     if (this.memo) { next.catch(() => undefined); return this.memo; }
     return next;
@@ -172,6 +197,31 @@ export class CatalogAggregator {
   /** Force every source to re-fetch, bypassing caches. */
   async refresh(): Promise<Catalog> {
     return this.reaggregate(true);
+  }
+
+  /**
+   * One background sync (startup, periodic): re-fetches each source whose
+   * cache is older than CACHE_TTL_MS and keeps the last known good entries of
+   * one that fails. Shares a sync already running.
+   */
+  async sync(): Promise<Catalog> {
+    return this.reaggregate(false);
+  }
+
+  /**
+   * The catalog from the disk caches alone, whatever their age (no network),
+   * or null when some source has never been synced (nothing to show for it).
+   */
+  private lastKnownGood(): Catalog | null {
+    const ordered = sortedSources(this.getSources());
+    if (ordered.length === 0) return null;
+    const results: SourceResult[] = [];
+    for (const src of ordered) {
+      const rec = this.readCacheRecord(src.name);
+      if (!rec) return null;
+      results.push({ ok: true, entries: rec.entries, fetchedAt: rec.ts, stale: Date.now() - rec.ts >= CACHE_TTL_MS });
+    }
+    return this.merge(ordered, results);
   }
 
   private inflight: { force: boolean; p: Promise<Catalog> } | null = null;
@@ -235,17 +285,25 @@ export class CatalogAggregator {
 
   // ─── Aggregation ────────────────────────────────────────────────────────
   private async aggregate(force: boolean): Promise<Catalog> {
-    const cfg = this.getSources();
-    const ordered = sortedSources(cfg);
+    const ordered = sortedSources(this.getSources());
+    const results: SourceResult[] = [];
+    for (const src of ordered) results.push(await this.fetchSource(src, force));
+    return this.merge(ordered, results);
+  }
 
+  /** The merged catalog of each source's result (same order as `ordered`). */
+  private merge(ordered: SourceEntry[], results: SourceResult[]): Catalog {
     const byId = new Map<string, CatalogEntry>();
     const featured: string[] = [];
     const statuses: SourceStatus[] = [];
 
     const bySource = new Map<string, Map<string, CatalogEntry>>();
-    for (const src of ordered) {
-      const res = await this.fetchSource(src, force);
-      statuses.push({ name: src.name, kind: src.kind, ok: res.ok, apps: res.entries.length, error: res.error });
+    for (const [i, src] of ordered.entries()) {
+      const res = results[i]!;
+      statuses.push({
+        name: src.name, kind: src.kind, ok: res.ok, apps: res.entries.length, error: res.error,
+        ...(res.fetchedAt ? { fetchedAt: res.fetchedAt } : {}), ...(res.stale ? { stale: true } : {}),
+      });
       bySource.set(src.name, new Map(res.entries.map((e) => [e.id, e])));
       for (const e of res.entries) {
         if (!byId.has(e.id)) byId.set(e.id, e);   // first (highest-priority) wins
@@ -274,38 +332,39 @@ export class CatalogAggregator {
       }
     }
 
+    const synced = statuses.filter((st) => st.apps > 0 && st.fetchedAt).map((st) => st.fetchedAt!);
     return {
       schema:   1,
       apps:     [...byId.values()],
       featured: featured.filter((id) => byId.has(id)),
       categories,
       sources:  statuses,
+      ...(synced.length ? { syncedAt: Math.min(...synced) } : {}),
+      ...(statuses.some((st) => st.stale) ? { stale: true } : {}),
     };
   }
 
   /** Fetch one source, with disk-cache fallback. Never throws. */
-  private async fetchSource(
-    src: SourceEntry, force: boolean,
-  ): Promise<{ ok: boolean; entries: CatalogEntry[]; featured?: string[]; error?: string }> {
+  private async fetchSource(src: SourceEntry, force: boolean): Promise<SourceResult> {
     if (!force) {
-      const cached = this.readCache(src.name);
-      if (cached) return { ok: true, entries: cached };
+      const cached = this.readCacheRecord(src.name);
+      if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return { ok: true, entries: cached.entries, fetchedAt: cached.ts };
     }
     try {
       let entries: CatalogEntry[];
       let featured: string[] | undefined;
       switch (src.kind) {
-        case 'oci':       entries = await this.fetchOciCatalog(src, this.readCache(src.name, /* ignoreTtl */ true) ?? []); break;
+        case 'oci':       entries = await this.fetchOciCatalog(src, this.readCacheRecord(src.name)?.entries ?? []); break;
         case 'git-index': ({ entries, featured } = await this.fetchGitIndexCatalog(src)); break;
         case 'git-app':   entries = this.fetchGitAppEntry(src); break;
       }
-      this.writeCache(src.name, entries);
-      return { ok: true, entries, featured };
+      const fetchedAt = this.writeCache(src.name, entries);
+      return { ok: true, entries, featured, fetchedAt };
     } catch (err) {
       const msg = (err as Error).message;
-      // Degrade to stale cache when available, otherwise report empty+error.
-      const stale = this.readCache(src.name, /* ignoreTtl */ true);
-      if (stale) return { ok: false, entries: stale, error: `${msg} (using stale cache)` };
+      // Degrade to the last known good entries when available, otherwise report empty+error.
+      const stale = this.readCacheRecord(src.name);
+      if (stale) return { ok: false, entries: stale.entries, error: `${msg} (using stale cache)`, fetchedAt: stale.ts, stale: true };
       return { ok: false, entries: [], error: msg };
     }
   }
@@ -445,26 +504,32 @@ export class CatalogAggregator {
     return join(this.cacheDir, `${sanitize(name)}.json`);
   }
 
-  private readCache(name: string, ignoreTtl = false): CatalogEntry[] | null {
+  /**
+   * A source's last synced entries and when (any age), or null when it has none:
+   * no file, unreadable, or busted (`ts: 0`, bustSource: the next read must sync).
+   * A file without a usable `ts` (older shells) dates from its mtime.
+   */
+  private readCacheRecord(name: string): CachedSource | null {
     const p = this.cachePath(name);
     if (!existsSync(p)) return null;
     try {
-      if (!ignoreTtl) {
-        const age = Date.now() - statSync(p).mtimeMs;
-        if (age >= CACHE_TTL_MS) return null;
-      }
-      const parsed = JSON.parse(readFileSync(p, 'utf-8')) as { entries?: CatalogEntry[] };
-      return Array.isArray(parsed.entries) ? parsed.entries : null;
+      const parsed = JSON.parse(readFileSync(p, 'utf-8')) as { ts?: unknown; entries?: CatalogEntry[] };
+      if (!Array.isArray(parsed.entries) || parsed.ts === 0) return null;
+      const ts = typeof parsed.ts === 'number' && parsed.ts > 0 ? parsed.ts : statSync(p).mtimeMs;
+      return { ts, entries: parsed.entries };
     } catch {
       return null;
     }
   }
 
-  private writeCache(name: string, entries: CatalogEntry[]): void {
+  /** Persist a source's entries; returns the sync time recorded. */
+  private writeCache(name: string, entries: CatalogEntry[]): number {
+    const ts = Date.now();
     try {
       mkdirSync(this.cacheDir, { recursive: true });
-      writeFileSync(this.cachePath(name), JSON.stringify({ ts: Date.now(), entries }));
+      writeFileSync(this.cachePath(name), JSON.stringify({ ts, entries }));
     } catch { /* best-effort */ }
+    return ts;
   }
 }
 

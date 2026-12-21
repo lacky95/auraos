@@ -40,7 +40,7 @@ import type {
 } from './types.js';
 import { OsEventBus, type OsEvents } from '../ipc/OsEventBus.js';
 import { getAppManager, initAppManager, type AppManager } from '../app-manager/AppManager.js';
-import { getNexusManager, LOCAL_REGISTRY_HOST, loadSourcesConfig, resolvePullCredential } from '../nexus/index.js';
+import { getNexusManager, LOCAL_REGISTRY_HOST, loadSourcesConfig, resolvePullCredential, startNexusCatalogSync } from '../nexus/index.js';
 import { getAuthServices, loadOwnerId, retireSharedAdminCredential } from '../auth/services.js';
 import { ownerUserId } from '../auth/owner.js';
 import { userHomeSubpath } from '../scopes/home.js';
@@ -423,6 +423,8 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
   if (st.acceptingWrites) st.acceptingWritesAt ??= st.kernelReadyAt;
   delete st.error;
   refreshServices(state, mgr);
+  // RP35-P1: the store catalog syncs in the kernel, after boot and periodically, whether or not the Nexus app runs.
+  safe(() => startNexusCatalogSync(), null);
   console.log(`[boot] kernel ready (${state.opts.entry}, ${state.opts.composition})`);
 }
 
