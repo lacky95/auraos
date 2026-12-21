@@ -910,6 +910,13 @@ static int cmd_enter(const char *json) {
   none.selinux[0] = '\0';
   drop(&relay_identity, &none);
   prctl(PR_SET_PDEATHSIG, SIGHUP);
+  /* The launcher's own stdin is the PTY `docker exec` made (Tty). Left cooked, it
+   * line-buffers and echoes in front of the session's terminal: every line shows
+   * twice, keys only arrive on Enter, and arrow keys print as ^[[A instead of
+   * reaching readline. Raw, it passes bytes through and the session's terminal
+   * is the only line discipline (Ctrl-C included). */
+  struct termios outer;
+  if (isatty(0) && tcgetattr(0, &outer) == 0) { cfmakeraw(&outer); tcsetattr(0, TCSANOW, &outer); }
   return relay(master, shell, alive[0]);
 }
 
