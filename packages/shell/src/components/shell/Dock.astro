@@ -100,6 +100,8 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
     display: flex;
     align-items: center;
     gap: 4px;
+    /* Never wider than the screen (see #statusbar in StatusBar.astro). */
+    min-width: 0;
     padding: 0 16px;
     height: var(--aura-dock-height);
     background: var(--aura-color-surface);

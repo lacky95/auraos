@@ -1280,6 +1280,11 @@ let initialTimeZone: string = '';
     display: flex;
     align-items: center;
     justify-content: space-between;
+    /* A grid item (OSLayout's #os-root) defaults to min-width: auto, so the
+       bar's min-content width (about 640 px with every part on) would widen
+       the grid column past the screen; #os-root clips it and the fit, which
+       reads the bar's own width, never steps down. 0: the screen decides. */
+    min-width: 0;
     padding: 0 12px;
     height: var(--aura-statusbar-height);
     background: var(--aura-color-surface);
