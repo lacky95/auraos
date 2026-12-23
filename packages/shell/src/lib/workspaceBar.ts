@@ -13,7 +13,7 @@
  *   • #ws-ctx           Move / Rename / Delete for one workspace: right-click,
  *                       long-press, Shift+F10 or the ContextMenu key.
  *   • drag              reorders the strip (x) and the list (y): a mouse drags
- *                       after 5 px; touch and pen hold 500 ms to arm (released
+ *                       after 5 px; touch and pen hold 450 ms to arm (released
  *                       without moving, the hold opens the context menu).
  *                       `moveWorkspace` runs once, on drop.
  *   • window drag       a window dropped on a number or a list row moves to

@@ -66,6 +66,7 @@ const STYLE = `
   background: var(--aura-color-surface); color: var(--aura-color-text);
   border: 1px solid var(--aura-color-primary); box-shadow: 0 10px 28px rgba(0,0,0,0.5);
   font-family: var(--aura-font-mono); font-size: 0.68rem; user-select: none;
+  -webkit-touch-callout: none; overflow-y: auto; overscroll-behavior: contain;
 }
 #${PANEL_ID} .cc-head { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
 #${PANEL_ID} .cc-title { flex: 1; text-align: center; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--aura-color-primary); }
@@ -172,8 +173,11 @@ export function installClockCalendar(): void {
     const w = panel.offsetWidth;
     const centre = (r.left + r.width / 2 - body.left) / scale;
     const left = Math.min(Math.max(8, centre - w / 2), document.body.offsetWidth - w - 8);
+    const top = (r.bottom - body.top) / scale + 4;
     panel.style.left = `${left}px`;
-    panel.style.top = `${(r.bottom - body.top) / scale + 4}px`;
+    panel.style.top = `${top}px`;
+    // A short screen (phone landscape, a big zoom): fit and scroll instead of running off.
+    panel.style.maxHeight = `${Math.max(120, document.body.offsetHeight - top - 8)}px`;
   }
 
   function open(): void {

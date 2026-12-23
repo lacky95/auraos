@@ -23,6 +23,7 @@ import { markRunning, watchRunningApps } from './runningApps.ts';
 import { toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';
 import { scrollMotion } from './motion.ts';
+import { lastPointerKind } from './pointerKind.ts';
 
 type View = 'grid' | 'list';
 const VIEW_KEY = 'aura.launcher.view';
@@ -185,7 +186,8 @@ export function installLauncherPanel(opts: {
     clear.hidden = search.value === '';
     for (const b of panel.querySelectorAll<HTMLElement>('[data-lo-view]')) b.setAttribute('aria-pressed', String(b.dataset['loView'] === view));
     // A tile that was focused and is gone: back to the search box.
-    if (focusId && !grid.contains(document.activeElement) && panel.getAttribute('aria-hidden') === 'false' && ctx.hidden) search.focus({ preventScroll: true });
+    // Not for a finger: focusing the field would pop the on-screen keyboard.
+    if (focusId && !grid.contains(document.activeElement) && panel.getAttribute('aria-hidden') === 'false' && ctx.hidden && lastPointerKind() !== 'touch') search.focus({ preventScroll: true });
     return shown;
   }
   function render(): CatalogApp[] { renderTags(); return renderApps(); }

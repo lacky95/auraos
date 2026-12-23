@@ -6,7 +6,7 @@
  *     only closes it: it does not also launch, switch or open what was under
  *     the pointer. `closeContextMenus()` closes them all, e.g. when a drag
  *     starts.
- *   • `onLongPress`: the touch / pen equivalent of right-click (500 ms, 8 px
+ *   • `onLongPress`: the touch / pen equivalent of right-click (450 ms, 8 px
  *     slop, a scroll cancels, the click after the hold is swallowed).
  *   • `isMenuKey`: Shift+F10 and the ContextMenu key, the keyboard
  *     equivalent.
@@ -16,7 +16,7 @@
  * zooms <body> with a transform.
  */
 
-export const LONG_PRESS_MS = 500;
+export const LONG_PRESS_MS = 450;
 const SLOP_PX = 8;
 
 interface Entry { el: HTMLElement; close: () => void }
@@ -105,6 +105,12 @@ export function onLongPress(
   }, { passive: true });
   for (const ev of ['pointerup', 'pointercancel', 'pointerleave'] as const) root.addEventListener(ev, cancel, { passive: true });
   root.addEventListener('scroll', cancel, { passive: true, capture: true });
+  // Android fires its own `contextmenu` for a hold (~400 ms), often before our
+  // timer: that one opens the menu, and our pending timer is dropped so it
+  // doesn't open it a second time.
+  root.addEventListener('contextmenu', (e) => {
+    if ((e.target as Element | null)?.closest(selector)) cancel();
+  }, true);
   root.addEventListener('click', (e) => {
     if (!fired) return;
     fired = false;

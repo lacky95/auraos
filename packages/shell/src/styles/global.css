@@ -89,7 +89,8 @@ a:hover { text-shadow: var(--aura-glow-primary); }
   font-family: var(--aura-font-mono); font-size: 0.85rem; cursor: pointer;
   transition: color 0.1s, border-color 0.1s, background 0.1s, box-shadow 0.1s;
 }
-.tb-btn:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
+.tb-btn { touch-action: manipulation; }
+:root:not([data-pointer="touch"]) .tb-btn:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
 .tb-btn:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
 .tb-btn[aria-expanded="true"], .tb-btn[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
 .tb-btn-text { width: auto; min-width: 44px; padding: 0 8px; font-size: 0.65rem; letter-spacing: 0.06em; color: var(--aura-color-text); }
@@ -108,6 +109,10 @@ a:hover { text-shadow: var(--aura-glow-primary); }
   animation: tb-menu-in 0.12s ease-out;
 }
 .tb-menu[hidden] { display: none; }
+/* Holds and drags happen in menus (the dock drop-up): no selection or iOS
+ * callout; fields stay selectable. */
+.tb-menu { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.tb-menu :is(input, textarea) { -webkit-user-select: text; user-select: text; }
 @keyframes tb-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .tb-menu { animation: none; } }
 .tb-menu-head {
@@ -123,10 +128,10 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 }
 .tb-menu-item > svg { color: var(--aura-color-text-dim); flex-shrink: 0; }
 .tb-menu-item > span:not(.tb-menu-chev):not(.tb-menu-tag) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tb-menu-item:hover, .tb-menu-item:focus-visible, .tb-menu-item[aria-expanded="true"] {
+:root:not([data-pointer="touch"]) .tb-menu-item:hover, .tb-menu-item:focus-visible, .tb-menu-item[aria-expanded="true"] {
   background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); color: var(--aura-color-primary); outline: none;
 }
-.tb-menu-item:is(:hover, :focus-visible) > svg { color: var(--aura-color-primary); }
+:root:not([data-pointer="touch"]) .tb-menu-item:hover > svg, .tb-menu-item:focus-visible > svg { color: var(--aura-color-primary); }
 .tb-menu-item[aria-checked="true"], .tb-menu-item[aria-checked="true"] > svg { color: var(--aura-color-primary); }
 .tb-menu-item:disabled { opacity: 0.35; pointer-events: none; }
 .tb-menu-chev { display: inline-flex; color: var(--aura-color-text-dim); transition: transform 0.1s; }

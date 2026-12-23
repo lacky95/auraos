@@ -79,6 +79,10 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
    * identically: same top/bottom inset, same z-index, same drop
    * shadow. The OSLayout autohide-mode override flips top/bottom to 0
    * for both panels uniformly. */
+  /* Tiles and tag chips open menus on a hold: no text selection or iOS
+     callout racing it. The search field stays selectable. */
+  .lo-panel { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  .lo-panel :is(input, textarea) { -webkit-user-select: text; user-select: text; }
   .lo-panel {
     position: fixed;
     top: var(--aura-statusbar-height);
