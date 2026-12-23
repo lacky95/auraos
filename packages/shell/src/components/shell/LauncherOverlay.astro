@@ -296,8 +296,20 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
   .lo-grid[data-view="list"] .lo-app-initial { width: 38px; flex-shrink: 0; text-align: center; font-size: 0.85rem; }
   .lo-grid[data-view="list"] .lo-app-text { align-items: flex-start; flex: 1; }
   /* "Show all apps": the last tile while a tag or search filters the list. */
-  .lo-show-all { border-style: dashed; color: var(--aura-color-text-dim); }
-  .lo-show-all .lo-app-initial { display: inline-flex; }
+  /* Half a primary button: accent border and text on a light accent tint. */
+  .lo-show-all {
+    justify-content: center;
+    border-color: var(--aura-color-primary);
+    background: color-mix(in srgb, var(--aura-color-primary) 12%, transparent);
+    color: var(--aura-color-primary);
+  }
+  .lo-show-all .lo-app-initial { display: inline-flex; font-size: 1.2rem; }
+  .lo-show-all .lo-app-name { font-weight: 700; letter-spacing: 0.1em; }
+  .lo-show-all .lo-app-id { color: color-mix(in srgb, var(--aura-color-primary) 70%, var(--aura-color-text-dim)); }
+  html:not([data-pointer="touch"]) .lo-show-all:hover, .lo-show-all:focus-visible {
+    background: color-mix(in srgb, var(--aura-color-primary) 24%, transparent);
+    color: var(--aura-color-primary);
+  }
   /* The running dot sits on the tile's top-left corner, over the button. */
   .lo-tile > .app-run-dot { z-index: 1; }
   /* ⋯ in the tile's top-right corner, just inside its border. */
