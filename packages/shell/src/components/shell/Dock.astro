@@ -100,6 +100,8 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
     display: flex;
     align-items: center;
     gap: 4px;
+    /* Holds open menus and arm drags: no text selection or iOS callout. */
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
     /* Never wider than the screen (see #statusbar in StatusBar.astro). */
     min-width: 0;
     padding: 0 16px;

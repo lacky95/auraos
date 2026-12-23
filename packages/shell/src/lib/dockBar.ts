@@ -86,8 +86,17 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     const gap = parseFloat(getComputedStyle(dock).columnGap) || 0;
     return items.offsetLeft + items.offsetWidth + gap + TILE_SLACK > next.offsetLeft;
   };
+  // A press on a tile (the hold before a menu or a drag, not only a started
+  // drag) waits: a re-render would swap the held element, the touch's events
+  // would stop reaching the dock and pointercancel would end the hold.
+  let renderDeferred = false;
+  function flushDeferred(): void {
+    if (!renderDeferred) return;
+    renderDeferred = false;
+    requestAnimationFrame(render);
+  }
   function render(): void {
-    if (drag?.started) return;
+    if (drag) { renderDeferred = true; return; }
     dock.dataset['tight'] = 'false';
     fitDock({
       pins: shownPins().length,
@@ -435,7 +444,7 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     if (!drag.started) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 6) return;
       clearTimeout(drag.timer);
-      if (!drag.armed || !isPinned(drag.id)) { delete drag.item.dataset['armed']; drag = null; return; }
+      if (!drag.armed || !isPinned(drag.id)) { delete drag.item.dataset['armed']; drag = null; flushDeferred(); return; }
       drag.started = true;
       hideHint();
       // From the bar the drop-up closes (it reopens over +N); from the
@@ -527,6 +536,7 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     const d = drag;
     drag = null;
     delete d.item.dataset['armed'];
+    flushDeferred();
     // A hold that ends without a click must not swallow the next one.
     if (suppress) setTimeout(() => { suppress = false; }, 400);
     if (!d.started) return;
