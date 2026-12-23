@@ -22,6 +22,7 @@ import { closeContextMenus, heldRecently, isMenuKey, onLongPress, registerContex
 import { markRunning, watchRunningApps } from './runningApps.ts';
 import { toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';
+import { scrollMotion } from './motion.ts';
 
 type View = 'grid' | 'list';
 const VIEW_KEY = 'aura.launcher.view';
@@ -91,7 +92,7 @@ export function installLauncherPanel(opts: {
     let target = tagRow.scrollLeft;
     if (right > target + tagRow.clientWidth) target = right - tagRow.clientWidth;
     if (left < target) target = left;
-    if (target !== tagRow.scrollLeft) tagRow.scrollTo({ left: target, behavior: 'smooth' });
+    if (target !== tagRow.scrollLeft) tagRow.scrollTo({ left: target, behavior: scrollMotion() });
   }
   // ‹ › at the row's ends, only while there is more that way. Hidden with
   // data-off + visibility (never [hidden]), so they keep their space and the
@@ -110,7 +111,7 @@ export function installLauncherPanel(opts: {
   for (const b of tagSteps) {
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      tagRow.scrollBy({ left: Number(b.dataset['tagsStep']) * Math.max(60, tagRow.clientWidth * 0.7), behavior: 'smooth' });
+      tagRow.scrollBy({ left: Number(b.dataset['tagsStep']) * Math.max(60, tagRow.clientWidth * 0.7), behavior: scrollMotion() });
     });
   }
   tagRow.addEventListener('scroll', updateTagSteps, { passive: true });

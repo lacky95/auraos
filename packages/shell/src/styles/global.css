@@ -10,9 +10,15 @@
  * `px-3` and produce padding-less buttons whenever the cascade order or
  * a property-name longhand mismatch tips the wrong way. Padding belongs
  * on individual components, not on every element by default. */
-*, *::before, *::after {
-  box-sizing: border-box;
-  margin: 0;
+/* In the `base` cascade layer, like Tailwind's preflight: unlayered, this
+ * rule beat every Tailwind margin utility (`space-y-5`, `mt-3`, ...), which
+ * are in the later `utilities` layer, and they silently did nothing.
+ * Component styles stay unlayered, so they still win over it. */
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+    margin: 0;
+  }
 }
 
 /* Only the document root needs `padding: 0` — Astro/Vite occasionally
@@ -140,3 +146,16 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 }
 @keyframes app-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .app-run-dot { animation: none; } }
+
+/* Less motion, when asked: the bars, panels and their menus stop animating
+ * (slides, peeks, the dock's sliding tiles, pulsing dots). !important beats
+ * the inline transitions the dock drag sets. State changes still happen,
+ * just at once; transition delays (the panels' visibility hand-off) stay. */
+@media (prefers-reduced-motion: reduce) {
+  :is(#statusbar, #dock, #lo-panel, #pm-panel, .tb-menu, .dock-hint, .dock-ghost),
+  :is(#statusbar, #dock, #lo-panel, #pm-panel, .tb-menu, .dock-hint, .dock-ghost) * {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

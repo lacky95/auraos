@@ -34,6 +34,7 @@ import { registerContextMenu, closeContextMenus, isMenuKey, LONG_PRESS_MS } from
 import { toLocal } from './keyboard/floatGesture.ts';
 import { fitTopBar } from './topBarFit.ts';
 import { placeUnder, type TopBarMenus } from './topBarMenus.ts';
+import { scrollMotion } from './motion.ts';
 
 export interface LayoutMeta { id: string; name: string; icon?: string; description?: string }
 
@@ -174,7 +175,7 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     let target = pillsEl.scrollLeft;
     if (rightEdge > target + pillsEl.clientWidth) target = rightEdge - pillsEl.clientWidth;
     if (left < target) target = left;
-    if (Math.abs(target - pillsEl.scrollLeft) > 0.5) pillsEl.scrollTo({ left: target, behavior: smooth ? 'smooth' : 'auto' });
+    if (Math.abs(target - pillsEl.scrollLeft) > 0.5) pillsEl.scrollTo({ left: target, behavior: smooth ? scrollMotion() : 'auto' });
   }
 
   function updateStripEdges(): void {

@@ -833,9 +833,8 @@ export function ViewportSettingsDialog(): React.JSX.Element {
                   </Btn>
                 </div>
 
-                {/* Profile name + delete. Inline margin: the unlayered `* { margin: 0 }`
-                    reset in global.css overrides Tailwind's space-y/mt utilities. */}
-                <div className="flex items-center gap-3" style={{ marginTop: '0.75rem' }}>
+                {/* Profile name + delete. */}
+                <div className="flex items-center gap-3">
                   <span className="text-[0.7rem] tracking-wider text-[var(--text-secondary)] w-16">Name</span>
                   <input
                     type="text"
