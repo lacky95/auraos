@@ -111,6 +111,10 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
     overflow: hidden;
   }
 
+  /* Last fit step (lib/dockBar.ts): tighter spacing on the smallest phones. */
+  #dock[data-tight="true"] { padding: 0 6px; gap: 2px; }
+  #dock[data-tight="true"] .separator { margin: 0 2px; }
+
   /* Void: the keyboard / joystick entry point, the launcher's height. */
   .nav-entry-btn {
     display: flex;
