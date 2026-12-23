@@ -38,3 +38,8 @@ overrides:
   # socket.io-client > engine.io-client 6.6.8 (pins ~8.21.0, no fixed release yet). 8.23 is the same major and API;
   # drop this once engine.io-client ships a fixed range.
   ws@<8.23.0: ^8.23.0
+  # GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr (high; CPU exhaustion in removeSubsets on deep/wide documents, media
+  # multiplication in getFeed): domutils 3.2.2 only via astro > svgo 4.1.0 > css-select 6.0.0 (domutils ^3; no fixed 3.x).
+  # css-select 7 keeps the same API svgo uses (is, selectAll, selectOne; identical Adapter interface, implemented by svgo
+  # itself) on domutils ^4.0.2 (fixed 4.1.x). Drop this once svgo depends on css-select 7.
+  svgo>css-select: ^7.0.0
