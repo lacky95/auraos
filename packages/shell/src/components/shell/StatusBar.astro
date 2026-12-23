@@ -1630,7 +1630,7 @@ let initialTimeZone: string = '';
   #statusbar .clock { color: var(--aura-color-text); font-family: var(--aura-font-mono); font-variant-numeric: tabular-nums; margin: 0 6px 0 12px; }
   /* A wider gap between the clock (or view tools) and the user menu. */
   #statusbar .tb-user { margin-left: 10px; }
-  #statusbar .tb-group > .tb-btn:hover { background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); box-shadow: none; }
+  #statusbar .tb-group > .tb-btn:not([aria-pressed="true"], [aria-expanded="true"]):hover { background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); box-shadow: none; }
   #statusbar button:focus-visible,
   #statusbar .ws-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-subtle); }
 

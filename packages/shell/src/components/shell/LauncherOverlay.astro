@@ -230,7 +230,10 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
     color: var(--aura-color-text-dim); font-family: var(--aura-font-mono); font-size: 0.6rem; letter-spacing: 0.1em; text-transform: uppercase;
   }
   .lo-tag[data-builtin="true"] { border-style: dashed; }
-  .lo-tag:focus-visible, html:not([data-pointer="touch"]) .lo-tag:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); outline: none; }
+  /* Hover and focus only on tags that aren't selected: on the filled selected
+     tag the accent text would vanish into the accent background. */
+  .lo-tag:not([aria-pressed="true"]):focus-visible, html:not([data-pointer="touch"]) .lo-tag:not([aria-pressed="true"]):hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); outline: none; }
+  .lo-tag[aria-pressed="true"]:focus-visible { outline: 1px solid var(--aura-color-primary); outline-offset: 2px; }
   .lo-tag[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); border-style: solid; }
 
   /* ── Apps: three columns in the grid, one row per app in the list ── */

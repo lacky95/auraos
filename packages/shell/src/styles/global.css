@@ -90,7 +90,8 @@ a:hover { text-shadow: var(--aura-glow-primary); }
   transition: color 0.1s, border-color 0.1s, background 0.1s, box-shadow 0.1s;
 }
 .tb-btn { touch-action: manipulation; }
-:root:not([data-pointer="touch"]) .tb-btn:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
+/* Not on a pressed / open button: its filled look must keep its legible text. */
+:root:not([data-pointer="touch"]) .tb-btn:not([aria-pressed="true"], [aria-expanded="true"]):hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
 .tb-btn:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
 .tb-btn[aria-expanded="true"], .tb-btn[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
 .tb-btn-text { width: auto; min-width: 44px; padding: 0 8px; font-size: 0.65rem; letter-spacing: 0.06em; color: var(--aura-color-text); }
