@@ -18,4 +18,19 @@
 
   --aura-statusbar-height: 28px;
   --aura-dock-height:      64px;
+
+  /* Presentation layers (lib/presentation/layers.ts holds the same table;
+   * owner, 2026-12-23). Native modal <dialog>s sit in the top layer above
+   * all of these. */
+  --aura-z-launcher:       1000;
+  --aura-z-dock:           1050;
+  --aura-z-shell-dialog:   1055;
+  --aura-z-flight:         1062;
+  --aura-z-vkb:            1065;
+  --aura-z-toast:          1070;
+  --aura-z-float-dialog:   1080;
+  --aura-z-app-overlay:    1300;
+  --aura-z-badge:          1870;
+  --aura-z-system-modal:   1900;
+  --aura-z-lock:           2000;
 }

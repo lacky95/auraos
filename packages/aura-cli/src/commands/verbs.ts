@@ -713,6 +713,7 @@ export function registerVerbs(program: Command): void {
     .addHelpText('after', resourcesLine('grant') + examples([
       'aura grant perms com.aura.terminal apps.mount',
       'aura grant nperm com.example.dash read --scope app:com.example.notes   # read another app\'s notifications',
+      'aura grant nperm com.example.dash shell.flight    # let an app open flights (floating windows)',
       'aura grant caps com.example.hello ripgrep jq',
       'aura grant caps com.example.hello git --template worker    # every worker sidecar',
       'aura grant caps com.example.hello git --sidecar worker-7   # one running sidecar',

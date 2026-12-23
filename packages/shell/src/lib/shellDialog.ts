@@ -17,15 +17,26 @@
  *
  * A dialog that hosts the shell's own virtual keyboard opts in with
  * `data-aura-keyboard-host` (feature/dialog-vkbd) and counts the same way.
+ *
+ * Which surfaces count is the presentation arbiter's answer
+ * (lib/presentation/arbiter.ts): the owner-only ones, class `security` by
+ * default (owner, 2026-12-23). The selector stays for the inline receiver
+ * script, which cannot import: it also matches the arbiter's page mark.
  */
 import type { AuraErrorBody } from '@aura/core';
+import { OWNER_ONLY_ATTR, ownerOnlyElement } from './presentation/arbiter.ts';
+
+/** The dialogs themselves, open. */
+const DIALOG_SELECTOR = 'dialog#aura-owner-password[open], dialog[data-aura-keyboard-host][open]';
 
 /** Every open dialog that counts. A CSS selector, because the receiver script (an inline string) uses it too. */
-export const SHELL_DIALOG_SELECTOR = 'dialog#aura-owner-password[open], dialog[data-aura-keyboard-host][open]';
+export const SHELL_DIALOG_SELECTOR = `${DIALOG_SELECTOR}, html[${OWNER_ONLY_ATTR}]`;
 
 /** The open approval or password dialog, or null. */
 export function openShellDialog(doc: Document = document): HTMLDialogElement | null {
-  return doc.querySelector<HTMLDialogElement>(SHELL_DIALOG_SELECTOR);
+  const el = doc === document ? ownerOnlyElement() : null;
+  if (el) return el as HTMLDialogElement;
+  return doc.querySelector<HTMLDialogElement>(DIALOG_SELECTOR);
 }
 
 /** UI commands that only read and still run while the dialog is open. `lockScreen` hides the dialog; it answers nothing. */

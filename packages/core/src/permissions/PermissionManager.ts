@@ -49,6 +49,9 @@ export const ENFORCED_PERMISSIONS: readonly string[] = [
   'user.confirm',
   // Ask the owner for a credential through the shell's dialog (D56). Declaring it is enough.
   'credentials.request',
+  // Flights, floating windows above every workspace (owner, 2026-12-23; was the unenforced
+  // `system.overlay`). Privileged: declaring it only requests it, the owner grants it (GrantStore).
+  'shell.flight',
 ];
 const ENFORCED = new Set<string>(ENFORCED_PERMISSIONS);
 

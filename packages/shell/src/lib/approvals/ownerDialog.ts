@@ -49,6 +49,8 @@
  */
 import { approvalBelongsToSender, isSettingsSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
 import { setDialogKeyHandler } from '../keyboard/dialogKeys.ts';
+import { lockActive, onPresentationChange } from '../presentation/arbiter.ts';
+import { ARROW_STEP, createGuards, cycleFocus, decisiveKey, stepAnswer, swallowUntrusted, watchClose } from '../presentation/shellDialog.ts';
 import {
   APPROVAL_ID_RE, EXPIRY_LABELS, KEYBOARD_GUARD_MS, POINTER_GUARD_MS, approvalReply, approveLabel, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
   passwordTransportNote, secretTransportNotice,
@@ -65,22 +67,10 @@ const RESULT: Record<Mode, string> = {
   policy: 'aura.account.policy.result',
 };
 
-/** The keys the dialog acts on; a synthetic one is swallowed (D17). */
-const ANSWER_KEYS = new Set(['Tab', 'Enter', ' ', 'Spacebar', 'Escape', 'Esc', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown']);
-
-/**
- * What the keyboard guard holds (owner, 2026-12-23): only a key that decides
- * the request. Enter (in the feedback box a new line), Esc, and Space on a
- * button; typing into a field, Tab and the arrows are never held.
- */
-function decisiveKey(key: string, at: Element | null): boolean {
-  if (key === 'Escape' || key === 'Esc') return true;
-  if (key === 'Enter') return at?.tagName !== 'TEXTAREA';
-  return (key === ' ' || key === 'Spacebar') && at?.tagName === 'BUTTON';
-}
-
-/** Arrow keys between the answer buttons: back or forward, no wrap. */
-const ARROW_STEP: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+// The generic parts (the answer keys, `decisiveKey`: only a key that decides
+// the request is held, owner 2026-12-23; the Tab trap, the arrows, the guard
+// timing, the closedByUs pattern) are lib/presentation/shellDialog.ts, shared
+// with the other shell dialogs. Everything about approvals stays here.
 
 /** Same ranges as core's parsePasswordPolicy; the server checks again. */
 function parsePolicy(x: unknown): Policy | null {
@@ -177,14 +167,11 @@ export function initOwnerDialog(): void {
   /** The shell's own read of the rules, for the hint and the error text. */
   let rules: Policy | null = null;
 
-  /** Whether the last close was ours; any other close is the browser's and ends the request as a no. */
-  let closedByUs = false;
+  /** Our close is quiet; any other close is the browser's and ends the request as a no. */
+  const closer = watchClose(dlg, () => { if (!dlg.open) dismiss(); });
   function hide(): void {
-    guard = null;
-    markGuarded(false);
-    if (!dlg?.open) return;
-    closedByUs = true;
-    dlg.close();
+    guards.clear();
+    closer.close();
   }
 
   function clearFields(): void {
@@ -251,27 +238,20 @@ export function initOwnerDialog(): void {
     if (!shown || !submit) return;
     const view = queue.get(shown.id)?.view;
     const needsItem = !!view?.display.choices?.items;
-    submit.textContent = approveLabel(guard ? guard.keysUntil - Date.now() : 0);
+    submit.textContent = approveLabel(guards.keysLeft());
     submit.disabled = !shown.ready || shown.hostOnly || (needsItem && tickedItems().length === 0);
   }
 
   /**
    * The guards of what the dialog shows now (an approval always; a password
-   * or policy dialog unless the shell saw it as human-initiated). Null: none.
+   * or policy dialog unless the shell saw it as human-initiated); cleared: none.
+   * `data-guarded` is on the dialog while the keyboard guard runs (styling, and
+   * what tests and e2e wait on).
    */
-  let guard: { keysUntil: number; pointerUntil: number } | null = null;
-  let guardEnd: ReturnType<typeof setTimeout> | null = null;
-  /** `data-guarded` on the dialog while the keyboard guard runs (styling, and what tests and e2e wait on). */
-  const markGuarded = (on: boolean) => { dlg?.toggleAttribute('data-guarded', on); };
-  const armGuards = (at: number) => {
-    guard = { keysUntil: at + KEYBOARD_GUARD_MS, pointerUntil: at + POINTER_GUARD_MS };
-    markGuarded(true);
-    if (guardEnd) clearTimeout(guardEnd);
-    const mine = guard;
-    guardEnd = setTimeout(() => { if (guard === mine) markGuarded(false); }, KEYBOARD_GUARD_MS);
-  };
-  const keysGuarded = (): boolean => !!guard && Date.now() < guard.keysUntil;
-  const pointerGuarded = (): boolean => !!guard && Date.now() < guard.pointerUntil;
+  const guards = createGuards(dlg, { keyboardMs: KEYBOARD_GUARD_MS, pointerMs: POINTER_GUARD_MS });
+  const armGuards = guards.arm;
+  const keysGuarded = guards.keys;
+  const pointerGuarded = guards.pointer;
   /** A pointer click or tap on the submit button after the pointer guard: its form submit may answer during the keyboard guard. */
   let pointerSubmit = false;
   /** Human initiation, as the shell sees it (never as a message claims it): the verified Settings window plus a live user gesture. */
@@ -322,7 +302,8 @@ export function initOwnerDialog(): void {
   let reopenId: string | null = null;
 
   const clientSession = (): ClientSession | undefined => (window as unknown as { __auraClientSession?: ClientSession }).__auraClientSession;
-  const locked = () => clientSession()?.lock === 'locked';
+  /** The server's lock of this screen, or the lock screen already up (the presentation arbiter, owner 2026-12-23). */
+  const locked = () => clientSession()?.lock === 'locked' || lockActive();
 
   async function readApproval(id: string): Promise<ApprovalDialogView | null> {
     const r = await fetch(`/api/approvals/${encodeURIComponent(id)}`, { credentials: 'same-origin' }).catch(() => null);
@@ -663,8 +644,7 @@ export function initOwnerDialog(): void {
     }
     // Unguarded only when the shell saw a human start it (verified Settings + a live gesture).
     if (humanInitiated(ev)) {
-      guard = null;
-      markGuarded(false);
+      guards.clear();
       dlg.showModal();
       current?.focus();
     } else {
@@ -733,7 +713,7 @@ export function initOwnerDialog(): void {
     const handled = () => { e.preventDefault(); e.stopPropagation(); };
     // Not the owner's hand: nothing moves, nothing is answered, and the default
     // (a receiver's Enter → form submit) is cancelled too.
-    if (!e.isTrusted) { if (ANSWER_KEYS.has(e.key)) handled(); return; }
+    if (swallowUntrusted(e)) return;
     if (ownerKey(e.key, { shift: e.shiftKey, repeat: e.repeat, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }, at, inside)) handled();
   }
 
@@ -747,22 +727,8 @@ export function initOwnerDialog(): void {
     at: HTMLElement | null, inside: boolean,
   ): boolean {
     if (key === 'Escape') { dismiss(); return true; }
-    if (key === 'Tab') {
-      const list = controls();
-      if (!list.length) return true;
-      const i = inside ? list.indexOf(at as HTMLButtonElement) : -1;
-      const step = m.shift ? -1 : 1;
-      list[i < 0 ? (step > 0 ? 0 : list.length - 1) : (i + step + list.length) % list.length]!.focus();
-      return true;
-    }
-    const step = ARROW_STEP[key];
-    if (step && at?.tagName === 'BUTTON') {
-      const list = answers();
-      const i = list.indexOf(at as HTMLButtonElement);
-      if (i < 0) return false;
-      list[Math.min(list.length - 1, Math.max(0, i + step))]!.focus();
-      return true;
-    }
+    if (key === 'Tab') { cycleFocus(controls(), inside ? at : null, !!m.shift); return true; }
+    if (ARROW_STEP[key] && at?.tagName === 'BUTTON') return stepAnswer(answers(), at, key);
     // The feedback box takes Enter as a new line.
     if (key === 'Enter' && at && inside && at.tagName !== 'TEXTAREA' && !m.alt && !m.ctrl && !m.meta) {
       // A held Enter from before the dialog opened answers nothing.
@@ -847,11 +813,15 @@ export function initOwnerDialog(): void {
   // during the keyboard guard. If it closes the dialog without asking, the open
   // request still ends as a no.
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!keysGuarded()) dismiss(); });
-  dlg.addEventListener('close', () => {
-    if (closedByUs) { closedByUs = false; return; }
-    if (!dlg.open) dismiss();
-  });
   clientSession()?.onChange?.(() => { if (locked()) hideForLock(); else pump(); });
+  // The lock screen itself, before the server acked the lock: step aside at once.
+  let lockWas = lockActive();
+  onPresentationChange(() => {
+    const now = lockActive();
+    if (now === lockWas) return;
+    lockWas = now;
+    if (now) hideForLock(); else pump();
+  });
   window.addEventListener('focus', () => pump());
   void pollApprovals();
   form.addEventListener('submit', (e) => {

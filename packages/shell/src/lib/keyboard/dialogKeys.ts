@@ -21,6 +21,22 @@ let handler: DialogKeyHandler | null = null;
 /** The owner dialog registers its handler (null: none). */
 export function setDialogKeyHandler(h: DialogKeyHandler | null): void { handler = h; }
 
+/**
+ * Another shell dialog that hosts the keyboard while it is shown
+ * (lib/presentation/shellDialog.ts `keyboardHost`): its handler until the
+ * returned pop, then the one before it again.
+ */
+export function pushDialogKeyHandler(h: DialogKeyHandler): () => void {
+  const prev = handler;
+  handler = h;
+  let popped = false;
+  return () => {
+    if (popped) return;
+    popped = true;
+    if (handler === h) handler = prev;
+  };
+}
+
 /** A virtual key for the open dialog: true when the dialog took it. */
 export function dialogKey(input: AuraKeyboardInput): boolean {
   if (!handler) return false;

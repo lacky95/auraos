@@ -242,6 +242,9 @@ function reportPerm(res: PermEditResult, verb: string): void {
   if (verb === 'granted' && res.changed && (res.permission === 'notifications.locked' || res.permission === 'notifications.popup' || res.permission === 'notifications.systemModal')) {
     info(`'${res.permission}' is privileged: the manifest now REQUESTS it — an admin must also grant it: aura grant notif-perms ${res.appId} ${res.permission.split('.')[1]}`);
   }
+  if (verb === 'granted' && res.changed && res.permission === 'shell.flight') {
+    info(`'${res.permission}' is privileged: the manifest now requests it; the owner must also grant it: aura grant notif-perms ${res.appId} shell.flight`);
+  }
   if (res.reloaded === false) {
     warn(`manifest written but the running registry did NOT reload${res.reloadError ? ` (${res.reloadError})` : ''} — restart the shell for it to take effect.`);
   }

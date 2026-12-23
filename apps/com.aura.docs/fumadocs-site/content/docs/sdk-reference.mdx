@@ -503,7 +503,7 @@ perch on a screen edge as a tab. The full guide is [Flights](/docs/flights).
 
 | Call | Does |
 |---|---|
-| `flight.open({ path?, title?, mode?, edge?, size?, … })` → `FlightHandle` | open a flight of this app (needs `system.overlay`) |
+| `flight.open({ path?, title?, mode?, edge?, size?, … })` → `FlightHandle` | open a flight of this app (needs `shell.flight`, granted by the owner) |
 | `flight.get(activityId)` / `flight.current()` / `flight.takeOff(rect?)` | a handle for an existing flight / this page's own flight / turn this window into one |
 | `handle.setBadge({ label?, count?, progress?, tint? } \| null)` | what the perched tab shows (state: a clock, a level) |
 | `handle.notify({ level: 'info' \| 'attention' \| 'urgent', text?, count?, blink?, ttlMs?, clearOnOpen? } \| null)` · `handle.clearNotice()` | ask for attention on the tab: colour + blink + text bubble + count (an event, not state); opening the flight clears it. Flight-only — separate from `osClient.notifications` |

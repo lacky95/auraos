@@ -9,12 +9,14 @@
  * dialog belongs to the shell, never to the app: the app's frame cannot open,
  * answer or style it.
  *
- * Keyboard (like the owner dialog, lib/approvals/ownerDialog.ts):
+ * Keyboard (the generic shell dialog, lib/presentation/shellDialog.ts):
  *   - on open, focus goes to Keep running (the safe answer);
  *   - Tab and Shift+Tab cycle through the dialog's own controls only;
  *   - ←/→ and ↑/↓ move between the answer buttons;
  *   - Enter activates the focused button (on the checkbox it toggles it);
  *   - Esc (and the browser's own close request) is Keep running: nothing is lost.
+ * While the screen is locked it waits, and a dialog already up steps aside
+ * and comes back on unlock (owner, 2026-12-23).
  *
  * "Stop" is the normal lifecycle stop (`onStop` reason `user`), and only while
  * the instance still has no window (`?ifIdle=1`): a window opened while the
@@ -24,6 +26,7 @@ import {
   LAST_WINDOW_EVENT, LAST_WINDOW_PREF, choiceKey, decideLastWindow, normalizeLastWindowPrefs, rememberChoice,
   type CloseFacts, type LastWindowChoice, type LastWindowPrefs, type ProcessShape,
 } from './lastWindow.ts';
+import { createShellDialog } from './presentation/shellDialog.ts';
 
 export interface LastWindowQuestion {
   appId: string;
@@ -40,7 +43,6 @@ export interface LastWindowAnswer {
 export type LastWindowOutcome = 'none' | 'kept' | 'stopped' | 'stop-skipped';
 
 const PREF_URL = `/api/kv/os/${LAST_WINDOW_PREF}`;
-const ARROW_STEP: Record<string, number> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
 
 // ── the preference ─────────────────────────────────────────────────────────
 
@@ -86,12 +88,6 @@ async function stopIfIdle(instanceId: string): Promise<boolean> {
 
 // ── the dialog ─────────────────────────────────────────────────────────────
 
-interface Asked { q: LastWindowQuestion; resolve: (a: LastWindowAnswer) => void }
-const queue: Asked[] = [];
-let current: Asked | null = null;
-/** Whether the last close was ours; any other close (the browser's) is Keep running. */
-let closedByUs = false;
-
 function els() {
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null;
   const dlg = $<HTMLDialogElement>('aura-last-window');
@@ -107,85 +103,43 @@ export function hasLastWindowDialog(): boolean {
   return els() !== null;
 }
 
+/** The answer with the checkbox as it is now (Esc and the close request remember too). */
+const answerOf = (choice: LastWindowChoice): LastWindowAnswer => ({ choice, remember: !!els()?.remember.checked });
+
+// The generic shell dialog (lib/presentation/shellDialog.ts): the queue, the
+// lock (it waits behind the lock screen and comes back on unlock), the
+// keyboard and the close handling. Synthetic keys keep working here as before
+// (trustedKeysOnly false): this dialog authorizes nothing.
+const dialog = createShellDialog<LastWindowQuestion, LastWindowAnswer>({
+  id: 'last-window',
+  dialog: () => els()?.dlg ?? null,
+  present: (q) => {
+    const e = els()!;
+    e.app.textContent = q.appName;
+    e.remember.checked = false;
+    e.dlg.dataset['appId'] = q.appId;
+  },
+  controls: () => { const e = els(); return e ? [e.remember, e.keep, e.stop] : []; },
+  answers: () => { const e = els(); return e ? [e.keep, e.stop] : []; },
+  initialFocus: () => els()?.keep ?? null,
+  cancel: () => answerOf('keep'),
+  absent: () => ({ choice: 'keep', remember: false }),
+  trustedKeysOnly: false,
+});
+
 let wired = false;
 function wire(): void {
   const e = els();
   if (!e || wired) return;
   wired = true;
-  e.keep.addEventListener('click', () => answer('keep'));
-  e.stop.addEventListener('click', () => answer('stop'));
-  // The browser's close request (Android back, a CloseWatcher) is Esc: keep running.
-  e.dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); answer('keep'); });
-  e.dlg.addEventListener('close', () => {
-    if (closedByUs) { closedByUs = false; return; }
-    if (current && !e.dlg.open) answer('keep');
-  });
-  // Before the shell's own shortcuts; the open modal makes everything else inert.
-  window.addEventListener('keydown', onKey, { capture: true });
-}
-
-function onKey(ev: KeyboardEvent): void {
-  const e = els();
-  if (!e?.dlg.open || !current || ev.isComposing) return;
-  const at = document.activeElement as HTMLElement | null;
-  const inside = !!at && e.dlg.contains(at);
-  const handled = () => { ev.preventDefault(); ev.stopPropagation(); };
-  if (ev.key === 'Escape') { handled(); answer('keep'); return; }
-  if (ev.key === 'Tab') {
-    handled();
-    const list: HTMLElement[] = [e.remember, e.keep, e.stop];
-    const i = inside ? list.indexOf(at!) : -1;
-    const step = ev.shiftKey ? -1 : 1;
-    list[i < 0 ? (step > 0 ? 0 : list.length - 1) : (i + step + list.length) % list.length]!.focus();
-    return;
-  }
-  const step = ARROW_STEP[ev.key];
-  if (step && (at === e.keep || at === e.stop)) {
-    handled();
-    (step > 0 ? e.stop : e.keep).focus();
-    return;
-  }
-  if (ev.key === 'Enter' && inside && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
-    handled();
-    // A held Enter from the close that opened the dialog answers nothing.
-    if (ev.repeat) return;
-    if (at === e.remember) e.remember.checked = !e.remember.checked;
-    else if (at === e.keep || at === e.stop) (at as HTMLButtonElement).click();
-  }
-}
-
-function answer(choice: LastWindowChoice): void {
-  const e = els();
-  const asked = current;
-  if (!asked) return;
-  current = null;
-  const remember = !!e?.remember.checked;
-  if (e?.dlg.open) { closedByUs = true; e.dlg.close(); }
-  asked.resolve({ choice, remember });
-  pump();
-}
-
-function pump(): void {
-  if (current) return;
-  const e = els();
-  const next = queue.shift();
-  if (!next) return;
-  if (!e) { next.resolve({ choice: 'keep', remember: false }); pump(); return; }
-  current = next;
-  e.app.textContent = next.q.appName;
-  e.remember.checked = false;
-  e.dlg.dataset['appId'] = next.q.appId;
-  if (!e.dlg.open) e.dlg.showModal();
-  e.keep.focus();
+  e.keep.addEventListener('click', () => dialog.answer(answerOf('keep')));
+  e.stop.addEventListener('click', () => dialog.answer(answerOf('stop')));
 }
 
 /** Ask the user (queued: one dialog at a time). Without the dialog in this document: keep running. */
 export function askLastWindow(q: LastWindowQuestion): Promise<LastWindowAnswer> {
   wire();
-  return new Promise((resolve) => {
-    queue.push({ q, resolve });
-    pump();
-  });
+  return dialog.ask(q);
 }
 
 // ── the flow ───────────────────────────────────────────────────────────────

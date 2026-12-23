@@ -43,20 +43,33 @@ const TERMINAL_GRANTS: readonly string[] = [
   'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input', 'terminal.agent.transcript.read',
 ];
 
+/**
+ * Flights (owner, 2026-12-23): `shell.flight`, by its full name. `system.overlay`
+ * is its old name, accepted with a warning for one release (remove it with
+ * core's LEGACY_MANIFEST_PERMISSIONS entry).
+ */
+const FLIGHT_GRANT = 'shell.flight';
+const DEPRECATED_GRANTS: Record<string, string> = { 'system.overlay': FLIGHT_GRANT };
+
 export function notifPermission(name: string): string {
   const old = DEPRECATED_FEATURES[name];
   if (old) {
     process.stderr.write(`warning: '${name}' is deprecated — use 'systemModal' (notifications.systemModal)\n`);
     return old;
   }
-  // The owner's Terminal grants (D25) go by their full name.
-  if (TERMINAL_GRANTS.includes(name)) return name;
+  const renamed = DEPRECATED_GRANTS[name];
+  if (renamed) {
+    process.stderr.write(`warning: '${name}' is deprecated: use '${renamed}'\n`);
+    return renamed;
+  }
+  // The owner's Terminal grants (D25) and flights go by their full name.
+  if (TERMINAL_GRANTS.includes(name) || name === FLIGHT_GRANT) return name;
   // Writing an OS-wide KV topic (system.kv.os.<topic>.write) also goes by its full name.
   if (/^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/.test(name)) return name;
   // A system Context key (Phase 5 stream C): context.read:<KEY>, for an app that declares it in context[].
   if (/^context\.read:[A-Z_][A-Z0-9_]{0,127}$/.test(name)) return name;
   const p = FEATURES[name];
-  if (!p) fail(`unknown notification permission '${name}' — use locked | popup | read | systemModal, or ${TERMINAL_GRANTS.join(' | ')} | system.kv.os.<topic>.write | context.read:<KEY>`)
+  if (!p) fail(`unknown notification permission '${name}': use locked | popup | read | systemModal, or ${TERMINAL_GRANTS.join(' | ')} | ${FLIGHT_GRANT} | system.kv.os.<topic>.write | context.read:<KEY>`)
   return p!;
 }
 
