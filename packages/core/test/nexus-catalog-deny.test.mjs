@@ -7,6 +7,7 @@
 // source allowed again lists its entries.
 //
 //   pnpm --filter @aura/core build && node --test packages/core/test/nexus-catalog-deny.test.mjs
+// @security-test infra-public-fallback
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -124,14 +125,12 @@ test('deny: a cache within the TTL is not served, the source is not fetched; all
   });
 });
 
-test('deny: an old cache is not the stale fallback (offline or refused)', async () => {
+test('deny: an old cache is not the stale fallback (the refused fetch never degrades to it)', async () => {
   await withWorld({}, async (w) => {
     const root = dataRoot();
     plantOfficialCache(root, 3 * 60 * 60 * 1000);
     const a = agg(root, w, [OFFICIAL]);
-    // Make sure the source is fetched (not answered from the TTL) and only the refusal keeps it out.
-    await a.get();                                            // allow: the restart path lists the old cache (stale)
-    w.state.fallback = 'deny';
+    w.state.fallback = 'deny';                                 // the cache is older than the TTL: before D-A the refusal fell back to it
     const c = await a.refresh();
     assertRefused(c, 'refresh with an old cache');
     const s = await a.sync();
@@ -146,10 +145,13 @@ test('deny: after a restart the last known good catalog does not carry the refus
     w.state.fallback = 'deny';
     w.state.fetchGate = new Promise(() => {});              // any network call would hang this read
     const t0 = Date.now();
-    const c = await agg(root, w, [OFFICIAL, LOCAL('io.l.own')]).get();   // a new process: no memo
+    // Only the refused source configured: lastKnownGood() itself answers (a source without a cache would make it
+    // return null and the read wait for an aggregation instead), so this case exercises the restart path's refusal.
+    const a = agg(root, w, [OFFICIAL]);                        // a new process: no memo
+    const c = await a.get();
     assert.ok(Date.now() - t0 < 1000, 'answered without waiting for a sync');
     assertRefused(c, 'restart');
-    assert.deepEqual(c.apps.map((x) => x.id), ['io.l.own']);
+    assert.deepEqual(c.apps, []);
     assert.equal(w.state.fetches, 0);
   });
 });
