@@ -75,9 +75,20 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
       el?.focus({ preventScroll: true });
     }
   }
-  const overflowing = () => dock.scrollWidth > dock.clientWidth + 1;
+  // A few px of slack before the next element (the bell, pushed right by its
+  // auto margin), as in the mock: a tile only comes back with room to spare,
+  // never touching the bell. Layout px (offset*), so zoom does not matter.
+  const TILE_SLACK = 6;
+  const overflowing = () => {
+    if (dock.scrollWidth > dock.clientWidth + 1) return true;
+    const next = items.nextElementSibling as HTMLElement | null;
+    if (!next || next.offsetParent !== items.offsetParent) return false;
+    const gap = parseFloat(getComputedStyle(dock).columnGap) || 0;
+    return items.offsetLeft + items.offsetWidth + gap + TILE_SLACK > next.offsetLeft;
+  };
   function render(): void {
     if (drag?.started) return;
+    dock.dataset['tight'] = 'false';
     fitDock({
       pins: shownPins().length,
       recent: recentList().length,
@@ -85,6 +96,9 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
       overflowing,
       tiered: Array.from(dock.querySelectorAll<HTMLElement>('[data-dock-tiers]')),
     });
+    // Last resort on the smallest phones, once every pin is in +N: tighter
+    // spacing around the fixed buttons, so the bell and the keyboard stay on screen.
+    if (overflowing()) dock.dataset['tight'] = 'true';
   }
   let queued = 0;
   const refit = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; render(); }); };

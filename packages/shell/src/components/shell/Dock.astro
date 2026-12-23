@@ -100,6 +100,8 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
     display: flex;
     align-items: center;
     gap: 4px;
+    /* Never wider than the screen (see #statusbar in StatusBar.astro). */
+    min-width: 0;
     padding: 0 16px;
     height: var(--aura-dock-height);
     background: var(--aura-color-surface);
@@ -108,6 +110,10 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
        safety net for the frame before it runs. Never a scrollbar. */
     overflow: hidden;
   }
+
+  /* Last fit step (lib/dockBar.ts): tighter spacing on the smallest phones. */
+  #dock[data-tight="true"] { padding: 0 6px; gap: 2px; }
+  #dock[data-tight="true"] .separator { margin: 0 2px; }
 
   /* Void: the keyboard / joystick entry point, the launcher's height. */
   .nav-entry-btn {

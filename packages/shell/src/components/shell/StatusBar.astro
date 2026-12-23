@@ -276,7 +276,9 @@ let initialTimeZone: string = '';
   installRebuildListener(osEvents);
   const reloadChip = document.getElementById('shell-reload-pending');
   if (reloadChip) {
-    window.addEventListener(RELOAD_PENDING_EVENT, () => reloadChip.removeAttribute('hidden'));
+    // The chip takes room in the right group but leaves the bar's size alone,
+    // so the ResizeObserver stays quiet: refit by hand.
+    window.addEventListener(RELOAD_PENDING_EVENT, () => { reloadChip.removeAttribute('hidden'); queueFit(); });
     reloadChip.addEventListener('click', () => location.reload());
   }
 
@@ -307,6 +309,7 @@ let initialTimeZone: string = '';
     // Without seconds, name hour and minute; with them, keep the locale's default.
     // (12h keeps the locale's unpadded hour, as with seconds: 9:05 pm, not 09:05 pm.)
     const parts: Intl.DateTimeFormatOptions = clockSeconds ? {} : { hour: fmt === '12h' ? 'numeric' : '2-digit', minute: '2-digit' };
+    const len = el.textContent?.length ?? 0;
     try {
       el.textContent = new Date().toLocaleTimeString(loc, { ...parts, hour12: fmt === '12h', timeZone: tz });
     } catch {
@@ -314,6 +317,10 @@ let initialTimeZone: string = '';
       // device zone so the clock still ticks instead of crashing the script.
       el.textContent = new Date().toLocaleTimeString('en-GB', { ...parts, hour12: fmt === '12h' });
     }
+    // A wider or narrower clock (seconds, 12h, locale, 9:59 to 10:00 pm) changes
+    // the room in the bar but not its size: refit. On the next frame, as the
+    // first tick runs before the fit below is set up.
+    if ((el.textContent?.length ?? 0) !== len) requestAnimationFrame(() => queueFit());
   }
   function applyClockSeconds(next: boolean, persist = true) {
     clockSeconds = next;
@@ -1280,6 +1287,11 @@ let initialTimeZone: string = '';
     display: flex;
     align-items: center;
     justify-content: space-between;
+    /* A grid item (OSLayout's #os-root) defaults to min-width: auto, so the
+       bar's min-content width (about 640 px with every part on) would widen
+       the grid column past the screen; #os-root clips it and the fit, which
+       reads the bar's own width, never steps down. 0: the screen decides. */
+    min-width: 0;
     padding: 0 12px;
     height: var(--aura-statusbar-height);
     background: var(--aura-color-surface);
