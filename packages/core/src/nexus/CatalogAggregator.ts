@@ -151,13 +151,79 @@ export function sourceFingerprint(src: SourceEntry): string {
   return createHash('sha256').update(canon).digest('hex').slice(0, 32);
 }
 
-type SourceResult = { ok: boolean; entries: CatalogEntry[]; featured?: string[]; error?: string; fetchedAt?: number; stale?: boolean };
+type SourceResult = { ok: boolean; entries: CatalogEntry[]; featured?: string[]; error?: string; fetchedAt?: number; stale?: boolean; denied?: boolean };
+
+// ─── D-A: the infra policy is authoritative on every catalog read ─────────
+// Owner decision D-A (a), 2026-12-23: deny overrides last-known-good. A source
+// the current D94 infra policy refuses lists nothing: not from a fresh fetch,
+// not from its disk cache within the TTL, not as the stale fallback, not as
+// the last known good catalog after a restart, and not from an in-memory
+// aggregate taken while it was still allowed. The refusal is decided by ONE
+// rule (catalogSourceRefusals), which loadGitIndexDoc uses as well, and it is
+// re-evaluated on every read; the cache files are kept, so a source allowed
+// again lists its entries without a special path.
+
+const OFFICIAL_INDEX_WHAT = 'the default Nexus store index';
+const OFFICIAL_INDEX_FIX  = 'set endpoints.nexusIndex to an internal mirror of the store, or remove the official source';
+
+/** Whether the infra policy governs this source at all (D94 IC-6: the built-in public
+ *  store index while an infrastructure config is rendered; a configured
+ *  endpoints.nexusIndex is not public, it replaces the URL in SourcesConfig). */
+function policyGoverned(src: SourceEntry, configured: boolean): boolean {
+  return configured && src.kind === 'git-index' && src.url === OFFICIAL_INDEX_URL;
+}
+
+/** The one infra switch the catalog obeys (infra InfraPolicy.publicFallback). */
+export type PublicFallbackPolicy = { publicFallback: 'allow' | 'deny' };
+
+export interface CatalogPolicyDeps {
+  /** The running system's infra policy (default readInfraPolicy, which already reads an unavailable store as deny). */
+  readPolicy?: () => Promise<PublicFallbackPolicy>;
+  /** Whether an infrastructure config is rendered (default renderDigest() !== null). */
+  configured?: () => boolean;
+}
+
+/**
+ * The sources the current infra policy refuses, by name, with the refusal message.
+ * Fail closed: a policy that cannot be read refuses every governed source. The
+ * policy is read only when some source is governed.
+ */
+export async function catalogSourceRefusals(sources: readonly SourceEntry[], deps: CatalogPolicyDeps = {}): Promise<Map<string, string>> {
+  const refused = new Map<string, string>();
+  let configured: boolean;
+  try { configured = (deps.configured ?? (() => renderDigest() !== null))(); } catch { configured = true; }
+  const governed = sources.filter((src) => policyGoverned(src, configured));
+  if (governed.length === 0) return refused;
+  let policy: PublicFallbackPolicy;
+  // @security-control infra-public-fallback
+  try { policy = await (deps.readPolicy ?? readInfraPolicy)(); } catch { policy = { publicFallback: 'deny' }; }
+  for (const src of governed) {
+    try { refusePublic(policy, OFFICIAL_INDEX_WHAT, src.url, OFFICIAL_INDEX_FIX); }
+    catch (err) { refused.set(src.name, (err as Error).message || 'refused by the infra policy'); }
+  }
+  return refused;
+}
+
+/** A refused source's result: no entries from any source of them, no sync time. */
+const refusedResult = (error: string): SourceResult => ({ ok: false, entries: [], error, denied: true });
+
+/** What a catalog was built from: re-merged under the policy of the moment it is served. */
+interface CatalogBasis {
+  ordered: SourceEntry[];
+  results: SourceResult[];
+  /** The refused source names the results were built under (refusalKey). */
+  key: string;
+  bySource: Map<string, Map<string, CatalogEntry>>;
+}
+const refusalKey = (refused: Map<string, string>): string => [...refused.keys()].sort().join('\n');
 
 export interface CatalogAggregatorOpts {
   rootDataDir: string;
   /** Live getter so config changes (add/remove source) take effect without
    *  reconstructing the aggregator. */
   getSources: () => SourcesConfig;
+  /** D-A: the infra policy (tests inject it); default the running system's. */
+  policy?: CatalogPolicyDeps;
 }
 
 export class CatalogAggregator {
@@ -171,13 +237,44 @@ export class CatalogAggregator {
    *  app added afterwards. It looked like a caching policy and behaved like a
    *  snapshot. */
   private memo: Catalog | null = null;
-  /** Each source's own entries from the last aggregation (see lookupIn). */
-  private bySource = new Map<string, Map<string, CatalogEntry>>();
   private memoAt = 0;
+  /** What each catalog this aggregator built came from (its per-source results and
+   *  the refusals they were built under), so a served catalog is always re-checked
+   *  against the policy of the moment, and lookupIn reads the same view. */
+  private readonly basis = new WeakMap<Catalog, CatalogBasis>();
+  private readonly policyDeps: CatalogPolicyDeps;
 
   constructor(opts: CatalogAggregatorOpts) {
     this.cacheDir   = join(opts.rootDataDir, 'nexus', 'sources');
     this.getSources = opts.getSources;
+    this.policyDeps = opts.policy ?? {};
+  }
+
+  private refusals(sources: readonly SourceEntry[]): Promise<Map<string, string>> {
+    return catalogSourceRefusals(sources, this.policyDeps);
+  }
+
+  /**
+   * D-A: every catalog leaves this class through here. When the refusals of the
+   * moment differ from those it was built under, it is re-merged with each refused
+   * source emptied (a lower-priority source of the same id then wins, as in a
+   * fresh aggregation), the memo is dropped, and one aggregation is started under
+   * the current policy (a source allowed again lists its entries after it).
+   */
+  private async served(c: Catalog): Promise<Catalog> {
+    const b = this.basis.get(c);
+    if (!b) return c;
+    const refused = await this.refusals(b.ordered);
+    if (refusalKey(refused) === b.key) return c;
+    const view = this.merge(b.ordered, b.results.map((r, i) => {
+      const msg = refused.get(b.ordered[i]!.name);
+      return msg !== undefined ? refusedResult(msg) : r;
+    }), refusalKey(refused));
+    if (this.memo === c) {
+      this.invalidate();
+      this.reaggregate(false).catch(() => undefined);
+    }
+    return view;
   }
 
   /**
@@ -190,12 +287,16 @@ export class CatalogAggregator {
    * this; a page must never wait on a registry round-trip to get an answer.
    */
   async get(): Promise<Catalog> {
+    return this.served(await this.current());
+  }
+
+  private async current(): Promise<Catalog> {
     if (this.memo && Date.now() - this.memoAt < MEMO_TTL_MS) return this.memo;
     // RP35-P1: after a restart (no memo) the persistent local catalog answers at
     // once, marked stale, while one sync revalidates it. Only a source with no
     // cache at all (an empty catalog) makes this read wait for the sync.
     if (!this.memo) {
-      const known = this.lastKnownGood();
+      const known = await this.lastKnownGood();
       if (known) {
         this.memo = known;
         this.memoAt = 0;
@@ -210,7 +311,7 @@ export class CatalogAggregator {
 
   /** Force every source to re-fetch, bypassing caches. */
   async refresh(): Promise<Catalog> {
-    return this.reaggregate(true);
+    return this.served(await this.reaggregate(true));
   }
 
   /**
@@ -219,23 +320,27 @@ export class CatalogAggregator {
    * one that fails. Shares a sync already running.
    */
   async sync(): Promise<Catalog> {
-    return this.reaggregate(false);
+    return this.served(await this.reaggregate(false));
   }
 
   /**
    * The catalog from the disk caches alone, whatever their age (no network),
-   * or null when some source has never been synced (nothing to show for it).
+   * or null when some allowed source has never been synced (nothing to show for
+   * it). A source the infra policy refuses lists nothing, whatever its cache holds.
    */
-  private lastKnownGood(): Catalog | null {
+  private async lastKnownGood(): Promise<Catalog | null> {
     const ordered = sortedSources(this.getSources());
     if (ordered.length === 0) return null;
+    const refused = await this.refusals(ordered);
     const results: SourceResult[] = [];
     for (const src of ordered) {
+      const msg = refused.get(src.name);
+      if (msg !== undefined) { results.push(refusedResult(msg)); continue; }
       const rec = this.readCacheRecord(src);
       if (!rec) return null;
       results.push({ ok: true, entries: rec.entries, fetchedAt: rec.ts, stale: Date.now() - rec.ts >= CACHE_TTL_MS });
     }
-    return this.merge(ordered, results);
+    return this.merge(ordered, results, refusalKey(refused));
   }
 
   private inflight: { force: boolean; gen: number; p: Promise<Catalog> } | null = null;
@@ -281,8 +386,8 @@ export class CatalogAggregator {
    *  source shadows that id in the merged catalog. Used by updates, so an app
    *  installed from a private store keeps updating from it. */
   async lookupIn(id: string, sourceName: string): Promise<CatalogEntry | null> {
-    await this.get();
-    return this.bySource.get(sourceName)?.get(id) ?? null;
+    const cat = await this.get();
+    return this.basis.get(cat)?.bySource.get(sourceName)?.get(id) ?? null;
   }
 
   async search(query: string): Promise<CatalogEntry[]> {
@@ -305,13 +410,18 @@ export class CatalogAggregator {
   // ─── Aggregation ────────────────────────────────────────────────────────
   private async aggregate(force: boolean): Promise<Catalog> {
     const ordered = sortedSources(this.getSources());
+    // D-A: a refused source is neither fetched nor read from its cache (no TTL hit, no stale fallback).
+    const refused = await this.refusals(ordered);
     const results: SourceResult[] = [];
-    for (const src of ordered) results.push(await this.fetchSource(src, force));
-    return this.merge(ordered, results);
+    for (const src of ordered) {
+      const msg = refused.get(src.name);
+      results.push(msg !== undefined ? refusedResult(msg) : await this.fetchSource(src, force));
+    }
+    return this.merge(ordered, results, refusalKey(refused));
   }
 
-  /** The merged catalog of each source's result (same order as `ordered`). */
-  private merge(ordered: SourceEntry[], results: SourceResult[]): Catalog {
+  /** The merged catalog of each source's result (same order as `ordered`), built under the refusals `key`. */
+  private merge(ordered: SourceEntry[], results: SourceResult[], key: string): Catalog {
     const byId = new Map<string, CatalogEntry>();
     const featured: string[] = [];
     const statuses: SourceStatus[] = [];
@@ -332,7 +442,6 @@ export class CatalogAggregator {
       }
     }
 
-    this.bySource = bySource;
 
     // Merge the bundled seed LAST: only its categories (always) and any apps/
     // featured it declares that no live source already provided.
@@ -352,7 +461,7 @@ export class CatalogAggregator {
     }
 
     const synced = statuses.filter((st) => st.apps > 0 && st.fetchedAt).map((st) => st.fetchedAt!);
-    return {
+    const catalog: Catalog = {
       schema:   1,
       apps:     [...byId.values()],
       featured: featured.filter((id) => byId.has(id)),
@@ -361,6 +470,8 @@ export class CatalogAggregator {
       ...(synced.length ? { syncedAt: Math.min(...synced) } : {}),
       ...(statuses.some((st) => st.stale) ? { stale: true } : {}),
     };
+    this.basis.set(catalog, { ordered, results, key, bySource });
+    return catalog;
   }
 
   /** Fetch one source, with disk-cache fallback. Never throws. */
@@ -561,8 +672,9 @@ export class CatalogAggregator {
 export async function loadGitIndexDoc(src: GitIndexSource): Promise<IndexDocument> {
   // D94 IC-6: the built-in public store index is refused under infra-public-fallback=deny
   // (a configured endpoints.nexusIndex is not public: it replaces the URL in SourcesConfig).
-  if (src.url === OFFICIAL_INDEX_URL && renderDigest() !== null) {
-    refusePublic(await readInfraPolicy(), 'the default Nexus store index', src.url, 'set endpoints.nexusIndex to an internal mirror of the store, or remove the official source');
+  // D-A: the same rule the aggregator applies to every read (policyGoverned).
+  if (policyGoverned(src, renderDigest() !== null)) {
+    refusePublic(await readInfraPolicy(), OFFICIAL_INDEX_WHAT, src.url, OFFICIAL_INDEX_FIX);
   }
   const text = /\.ya?ml$/i.test(src.url)
     ? await fetchYamlUrl(src.url)
