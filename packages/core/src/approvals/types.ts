@@ -32,7 +32,7 @@ export const APPROVAL_TTL_MS = 10 * 60 * 1000;
  * and authorizes nothing, for at most this long from its creation.
  */
 export const HOLD_TTL_MS = 24 * 60 * 60 * 1000;
-/** Longest denial feedback the owner can send back to the requester (D102). */
+/** Longest feedback the owner can send back to the requester with a decision (D102). */
 export const MAX_DENIAL_FEEDBACK = 500;
 /** Pending requests one requester may hold at a time (5.10 "No approval spam"). */
 export const MAX_PENDING_PER_REQUESTER = 1;
@@ -302,8 +302,8 @@ export interface ApprovalRecord {
   approvedAt?: number;
   /**
    * D102: the owner's optional words with a denial, for the requester to
-   * adapt its plan. Plain text, at most MAX_DENIAL_FEEDBACK characters. It
-   * grants nothing.
+   * adapt its plan, and (owner, 2026-12-23) with an approval. Plain text, at
+   * most MAX_DENIAL_FEEDBACK characters. It grants nothing.
    */
   feedback?: string;
   /** Set on `cancelled`: the requester withdrew it, or the system found it stale (`system:<reason>`). */
@@ -382,7 +382,8 @@ export interface ApprovalStore {
   get(id: string): Promise<ApprovalRecord | null>;
   /** Pending records (held ones too, with `heldAt`), oldest first, for the shell's dialog queue. */
   listPending(): Promise<ApprovalRecord[]>;
-  approve(id: string, by: ApprovalDecider): Promise<ApprovalResult>;
+  /** `feedback`: the owner's optional words for the requester (owner, 2026-12-23). */
+  approve(id: string, by: ApprovalDecider, feedback?: string): Promise<ApprovalResult>;
   /** `feedback`: the owner's optional words for the requester (D102). */
   deny(id: string, by: ApprovalDecider, feedback?: string): Promise<ApprovalResult>;
   /** D102: Later. A deferrable pending request stays pending until `createdAt + HOLD_TTL_MS`. */

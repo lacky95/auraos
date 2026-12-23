@@ -53,7 +53,7 @@ class MemoryStore {
     if (t.ok) this.records.set(id, t.record);
     return t;
   }
-  async approve(id: string, by: ApprovalDecider) { return this.apply(id, { type: 'approve', by }); }
+  async approve(id: string, by: ApprovalDecider, feedback?: string) { return this.apply(id, { type: 'approve', by, ...(feedback ? { feedback } : {}) }); }
   async deny(id: string, by: ApprovalDecider, feedback?: string) { return this.apply(id, { type: 'deny', by, ...(feedback ? { feedback } : {}) }); }
   async hold(id: string, by: ApprovalDecider) { return this.apply(id, { type: 'hold', by }); }
   async cancel(id: string, by: ApprovalCanceller) { return this.apply(id, { type: 'cancel', by }); }
@@ -266,6 +266,16 @@ test('deny with feedback: the requester gets the owner\'s words; the notice goes
   assert.equal(mine.body['feedback'], 'Use the staging app instead.');
 });
 
+test('approve with feedback: the requester gets the owner\'s words too (owner, 2026-12-23)', async () => {
+  const id = (await askOpen()).body['approvalId'];
+  const a = await decide(id, 'approve', { feedback: ' Only for this release.\u0000 ' });
+  assert.equal(a.status, 200);
+  callerPrincipal = TERMINAL;
+  const mine = await read(await getApproval(ctx('GET', `/api/approvals/${id}`, undefined, { authorization: 'Bearer x' }), id, deps()));
+  assert.equal(mine.body['state'], 'approved');
+  assert.equal(mine.body['feedback'], 'Only for this release.');
+});
+
 test('a notification answer is not an approval: only the approve endpoint decides', async () => {
   const id = (await askOpen()).body['approvalId'];
   await decide(id, 'hold');
@@ -406,7 +416,7 @@ test('Review: only on AuraOS\'s own approval notices, never on a locked screen; 
   assert.deepEqual(opened, [ctxA.id]);
 });
 
-test('dialog client: class and hold parsed; cancelled outcome; feedback only on a denial', () => {
+test('dialog client: class and hold parsed; cancelled outcome; feedback only with a decision', () => {
   const v = parseApprovalView({
     id: 'apr_AAAAAAAAAAAAAAAAAAAAAA', action: 'app.source.open', level: 'session', state: 'pending', expiresAt: 5,
     display: { title: 't', details: [], requestedBy: 'r' }, class: 'deferrable', heldAt: 3,
@@ -417,6 +427,8 @@ test('dialog client: class and hold parsed; cancelled outcome; feedback only on 
   assert.equal(outcomeOf('cancelled'), 'cancelled');
   assert.deepEqual(approvalReply('approval', 'r1', 'apr_x', 'denied', 'nope'), { type: 'aura.approval.result', requestId: 'r1', approvalId: 'apr_x', ok: false, error: 'denied', feedback: 'nope' });
   assert.deepEqual(approvalReply('confirm', 'r1', 'apr_x', 'expired', 'ignored'), { type: 'aura.user.confirm.result', requestId: 'r1', confirmed: false });
+  assert.deepEqual(approvalReply('approval', 'r1', 'apr_x', 'approved', 'once'), { type: 'aura.approval.result', requestId: 'r1', approvalId: 'apr_x', ok: true, feedback: 'once' });
+  assert.deepEqual(approvalReply('confirm', 'r1', 'apr_x', 'approved', 'once'), { type: 'aura.user.confirm.result', requestId: 'r1', confirmed: true, approvalId: 'apr_x', feedback: 'once' });
   assert.equal(decisionErrorText('not-deferrable', 'x'), 'This request must be decided now.');
 });
 

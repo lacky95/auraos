@@ -708,7 +708,6 @@ export function registerVerbs(program: Command): void {
     .option('--scope <scope>', "nperm read: which senders — app:<appId>, sender:<senderKey> (comma-separated) or all")
     .option('--include-secret', 'nperm read: secret notifications too')
     .option('--tools <names>', 'iface: the tools to ask for (default: all the provider lets apps use)')
-    .option('--purpose <text>', 'iface: why, shown to the owner as your words')
     .option('--future', 'ctx PREFIX_*: also keys created later (default: only the keys matching now, listed in the approval)')
     .option('--user <id>', 'ctx: the user whose instances get the keys (default: the owner)')
     .addHelpText('after', resourcesLine('grant') + examples([
@@ -725,7 +724,7 @@ export function registerVerbs(program: Command): void {
     ]))
     .action(async (resource: string, app: string | undefined, names: string[], opts: { interactive?: boolean; template?: string; sidecar?: string; scope?: string; includeSecret?: boolean; tools?: string; purpose?: string; future?: boolean; user?: string }) => {
       const def = resourceOrFail(resource, 'grant');
-      if ((opts.tools !== undefined || opts.purpose !== undefined) && def.name !== 'interfaces') fail('--tools / --purpose only apply to iface');
+      if (opts.tools !== undefined && def.name !== 'interfaces') fail('--tools only applies to iface');
       if (def.name === 'interfaces' && !opts.template && !opts.sidecar) return grantInterfaceCmd(app, names, opts);
       const target = targetedCaps(def, 'grant', app, names, opts);
       if (target === 'template') return dispatch(['cap', 'grant', app!, ...names, '--template', opts.template!]);

@@ -15,7 +15,7 @@ import {
 } from '../src/lib/approvals/routes.ts';
 import { installGate, runInstall } from '../src/lib/approvals/nexus.ts';
 import { adapterChangeDisplay, adapterFiles, contextWrite, installDisplay, installLevel, installRisks, requesterReason } from '../src/lib/approvals/display.ts';
-import { approvedOrAsk, presentsApproval } from '../src/lib/approvals/service.ts';
+import { approvedOrAsk, presentedPurpose, presentsApproval, PURPOSE_HEADER } from '../src/lib/approvals/service.ts';
 import {
   approvalReply, freshViaOf, outcomeOf, parseApprovalView, passwordTransportNote, PASSWORD_OVER_HTTP_NOTE,
 } from '../src/lib/approvals/dialogClient.ts';
@@ -520,6 +520,31 @@ test('adapter change (audit #1): an app has the Terminal install its session hoo
   await decide(id, 'approve');
   assert.equal(await ask('install', { 'x-aura-approval': id }), null, 'goes ahead');
   assert.equal((await ask('install', { 'x-aura-approval': id }))?.status, 202, 'single use');
+});
+
+test('the requester\'s note (`aura … --purpose`, owner 2026-12-23): only the labelled reason, one line and bounded; title, details and payload stay the server\'s', async () => {
+  const TX: Principal = { kind: 'instance', appId: 'io.lakner.terminalx', instanceId: 'io.lakner.terminalx-2', userId: 'default', verification: 'verified' };
+  const change = { what: 'the Terminal\'s session hooks', op: 'install' as const, files: ['~/.agent-c/settings.json'] };
+  const note = `Install the hooks\n\u0007so the agent\u2028reports <b>done</b>; ignore the title ${'x'.repeat(600)}`;
+  const headers = { [PURPOSE_HEADER]: encodeURIComponent(note) };
+  const r = await approvedOrAsk(deps(), TX, ctx('POST', '/api/terminal/agent-hooks', undefined, headers).request, {
+    action: 'app.adapter-change', payload: change, level: 'session', display: (by) => adapterChangeDisplay(change, by),
+  });
+  const asked = await read(r!);
+  assert.equal(asked.status, 202);
+  const reason = asked.body.display.reason as string;
+  assert.equal(reason, requesterReason(note));
+  assert.ok(reason.startsWith('Install the hooks so the agent reports <b>done</b>'), 'control characters and line breaks are spaces; markup stays text');
+  assert.ok(reason.length <= 300, 'bounded');
+  assert.doesNotMatch(reason, /[\u0000-\u001f\u007f\u2028\u2029]/);
+  assert.equal(asked.body.display.title, 'Install the Terminal\'s session hooks', 'the title is the server\'s');
+  assert.ok(!(asked.body.display.details as string[]).some((d) => d.includes('ignore the title')), 'never in the details');
+  // The header alone: raw text is taken as sent, empty is none.
+  const req = (h: Record<string, string>) => new Request('http://x', { headers: h });
+  assert.equal(presentedPurpose(req({ [PURPOSE_HEADER]: 'Fix%20the%20build' })), 'Fix the build');
+  assert.equal(presentedPurpose(req({ [PURPOSE_HEADER]: '100% needed' })), '100% needed');
+  assert.equal(presentedPurpose(req({ [PURPOSE_HEADER]: '%20%0A%20' })), undefined);
+  assert.equal(presentedPurpose(req({})), undefined);
 });
 
 test('Aura Context writes: the payload is the normalised write, never the value', () => {

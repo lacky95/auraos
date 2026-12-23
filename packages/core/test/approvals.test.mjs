@@ -338,6 +338,11 @@ test('D102 deny feedback: plain text, capped, optional; notice is not a state ch
   assert.equal(denialFeedback('x'.repeat(MAX_DENIAL_FEEDBACK + 50)).length, MAX_DENIAL_FEEDBACK);
   assert.equal(denialFeedback(42), undefined);
   assert.equal(denialFeedback('a\nb'), 'a\nb', 'new lines stay');
+  // Approve carries it too (owner, 2026-12-23), cleaned the same way; none, none stored.
+  const a = transitionApproval(record(), { type: 'approve', by: OWNER, feedback: ' only this once\u0007 ' }, T0 + 1);
+  assert.equal(a.record.state, 'approved');
+  assert.equal(a.record.feedback, 'only this once');
+  assert.equal('feedback' in transitionApproval(record(), { type: 'approve', by: OWNER }, T0 + 1).record, false);
   const n = transitionApproval(deferrable(), { type: 'notice', notice: 'ntf_abc123456' }, T0 + 1);
   assert.equal(n.record.state, 'pending');
   assert.equal(n.record.notice, 'ntf_abc123456');

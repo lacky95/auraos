@@ -32,6 +32,7 @@ import { registerApprove } from './commands/approve.js';
 import { registerSecret } from './commands/secret.js';
 import { registerRuntime } from './commands/runtime.js';
 import { registerRoot } from './commands/root.js';
+import { addPurposeOption } from './lib/approval.js';
 import { LEGACY_GROUPS, markLegacy } from './lib/deprecate.js';
 import { color, visibleWidth } from './lib/format.js';
 import { RESOURCES, fetchApps, findResource, liveInstances, shortName } from './lib/resources.js';
@@ -331,6 +332,8 @@ export function buildProgram(): Command {
       if (out.length) process.stdout.write(out.join('\n') + '\n');
     });
 
+  // `--purpose` on every command that can raise an approval dialog (owner, 2026-12-23).
+  addPurposeOption(program);
   setProgramFactory(buildProgram);
   return program;
 }

@@ -96,9 +96,10 @@ export function effectiveApprovalState(record: Pick<ApprovalRecord, 'state' | 'e
 }
 
 /**
- * D102: the owner's denial feedback as stored: plain text (control
- * characters other than newline and tab removed), trimmed, at most
- * MAX_DENIAL_FEEDBACK characters. Undefined when there is nothing left.
+ * D102: the owner's feedback as stored, with a Deny and (owner, 2026-12-23)
+ * an Approve: plain text (control characters other than newline and tab
+ * removed), trimmed, at most MAX_DENIAL_FEEDBACK characters. Undefined when
+ * there is nothing left.
  */
 export function denialFeedback(x: unknown): string | undefined {
   if (typeof x !== 'string') return undefined;
@@ -108,7 +109,7 @@ export function denialFeedback(x: unknown): string | undefined {
 }
 
 export type ApprovalEvent =
-  | { type: 'approve'; by: ApprovalDecider }
+  | { type: 'approve'; by: ApprovalDecider; feedback?: string }
   | { type: 'deny'; by: ApprovalDecider; feedback?: string }
   /** D102 Later: a deferrable pending record stays pending, with a longer deadline. */
   | { type: 'hold'; by: ApprovalDecider }
@@ -157,11 +158,13 @@ export function transitionApproval(record: ApprovalRecord, event: ApprovalEvent,
   if (state === 'expired') return { ok: false, reason: 'expired' };
 
   switch (event.type) {
-    case 'approve':
+    case 'approve': {
       if (state !== 'pending') return { ok: false, reason: 'wrong-state' };
       if (!satisfiesLevel(record, event.by)) return { ok: false, reason: 'needs-fresh-auth' };
       // D102: the use window starts at the explicit approve, held or not.
-      return { ok: true, record: { ...record, state: 'approved', decidedBy: event.by, approvedAt: now, expiresAt: now + APPROVAL_TTL_MS } };
+      const feedback = denialFeedback(event.feedback);
+      return { ok: true, record: { ...record, state: 'approved', decidedBy: event.by, approvedAt: now, expiresAt: now + APPROVAL_TTL_MS, ...(feedback ? { feedback } : {}) } };
+    }
     case 'deny': {
       if (state !== 'pending') return { ok: false, reason: 'wrong-state' };
       const feedback = denialFeedback(event.feedback);

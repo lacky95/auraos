@@ -41,6 +41,8 @@ const FORWARDED_REQUEST_HEADERS = [
   'if-modified-since', 'last-event-id', 'range', 'user-agent', 'x-aura-sender-token',
   // An approval id an app retries an action with (lib/approvals). Not a credential: it is consumed against the caller.
   'x-aura-approval',
+  // The requester's own note for the approval dialog (owner, 2026-12-23): shown only under the dialog's label.
+  'x-aura-approval-purpose',
 ];
 const DROPPED_RESPONSE_HEADERS = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-connection', 'te', 'trailer',

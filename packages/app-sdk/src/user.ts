@@ -86,7 +86,7 @@ export interface ConfirmResult {
   confirmed: boolean;
   /** Present only when confirmed: single use, for your server to consume. */
   approvalId?: string;
-  /** D102: the owner's optional words when they denied it. Grants nothing. */
+  /** D102: the owner's optional words when they denied it, or (owner, 2026-12-23) confirmed it. Grants nothing. */
   feedback?: string;
 }
 
@@ -181,7 +181,7 @@ export class UserApi {
         if (!d || d.type !== 'aura.user.confirm.result' || d.requestId !== id) return;
         window.removeEventListener('message', onMessage);
         resolve(d.confirmed === true && typeof d.approvalId === 'string'
-          ? { confirmed: true, approvalId: d.approvalId }
+          ? { confirmed: true, approvalId: d.approvalId, ...(typeof d.feedback === 'string' && d.feedback ? { feedback: d.feedback } : {}) }
           : typeof d.feedback === 'string' && d.feedback ? { confirmed: false, feedback: d.feedback } : NO);
       };
       window.addEventListener('message', onMessage);
