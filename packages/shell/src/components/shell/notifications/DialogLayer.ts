@@ -88,17 +88,29 @@ export function mountDialogLayer(): () => void {
       });
     });
   }
-  // Marked workspaces whose pill is not shown: mark the ‹ / › arrow or the
-  // ▦ trigger that leads there. StatusBar re-renders its pills on every
-  // scrub / fit / workspace change, which the #ws-pills observer catches.
+  // Marked workspaces whose number is not shown: mark the ‹ / › arrow or the
+  // workspace selector that leads there. The numbers sit in a strip that
+  // scrolls sideways; one counts as shown when at least half of it is inside
+  // the strip. StatusBar re-renders the numbers on every switch / fit /
+  // workspace change (the #ws-pills observer), and the strip's scroll is
+  // watched below.
+  function shownPills(pillsEl: HTMLElement): string[] {
+    const box = pillsEl.getBoundingClientRect();
+    if (box.width <= 0) return [];
+    return [...pillsEl.querySelectorAll<HTMLElement>('.ws-pill[data-ws-id]')].filter((p) => {
+      const r = p.getBoundingClientRect();
+      const inside = Math.min(r.right, box.right) - Math.max(r.left, box.left);
+      return r.width > 0 && inside >= r.width / 2;
+    }).map((p) => p.dataset['wsId'] ?? '');
+  }
   function applyNavMarkers() {
     const pillsEl = document.getElementById('ws-pills');
     const order = (workspaceClient.getCached()?.workspaces ?? []).map((w) => w.id);
     const folded = document.getElementById('ws-bundle')?.dataset['fold'] === 'all';
-    const visible = pillsEl ? [...pillsEl.querySelectorAll<HTMLElement>('.ws-pill[data-ws-id]')].map((p) => p.dataset['wsId'] ?? '') : [];
+    const visible = pillsEl ? shownPills(pillsEl) : [];
     const nav = workspaceNavMarkers(order, visible, markWs, folded);
-    const prev = pillsEl?.querySelector<HTMLElement>('.ws-pill-nav[data-ws-action="prev"]');
-    const next = pillsEl?.querySelector<HTMLElement>('.ws-pill-nav[data-ws-action="next"]');
+    const prev = document.querySelector<HTMLElement>('#statusbar .ws-arrows [data-ws-action="prev"]');
+    const next = document.querySelector<HTMLElement>('#statusbar .ws-arrows [data-ws-action="next"]');
     const trigger = document.getElementById('ws-collapse-btn');
     const mark = (el: HTMLElement | null | undefined, ids: string[]) => {
       if (!el) return;
@@ -206,6 +218,15 @@ export function mountDialogLayer(): () => void {
     const mo = new MutationObserver(() => applyMarkers());
     mo.observe(pills, { childList: true });
     d.add(() => mo.disconnect());
+  }
+  // Scrolling the strip shows and hides numbers: re-check the arrows once per frame.
+  if (pills) {
+    let navQueued = false;
+    d.listen(pills, 'scroll', () => {
+      if (navQueued) return;
+      navQueued = true;
+      requestAnimationFrame(() => { navQueued = false; applyNavMarkers(); });
+    }, { passive: true });
   }
   // Fold level changes (inline ↔ dropdown) and workspace list / active changes.
   const bundle = document.getElementById('ws-bundle');
