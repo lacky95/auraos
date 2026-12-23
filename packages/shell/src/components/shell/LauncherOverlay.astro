@@ -5,71 +5,78 @@
  * ProcessManager panel or live SSE connections. Clicking an app delegates to
  * `window.auraLaunchApp` (defined on the home page) which spawns the instance
  * with the boot-skeleton flow and updates the layout in place.
+ *
+ * The content (tags, tiles, menus) is rendered by lib/launcherPanel.ts from
+ * the app catalog this component seeds (`#aura-app-catalog`, also read by the
+ * dock) and the user's tags (`#launcher-tags-state`).
  */
-import type { AppManifest } from '@aura/core';
 import { getAppManager } from '@aura/core';
-
-// SSR EVERY installed app (incl. disabled) so live enable/disable toggles
-// can flip visibility without a server round-trip — the script block at the
-// bottom listens for `app:enabledChanged` on the OS event bus and just
-// flips data-enabled on the matching tile. CSS hides `[data-enabled=false]`.
-const mgr = getAppManager();
-// Services are headless components with no UI surface. Their launcher tile
-// would only ever produce the SERVICE-HAS-NO-UI placeholder when clicked,
-// so we hide them from the grid entirely. Start/stop is done from Process
-// Manager (or the CLI). Activity-only apps that bundle a service still
-// show up here — only the `componentType: 'service'` apps are filtered.
-const apps: AppManifest[] = mgr.getManifests().filter((m) => m.componentType !== 'service');
-const enabledMap: Record<string, boolean> = mgr.getEnabledState();
+import { escapeJsonForScript } from '@aura/ui/lib/utils';
 import Icon from '../ui/Icon.astro';
+import { catalogEntry, sortCatalog, type CatalogApp } from '../../lib/catalogEntry';
+
+interface Props {
+  /** The user's launcher tags (pref `launcher-tags`) and the user, from pages/index.astro. */
+  tags?: { value: unknown; userId: string | null };
+}
+const tagsBoot = Astro.props.tags ?? { value: null, userId: null };
+
+// EVERY installed app with a UI, incl. disabled ones: a live enable flips
+// them in without a server round-trip (lib/appCatalog.ts). Services are
+// headless components with no UI surface and never get a tile; start/stop is
+// done from the Process Manager (or the CLI).
+const mgr = getAppManager();
+const enabledMap: Record<string, boolean> = mgr.getEnabledState();
+const catalog: CatalogApp[] = sortCatalog(mgr.getManifests()
+  .map((m) => catalogEntry(m, enabledMap[m.id] !== false))
+  .filter((e): e is CatalogApp => e !== null));
+const shownCount = catalog.filter((a) => a.enabled).length;
+// Icons the script builds tiles and menus with (lib/iconTemplate.ts).
+const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2'];
 ---
 <aside id="lo-panel" class="lo-panel" aria-hidden="true">
+  <!-- Mirror of the process manager header (it sits on the other edge):
+       close at the outer edge, then Grid / List; count, reload and the icon at the inner edge. -->
   <header class="lo-header">
-    <span class="lo-title"><Icon name="layout-grid" /> LAUNCH APP <span id="lo-count" class="lo-count" title="Apps in the launcher">{apps.length}</span></span>
     <div class="lo-header-actions">
+      <button id="lo-close" class="lo-close" title="Close launcher (Esc)" aria-label="Close launcher"><Icon name="x" /></button>
+      <div class="lo-view-toggle" role="group" aria-label="View">
+        <button type="button" class="lo-view-btn" data-lo-view="grid" aria-pressed="true" title="Grid view" aria-label="Grid view"><Icon name="layout-grid" /></button>
+        <button type="button" class="lo-view-btn" data-lo-view="list" aria-pressed="false" title="List view" aria-label="List view"><Icon name="list" /></button>
+      </div>
+    </div>
+    <span class="lo-title" title="Launch app">
+      <span id="lo-count" class="lo-count" title="Apps in the launcher">{shownCount}</span>
       <button id="lo-reload" class="lo-reload" title="Reload the app list" aria-label="Reload the app list"><span class="lo-reload-icon"><Icon name="rotate-cw" /></span></button>
-      <button id="lo-close" class="lo-close" title="Close launcher (Esc)"><Icon name="x" /></button>
-    </div>
+      <span class="lo-title-icon" aria-hidden="true"><Icon name="grip" /></span>
+    </span>
   </header>
-  <input id="lo-search" class="lo-search" type="text" placeholder="SEARCH APPS..." autocomplete="off" />
-  <div id="lo-grid" class="lo-grid">
-    {apps.map(app => {
-      const glyph = (app.icon ?? app.name.charAt(0)).toUpperCase();
-      const enabled = enabledMap[app.id] !== false;
-      return (
-        <button class="lo-app" data-app-id={app.id} data-enabled={String(enabled)} title={app.name}>
-          <span class="lo-app-initial" data-len={glyph.length}>{glyph}</span>
-          <span class="lo-app-name">{app.name}</span>
-          <span class="lo-app-id">{app.id}</span>
-        </button>
-      );
-    })}
+  <div class="lo-search">
+    <span class="lo-search-icon" aria-hidden="true"><Icon name="search" /></span>
+    <input id="lo-search" class="lo-search-input" type="text" placeholder="SEARCH APPS..." autocomplete="off" spellcheck="false" aria-label="Search apps by name, ID or tag" />
+    <button type="button" id="lo-search-clear" class="lo-search-clear" title="Clear (Esc)" aria-label="Clear search" hidden><Icon name="x" /></button>
   </div>
-
-  <!--
-    Right-click context menu. Positioned with inline top/left on each open
-    and hidden by default. The submenu (workspace picker) is populated from
-    the live workspaceClient cache the moment the user hovers/clicks the
-    parent item, so it always reflects current workspace names.
-  -->
-  <div id="lo-ctx" class="lo-ctx" role="menu" hidden>
-    <button class="lo-ctx-item" data-action="open" role="menuitem">Open</button>
-    <div class="lo-ctx-submenu-wrap">
-      <button class="lo-ctx-item lo-ctx-has-sub" data-action="open-in-ws" role="menuitem" aria-haspopup="true" aria-expanded="false">
-        <span>Open in workspace</span>
-        <span class="lo-ctx-chev"><Icon name="chevron-right" /></span>
-      </button>
-      <div id="lo-ctx-submenu" class="lo-ctx-submenu" role="menu" hidden></div>
-    </div>
+  <div class="lo-tags-bar">
+    <button type="button" class="lo-tags-step" data-tags-step="-1" title="Scroll tags left" aria-label="Scroll tags left" data-off="true" aria-hidden="true" tabindex="-1"><Icon name="chevron-left" /></button>
+    <div id="lo-tags" class="lo-tags" role="toolbar" aria-label="Filter by tag"></div>
+    <button type="button" class="lo-tags-step" data-tags-step="1" title="Scroll tags right" aria-label="Scroll tags right" data-off="true" aria-hidden="true" tabindex="-1"><Icon name="chevron-right" /></button>
   </div>
+  <div id="lo-grid" class="lo-grid" data-view="grid"></div>
+  <div id="lo-empty" class="lo-empty" hidden>No matching apps</div>
+  <div id="lo-ctx" class="lo-ctx" hidden></div>
+  <script type="application/json" id="aura-app-catalog" set:html={escapeJsonForScript(catalog)}></script>
+  <script type="application/json" id="launcher-tags-state" set:html={escapeJsonForScript(tagsBoot)}></script>
+  <template id="lo-icons">{ICONS.map((n) => <span data-icon={n}><Icon name={n} /></span>)}</template>
 </aside>
 
 <style is:global>
-  /* All selectors are lo-* prefixed; global to dodge any Astro scoping edge
-     cases (and to keep the panel visible even if rendered via fragments). */
+  /* Global: the tags, tiles and menus are built at runtime
+     (lib/launcherPanel.ts) and never carry Astro's scope attribute. All
+     selectors are lo-* prefixed. The dock's +N drop-up reuses .lo-app and
+     its parts, so both look alike. */
   /* Anchors + chrome mirror the Process Manager's panel
    * (#pm-panel, see ProcessManager.astro) so both side panels behave
-   * identically — same top/bottom inset, same z-index, same drop
+   * identically: same top/bottom inset, same z-index, same drop
    * shadow. The OSLayout autohide-mode override flips top/bottom to 0
    * for both panels uniformly. */
   .lo-panel {
@@ -78,12 +85,13 @@ import Icon from '../ui/Icon.astro';
     left: 0;
     bottom: var(--aura-dock-height);
     width: 420px;
-    max-width: 92%;  /* % not vw — body is scaled by the shell zoom */
+    max-width: 92%;  /* % not vw: body is scaled by the shell zoom */
     background: var(--aura-color-surface);
     border-right: var(--aura-border);
     z-index: 1000;
     display: flex;
     flex-direction: column;
+    font-family: var(--aura-font-mono);
     transform: translateX(-100%);
     /* Same as #pm-panel: `visibility: hidden` while closed (delayed so the
        slide-out still shows) takes the panel out of the tab order and makes
@@ -107,6 +115,7 @@ import Icon from '../ui/Icon.astro';
      !important + the extra class beat OSLayout's autohide `bottom: 0 !important`. */
   body #lo-panel.lo-panel[data-kb="true"] { bottom: var(--lo-kb) !important; }
 
+  /* ── Header: close at the outer edge, Grid / List; count, reload, icon ── */
   .lo-header {
     display: flex;
     align-items: center;
@@ -117,9 +126,8 @@ import Icon from '../ui/Icon.astro';
     border-bottom: var(--aura-border);
     flex-shrink: 0;
   }
+  .lo-header-actions { display: flex; align-items: center; gap: 6px; }
   .lo-title {
-    /* Keep the icon and label on one line (inline row) — as a plain span in the
-       space-between header the label could wrap under the icon when space is tight. */
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -129,114 +137,105 @@ import Icon from '../ui/Icon.astro';
     text-transform: uppercase;
     letter-spacing: 0.12em;
   }
-  /* App count next to the title: "12", or "3 / 12" while a search filters the grid. */
+  .lo-title-icon { display: inline-flex; font-size: 1.15rem; }
+  /* "12", or "3 / 12" while a search or tag filters the grid. */
   .lo-count {
-    padding: 1px 6px;
+    padding: 2px 8px;
     border: var(--aura-border);
     color: var(--aura-color-text-dim);
-    font-family: var(--aura-font-mono);
     font-size: var(--aura-font-size-xs);
     letter-spacing: 0.04em;
     font-variant-numeric: tabular-nums;
   }
-  .lo-count[data-filtered="true"] {
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-  }
-  /* The header is `justify-content: space-between`; without this wrapper a
-     third child would spread the three evenly instead of keeping the title
-     left and the buttons together on the right. */
-  .lo-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .lo-reload {
+  .lo-count[data-filtered="true"] { color: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+  .lo-reload, .lo-close {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     height: 24px;
     box-sizing: border-box;
+    padding: 0 10px;
     background: transparent;
     border: var(--aura-border);
     color: var(--aura-color-text-dim);
     cursor: pointer;
     font-family: var(--aura-font-mono);
     font-size: var(--aura-font-size-xs);
-    padding: 0 10px;
+    transition: color 0.1s, box-shadow 0.1s;
   }
-  .lo-reload:hover,
-  .lo-reload:focus,
-  .lo-reload:focus-visible {
-    color: var(--aura-color-primary);
-    box-shadow: var(--aura-glow-primary);
-    outline: none;
+  .lo-reload:hover, .lo-reload:focus-visible { color: var(--aura-color-primary); box-shadow: var(--aura-glow-primary); outline: none; }
+  .lo-reload:focus-visible { box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-primary); }
+  /* Spin the glyph, not the button. inline-block: transform has no effect on an inline span. */
+  .lo-reload-icon { display: inline-block; }
+  .lo-reload[data-busy="true"] .lo-reload-icon { animation: lo-reload-spin 0.6s linear infinite; }
+  .lo-reload[data-error="true"] { color: var(--aura-color-danger); border-color: var(--aura-color-danger); }
+  @keyframes lo-reload-spin { to { transform: rotate(360deg); } }
+  .lo-close:hover, .lo-close:focus-visible { color: var(--aura-color-danger); box-shadow: var(--aura-glow-danger); outline: none; }
+  .lo-close:focus-visible { box-shadow: inset 0 0 0 2px var(--aura-color-danger), var(--aura-glow-danger); }
+  .lo-view-toggle { display: inline-flex; border: var(--aura-border); }
+  .lo-view-btn {
+    display: flex; align-items: center; justify-content: center; width: 24px; height: 22px; padding: 0;
+    background: transparent; border: none; color: var(--aura-color-text-dim); font-size: 0.85rem; cursor: pointer;
   }
-  .lo-reload:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-primary);
-  }
-  /* Spin the glyph, not the button — rotating the bordered box looks wrong.
-     inline-block because `transform` has no effect on an inline span. */
-  .lo-reload-icon {
-    display: inline-block;
-  }
-  .lo-reload[data-busy="true"] .lo-reload-icon {
-    animation: lo-reload-spin 0.6s linear infinite;
-  }
-  .lo-reload[data-error="true"] {
-    color: var(--aura-color-danger);
-    border-color: var(--aura-color-danger);
-  }
-  @keyframes lo-reload-spin {
-    to { transform: rotate(360deg); }
-  }
+  .lo-view-btn + .lo-view-btn { border-left: var(--aura-border); }
+  .lo-view-btn:hover, .lo-view-btn:focus-visible { color: var(--aura-color-primary); outline: none; }
+  .lo-view-btn[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); }
 
-  .lo-close {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 24px;
-    box-sizing: border-box;
-    background: transparent;
-    border: var(--aura-border);
-    color: var(--aura-color-text-dim);
-    cursor: pointer;
-    font-family: var(--aura-font-mono);
-    font-size: var(--aura-font-size-xs);
-    padding: 0 10px;
-  }
-  .lo-close:hover,
-  .lo-close:focus,
-  .lo-close:focus-visible {
-    color: var(--aura-color-danger);
-    box-shadow: var(--aura-glow-danger);
-    outline: none;
-  }
-  .lo-close:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--aura-color-danger), var(--aura-glow-danger);
-  }
-
+  /* ── Search: icon, field and clear ✕ share one 22px line ── */
   .lo-search {
-    margin: 10px 12px;
-    background: var(--aura-color-surface-2);
-    border: var(--aura-border);
-    color: var(--aura-color-text);
-    font-family: var(--aura-font-mono);
-    font-size: var(--aura-font-size-sm);
-    padding: 8px 12px;
-    outline: none;
-    flex-shrink: 0;
-    transition: box-shadow 0.1s;
+    display: flex; align-items: center; gap: 8px; padding: 8px 12px; flex-shrink: 0;
+    background: var(--aura-color-surface-2); border-bottom: var(--aura-border);
   }
-  .lo-search:focus { box-shadow: var(--aura-glow-primary); border-color: var(--aura-color-primary); }
-  .lo-search::placeholder { color: var(--aura-color-text-dim); }
+  .lo-search:focus-within { box-shadow: inset 0 -2px 0 var(--aura-color-primary); }
+  .lo-search-icon {
+    display: flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex-shrink: 0;
+    color: var(--aura-color-text-dim); font-size: 0.9rem;
+  }
+  .lo-search:focus-within .lo-search-icon { color: var(--aura-color-primary); }
+  .lo-search-input {
+    height: 22px; padding: 0; line-height: 22px; flex: 1; min-width: 0;
+    background: transparent; border: none; outline: none;
+    color: var(--aura-color-text); font-family: var(--aura-font-mono); font-size: var(--aura-font-size-sm); letter-spacing: 0.08em;
+  }
+  .lo-search-input::placeholder { color: var(--aura-color-text-dim); font-size: inherit; letter-spacing: inherit; opacity: 1; }
+  .lo-search-clear {
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; padding: 0;
+    background: transparent; border: none; color: var(--aura-color-text-dim); font-size: 0.85rem; line-height: 1; cursor: pointer;
+    transition: color 0.1s;
+  }
+  .lo-search-clear:hover, .lo-search-clear:focus-visible { color: var(--aura-color-danger); outline: none; }
+  .lo-search-clear[hidden] { display: none; }
 
+  /* ── Tag strip: one row that scrolls sideways, ‹ › at its ends ── */
+  .lo-tags-bar { display: flex; align-items: center; gap: 4px; padding: 8px 12px; border-bottom: var(--aura-border); flex-shrink: 0; }
+  .lo-tags-step {
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 22px; height: 22px; padding: 0;
+    background: transparent; border: var(--aura-border); color: var(--aura-color-text-dim); font-size: 0.8rem; cursor: pointer;
+  }
+  .lo-tags-step:hover, .lo-tags-step:focus-visible { color: var(--aura-color-primary); border-color: var(--aura-color-primary); outline: none; }
+  /* Hidden arrows keep their place (never [hidden]), so the tags never shift sideways. */
+  .lo-tags-step[data-off="true"] { visibility: hidden; pointer-events: none; }
+  .lo-tags {
+    display: flex; align-items: stretch; min-height: 22px; gap: 4px; flex: 1; min-width: 0;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; touch-action: pan-x;
+    scroll-padding: 0 12px; -webkit-user-select: none; user-select: none;
+  }
+  .lo-tags::-webkit-scrollbar { display: none; }
+  .lo-tag {
+    flex-shrink: 0; touch-action: pan-x; padding: 3px 9px; background: transparent; border: var(--aura-border); cursor: pointer; white-space: nowrap;
+    color: var(--aura-color-text-dim); font-family: var(--aura-font-mono); font-size: 0.6rem; letter-spacing: 0.1em; text-transform: uppercase;
+  }
+  .lo-tag[data-builtin="true"] { border-style: dashed; }
+  .lo-tag:focus-visible, html:not([data-pointer="touch"]) .lo-tag:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); outline: none; }
+  .lo-tag[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); border-style: solid; }
+
+  /* ── Apps: three columns in the grid, one row per app in the list ── */
   .lo-grid {
     flex: 1;
     overflow-y: auto;
-    padding: 0 12px 12px;
+    padding: 10px 12px 12px;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     align-content: start;
     /* Touch: a swipe on the tiles scrolls the grid and doesn't chain into
@@ -244,47 +243,37 @@ import Icon from '../ui/Icon.astro';
     touch-action: pan-y;
     overscroll-behavior: contain;
   }
-
+  .lo-grid[data-view="list"] { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .lo-tile { position: relative; min-width: 0; }
   .lo-app {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    padding: 10px 6px;
+    width: 100%;
+    height: 100%;
+    padding: 12px 6px 10px;
+    min-width: 0;
+    text-align: center;
     background: transparent;
     border: var(--aura-border);
     color: var(--aura-color-text);
     cursor: pointer;
     font-family: var(--aura-font-mono);
     transition: box-shadow 0.1s, color 0.1s;
-    text-align: center;
-    min-width: 0;
   }
-  .lo-app:hover,
-  .lo-app:focus,
-  .lo-app:focus-visible {
-    box-shadow: var(--aura-glow-primary);
-    color: var(--aura-color-primary);
-    outline: none;
-  }
+  html:not([data-pointer="touch"]) .lo-app:hover, .lo-app:focus-visible { box-shadow: var(--aura-glow-primary); color: var(--aura-color-primary); outline: none; }
   /* Keyboard focus has a stronger ring so it's distinguishable from hover. */
-  .lo-app:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-primary);
-  }
-  .lo-app[hidden] { display: none; }
-  /* Disabled apps stay out of the launcher entirely (matches Android's
-     "hide on disable" semantics the user picked). Flipped live via the
-     `app:enabledChanged` SSE handler at the bottom of this file. */
-  .lo-app[data-enabled="false"] { display: none; }
-
+  .lo-app:focus-visible { box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-primary); }
   .lo-app-initial {
-    /* Uniform size across 1/2/3-char glyphs; sized to fit "SET" in the overlay tile. */
+    /* Uniform size across 1/2/3-char glyphs. */
     font-size: 1rem;
     letter-spacing: 0.04em;
     color: var(--aura-color-primary);
     line-height: 1;
     font-weight: 500;
   }
+  .lo-app-text { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
   .lo-app-name {
     font-size: var(--aura-font-size-xs);
     text-transform: uppercase;
@@ -294,116 +283,102 @@ import Icon from '../ui/Icon.astro';
     text-overflow: ellipsis;
     max-width: 100%;
   }
-  .lo-app-id {
-    font-size: 0.55rem;
-    color: var(--aura-color-text-dim);
-    letter-spacing: 0.04em;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
+  /* Long ids wrap instead of being cut. */
+  .lo-app-id { font-size: 0.55rem; color: var(--aura-color-text-dim); letter-spacing: 0.04em; overflow-wrap: anywhere; line-height: 1.3; max-width: 100%; }
+  .lo-grid[data-view="list"] .lo-app { flex-direction: row; gap: 10px; padding: 7px 34px 7px 14px; text-align: left; }
+  .lo-grid[data-view="list"] .lo-app-initial { width: 38px; flex-shrink: 0; text-align: center; font-size: 0.85rem; }
+  .lo-grid[data-view="list"] .lo-app-text { align-items: flex-start; flex: 1; }
+  /* The running dot sits on the tile's top-left corner, over the button. */
+  .lo-tile > .app-run-dot { z-index: 1; }
+  /* ⋯ in the tile's top-right corner, just inside its border. */
+  .lo-more {
+    position: absolute; top: 1px; right: 1px; display: inline-flex; align-items: center; justify-content: center;
+    width: 22px; height: 18px; padding: 0; background: transparent; border: none;
+    color: var(--aura-color-text-dim); font-size: 0.85rem; cursor: pointer;
   }
+  .lo-more:focus-visible, html:not([data-pointer="touch"]) .lo-more:hover { color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); outline: none; }
+  .lo-grid[data-view="list"] .lo-more { top: 50%; right: 6px; transform: translateY(-50%); height: 22px; }
+  .lo-empty {
+    position: absolute; left: 0; right: 0; top: 160px; text-align: center; pointer-events: none;
+    color: var(--aura-color-text-dim); font-size: var(--aura-font-size-xs); letter-spacing: 0.12em; text-transform: uppercase;
+  }
+  .lo-empty[hidden] { display: none; }
 
-  /* ── Right-click context menu ──
-   * Positioned with inline top/left set by the contextmenu handler. The
-   * submenu opens to the right of its parent row (or to the left when
-   * there's not enough room — handled in JS). Submenu items are workspace
-   * targets, populated live from workspaceClient.getCached(). */
+  /* ── App / tag context menu: in the panel; submenus replace the list, Back on top ── */
   .lo-ctx {
-    position: absolute;
-    z-index: 1200;
-    min-width: 180px;
-    background: var(--aura-color-surface);
-    border: var(--aura-border);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-    padding: 4px;
-    display: flex;
-    flex-direction: column;
-    font-family: var(--aura-font-mono);
-    font-size: var(--aura-font-size-xs);
+    position: absolute; z-index: 20; width: 236px; display: flex; flex-direction: column;
+    background: var(--aura-color-surface); border: var(--aura-border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    font-family: var(--aura-font-mono); font-size: 0.72rem; color: var(--aura-color-text);
+    animation: tb-menu-in 0.12s ease-out;
   }
   .lo-ctx[hidden] { display: none; }
-  .lo-ctx-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 6px 10px;
-    background: transparent;
-    border: none;
-    color: var(--aura-color-text);
-    cursor: pointer;
-    text-align: left;
-    font-family: inherit;
-    font-size: inherit;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+  @media (prefers-reduced-motion: reduce) { .lo-ctx { animation: none; } }
+  .lo-ctx-head { flex-shrink: 0; padding: 4px; border-bottom: var(--aura-border); }
+  /* Every row shares one grid: an 18px lead column (icon, slot number or
+     checkbox), the label, then the trailing chevron / note / mark. */
+  .lo-ctx-item, .lo-ctx-ws, .lo-ctx-tag, .lo-ctx-back { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; }
+  .lo-ctx-item > :first-child, .lo-ctx-ws > :first-child, .lo-ctx-tag > :first-child, .lo-ctx-back > :first-child { justify-self: center; }
+  .lo-ctx-title { display: flex; flex-direction: column; gap: 2px; padding: 4px 9px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--aura-color-primary); }
+  .lo-ctx-title span { text-transform: none; letter-spacing: 0.02em; font-size: 0.6rem; color: var(--aura-color-text-dim); overflow-wrap: anywhere; }
+  .lo-ctx-back {
+    align-items: center; width: 100%; min-height: 30px; padding: 4px 8px; background: transparent; border: none;
+    color: var(--aura-color-primary); font: inherit; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; text-align: left;
   }
-  .lo-ctx-item:hover {
-    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent);
-    color: var(--aura-color-primary);
+  .lo-ctx-back:hover, .lo-ctx-back:focus-visible { background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); outline: none; }
+  .lo-ctx-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--aura-color-text-dim); font-size: 0.6rem; }
+  .lo-ctx-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; display: flex; flex-direction: column; }
+  .lo-ctx-item, .lo-ctx-ws, .lo-ctx-tag {
+    align-items: center; width: 100%; min-height: 30px; padding: 4px 8px;
+    background: transparent; border: 1px solid transparent; color: var(--aura-color-text);
+    font: inherit; letter-spacing: 0.06em; text-transform: uppercase; text-align: left; cursor: pointer;
   }
-  .lo-ctx-chev {
-    color: var(--aura-color-text-dim);
-    font-size: 0.7rem;
+  .lo-ctx-item > svg { color: var(--aura-color-text-dim); font-size: 0.85rem; flex-shrink: 0; }
+  .lo-ctx-item:hover, .lo-ctx-ws:hover, .lo-ctx-tag:hover,
+  .lo-ctx-item:focus-visible, .lo-ctx-ws:focus-visible, .lo-ctx-tag:focus-visible {
+    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); color: var(--aura-color-primary); outline: none;
   }
-  .lo-ctx-submenu-wrap { position: relative; }
-  .lo-ctx-submenu {
-    position: absolute;
-    top: 0;
-    left: 100%;
-    margin-left: 2px;
-    min-width: 200px;
-    background: var(--aura-color-surface);
-    border: var(--aura-border);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-    padding: 4px;
-    display: flex;
-    flex-direction: column;
-    z-index: 1201;
-    max-height: 320px;
-    overflow-y: auto;
+  .lo-ctx-item:hover > svg, .lo-ctx-item:focus-visible > svg { color: var(--aura-color-primary); }
+  .lo-ctx-item:disabled { opacity: 0.4; pointer-events: none; }
+  .lo-ctx-tag-fixed { cursor: default; color: var(--aura-color-text-dim); }
+  .lo-ctx-tag-fixed:hover { background: transparent; color: var(--aura-color-text-dim); }
+  .lo-ctx-chev { display: inline-flex; color: var(--aura-color-text-dim); font-size: 0.75rem; }
+  .lo-ctx-note { font-size: 0.55rem; letter-spacing: 0.08em; text-transform: uppercase; padding: 0 4px; border: var(--aura-border); }
+  .lo-ctx-ws-slot { text-align: center; color: var(--aura-color-primary); font-weight: 700; }
+  .lo-ctx-ws-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lo-ctx-mark { display: inline-flex; color: var(--aura-color-primary); }
+  .lo-ctx-ws[data-active="true"] { border-color: color-mix(in srgb, var(--aura-color-primary) 45%, transparent); }
+  .lo-ctx-box {
+    display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; flex-shrink: 0;
+    border: 1px solid var(--aura-color-primary); color: transparent; font-size: 0.65rem;
   }
-  .lo-ctx-submenu[data-flip="left"] {
-    left: auto;
-    right: 100%;
-    margin-left: 0;
-    margin-right: 2px;
+  .lo-ctx-tag[aria-checked="true"] .lo-ctx-box, .lo-ctx-box[data-on="true"] { background: var(--aura-color-primary); color: var(--aura-color-bg); }
+  .lo-ctx-box[data-on="true"] { opacity: 0.5; }
+  .lo-ctx-foot { flex-shrink: 0; border-top: var(--aura-border); padding: 6px 4px; }
+  .lo-ctx-q { margin: 4px 8px 8px; color: var(--aura-color-text); font-size: 0.7rem; line-height: 1.45; letter-spacing: 0.02em; }
+  .lo-ctx-hint {
+    margin: 0 8px 6px; padding: 4px 6px; border-left: 2px solid var(--aura-color-warning);
+    color: var(--aura-color-warning); font-size: 0.66rem; line-height: 1.4; letter-spacing: 0.02em;
   }
-  .lo-ctx-submenu[hidden] { display: none; }
-  .lo-ctx-ws {
-    display: grid;
-    grid-template-columns: 24px 1fr auto;
-    align-items: center;
-    gap: 10px;
-    padding: 5px 10px;
-    background: transparent;
-    border: none;
-    color: var(--aura-color-text);
-    cursor: pointer;
-    text-align: left;
-    font-family: inherit;
-    font-size: inherit;
-    letter-spacing: 0.06em;
+  .lo-ctx-hint[hidden] { display: none; }
+  .lo-ctx-item.lo-ctx-danger { color: var(--aura-color-danger); }
+  .lo-ctx-item.lo-ctx-danger:hover, .lo-ctx-item.lo-ctx-danger:focus-visible { background: color-mix(in srgb, var(--aura-color-danger) 12%, transparent); }
+  .lo-ctx-newtag { display: flex; gap: 4px; }
+  .lo-ctx-input {
+    flex: 1; min-width: 0; height: 26px; padding: 0 6px;
+    background: var(--aura-color-bg); border: 1px solid var(--aura-color-primary); outline: none;
+    color: var(--aura-color-primary); font-family: var(--aura-font-mono); font-size: 0.7rem; letter-spacing: 0.04em;
+    box-shadow: var(--aura-glow-subtle);
   }
-  .lo-ctx-ws:hover {
-    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent);
-    color: var(--aura-color-primary);
+  .lo-ctx-add {
+    height: 26px; padding: 0 10px; background: transparent; border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary);
+    font: inherit; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer;
   }
-  .lo-ctx-ws-slot {
-    color: var(--aura-color-primary);
-    font-weight: 700;
-  }
-  .lo-ctx-ws[data-active="true"] .lo-ctx-active-mark {
-    color: var(--aura-color-primary);
-  }
-  .lo-ctx-active-mark { color: transparent; font-size: 0.7rem; }
-  .lo-ctx-ws-name {
-    text-transform: uppercase;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .lo-ctx-add:hover, .lo-ctx-add:focus-visible { background: var(--aura-color-primary); color: var(--aura-color-bg); outline: none; }
+  .lo-ctx-add:disabled { opacity: 0.4; pointer-events: none; }
+  .lo-ctx-details { display: grid; grid-template-columns: auto 1fr; gap: 6px 10px; margin: 0; padding: 6px 9px 8px; }
+  .lo-ctx-details dt { color: var(--aura-color-text-dim); font-size: 0.6rem; letter-spacing: 0.1em; text-transform: uppercase; padding-top: 2px; }
+  .lo-ctx-details dd { margin: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px; }
+  .lo-ctx-chip { padding: 0 5px; border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary); font-size: 0.58rem; letter-spacing: 0.08em; text-transform: uppercase; }
 </style>
 
 <script>
@@ -412,6 +387,9 @@ import Icon from '../ui/Icon.astro';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
   import { registerUiCommand, registerSnapshotPart } from '../../lib/uiCommands.ts';
   import { computePlacement } from './notifications/placement.ts';
+  import { installLauncherPanel } from '../../lib/launcherPanel.ts';
+  import { refreshCatalog } from '../../lib/appCatalog.ts';
+  import { iconSet } from '../../lib/iconTemplate.ts';
   const keyDispatcher = getKeyDispatcher();
 
   const panel  = document.getElementById('lo-panel') as HTMLElement;
@@ -419,22 +397,39 @@ import Icon from '../ui/Icon.astro';
   const reload = document.getElementById('lo-reload') as HTMLButtonElement;
   const search = document.getElementById('lo-search') as HTMLInputElement;
   const grid   = document.getElementById('lo-grid')   as HTMLElement;
-  const count  = document.getElementById('lo-count')  as HTMLElement;
+  const isOpen = () => panel.getAttribute('aria-hidden') === 'false';
 
-  // Header badge: total tiles, or "shown / total" while the search hides some.
-  function updateCount() {
-    const tiles = grid.querySelectorAll<HTMLElement>('.lo-app');
-    const shown = Array.from(tiles).filter((el) => !el.hidden).length;
-    const filtered = shown !== tiles.length;
-    count.textContent = filtered ? `${shown} / ${tiles.length}` : String(tiles.length);
-    count.dataset['filtered'] = String(filtered);
+  // Launch and close; pages without the in-place launcher (standalone
+  // routes) POST the start and go home.
+  function launch(appId: string, opts?: { workspaceId?: string; newInstance?: boolean }): void {
+    const fn = (window as any).auraLaunchApp;
+    if (typeof fn === 'function') {
+      fn(appId, opts);
+      closePanel();
+    } else {
+      void fetch(`/api/apps/${encodeURIComponent(appId)}/start`, { method: 'POST' }).finally(() => {
+        window.location.href = '/';
+      });
+    }
   }
+
+  const content = installLauncherPanel({
+    panel,
+    grid,
+    search,
+    clear: document.getElementById('lo-search-clear') as HTMLButtonElement,
+    count: document.getElementById('lo-count') as HTMLElement,
+    tagRow: document.getElementById('lo-tags') as HTMLElement,
+    empty: document.getElementById('lo-empty') as HTMLElement,
+    ctx: document.getElementById('lo-ctx') as HTMLElement,
+    icon: iconSet('lo-icons'),
+    launch,
+  });
 
   function openPanel() {
     panel.setAttribute('aria-hidden', 'false');
-    search.value = '';
-    grid.querySelectorAll<HTMLElement>('.lo-app').forEach(el => el.hidden = false);
-    updateCount();
+    // Each open: empty search, menu closed (the tag filter and view stay).
+    content.reset();
     // Touch devices: focus only once the slide-in is over. iPad Safari, given
     // an input focused while its panel was still mid-transform, left the grid
     // ignoring swipes until the box was blurred; the Process Manager, which
@@ -461,7 +456,10 @@ import Icon from '../ui/Icon.astro';
       slideInWait = null;
     };
   }
-  function closePanel() { panel.setAttribute('aria-hidden', 'true'); }
+  function closePanel() {
+    content.closeCtx();
+    panel.setAttribute('aria-hidden', 'true');
+  }
 
   // Keep the panel above the on-screen keyboard. openPanel() focuses the
   // search box, which on a tablet brings the keyboard up over the bottom of
@@ -469,7 +467,7 @@ import Icon from '../ui/Icon.astro';
   function fitAboveKeyboard() {
     // keyboard is 0 below 80 px, so it is always taller than the dock it replaces.
     const { keyboard } = computePlacement(null);
-    if (panel.getAttribute('aria-hidden') === 'false' && keyboard > 0) {
+    if (isOpen() && keyboard > 0) {
       panel.style.setProperty('--lo-kb', `${keyboard}px`);
       panel.dataset['kb'] = 'true';
     } else {
@@ -480,7 +478,7 @@ import Icon from '../ui/Icon.astro';
   window.visualViewport?.addEventListener('scroll', fitAboveKeyboard);
   new MutationObserver(fitAboveKeyboard).observe(panel, { attributes: true, attributeFilter: ['aria-hidden'] });
   // Variant used when the close came from the user dismissing the panel
-  // (✕ button, Esc) — returns keyboard focus to the dock's chrome-nav
+  // (✕ button, Esc): returns keyboard focus to the dock's chrome-nav
   // anchor so arrows continue from a stable spot. Launching an app uses
   // the plain `closePanel()` so the iframe can claim focus instead.
   function closePanelAndReturnFocus() {
@@ -490,7 +488,7 @@ import Icon from '../ui/Icon.astro';
   }
 
   (window as any).auraToggleLauncher = () => {
-    if (panel.getAttribute('aria-hidden') === 'false') closePanel(); else openPanel();
+    if (isOpen()) closePanel(); else openPanel();
   };
   (window as any).auraOpenLauncher  = openPanel;
   claimEarlyClicks('launcher', () => openPanel());
@@ -499,17 +497,18 @@ import Icon from '../ui/Icon.astro';
   close.addEventListener('click', closePanelAndReturnFocus);
 
   // Re-fetch the app list and rebuild the tiles. Deliberately NOT a document
-  // reload: the grid is SSR'd at page load, so an app installed since then is
-  // missing until something re-renders it — and this reaches the same
-  // rebuildGrid() the app:installed/app:removed SSE events use, without
-  // tearing down the desktop, its iframes or any in-page state.
+  // reload: an app installed since the page loaded is missing until something
+  // re-renders it, and this reaches the same refresh the app:installed /
+  // app:removed events use, without tearing down the desktop, its iframes or
+  // any in-page state.
   const RELOAD_TITLE = reload.title;
   reload.addEventListener('click', async () => {
     if (reload.dataset['busy'] === 'true') return;   // ignore double-clicks mid-fetch
     reload.dataset['busy'] = 'true';
     delete reload.dataset['error'];
+    content.closeCtx();
     try {
-      await rebuildGrid();
+      await refreshCatalog();
     } catch (err) {
       // A silent return on a failed refresh is indistinguishable from "this
       // button does nothing", so put the failure on the control itself.
@@ -522,21 +521,16 @@ import Icon from '../ui/Icon.astro';
   });
 
   // Dispatcher: Ctrl+Alt+Space (default) and Ctrl+Alt+C (alt) drop
-  // keyboard focus on the FIRST item of the bottom bar — the narrow `◐`
-  // chip just before the launcher. From there ArrowRight walks the dock
+  // keyboard focus on the FIRST item of the bottom bar: the narrow chip
+  // just before the launcher. From there ArrowRight walks the dock
   // (launcher → PM → app tiles), ArrowUp jumps to the status bar, and
   // Enter activates window-selection mode (handled in Dock.astro).
   //
-  // The combo is the universal "back out to the bar" key — whatever modal
+  // The combo is the universal "back out to the bar" key: whatever modal
   // state is on (launcher panel OR window-selection nav mode), drop it
   // and land focus on the chip so the user has a predictable anchor.
   const focusBarStart = () => {
-    if (panel.getAttribute('aria-hidden') === 'false') closePanel();
-    // Window-selection mode exit: if the dispatcher is currently in Nav
-    // mode (entered via the chip + Enter, or via aura.nav.home), drop
-    // back to App mode so the highlight clears. The chrome chip itself
-    // then gets focused below, giving the user the same end state as
-    // Esc or click-outside.
+    if (isOpen()) closePanel();
     if (keyDispatcher.getMode() === 'nav') keyDispatcher.setMode('app');
     const first = (document.getElementById('dock-nav-entry')
       ?? document.getElementById('dock-launcher-btn')) as HTMLButtonElement | null;
@@ -545,179 +539,34 @@ import Icon from '../ui/Icon.astro';
   keyDispatcher.bind('aura.launcher.toggle',     focusBarStart);
   keyDispatcher.bind('aura.launcher.toggle-alt', focusBarStart);
 
-  // Esc-to-close is a panel-local concern, not an OS action — kept as a
-  // plain DOM listener so it only consumes the keystroke while the
-  // launcher is open. Doesn't fight with `aura.nav.back`.
+  // Esc is a panel-local concern, not an OS action: a plain DOM listener that
+  // only consumes the keystroke while the launcher is open. In order: the
+  // context menu closes (its own handler, when focused), then a typed search
+  // clears, then the panel closes.
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && panel.getAttribute('aria-hidden') === 'false') {
-      e.preventDefault();
-      // Esc closes the context menu first if it's open; otherwise the panel.
-      if (!ctxMenu.hidden) { closeCtxMenu(); return; }
-      closePanelAndReturnFocus();
-    }
-  });
-
-  // ─── Right-click context menu ──────────────────────────────────────────
-  // Two entries:
-  //   • Open                — same as a plain click
-  //   • Open in workspace ▸ — submenu listing every workspace; clicking one
-  //                           switches to that workspace AND launches there.
-  //
-  // The submenu is rebuilt on every open from workspaceClient.getCached() so
-  // it always reflects the user's current workspace list (incl. renames).
-  const ctxMenu    = document.getElementById('lo-ctx')          as HTMLElement;
-  const ctxSubmenu = document.getElementById('lo-ctx-submenu')  as HTMLElement;
-  const ctxOpenInWs = ctxMenu.querySelector<HTMLButtonElement>('[data-action="open-in-ws"]')!;
-  let ctxAppId: string | null = null;
-
-  function openCtxMenu(appId: string, x: number, y: number) {
-    ctxAppId = appId;
-    ctxMenu.hidden = false;
-    ctxMenu.style.left = `${x}px`;
-    ctxMenu.style.top  = `${y}px`;
-    // Position adjust if it would overflow the panel's right/bottom edge.
-    requestAnimationFrame(() => {
-      const r = ctxMenu.getBoundingClientRect();
-      const p = panel.getBoundingClientRect();
-      if (r.right > p.right - 4)  ctxMenu.style.left = `${x - (r.right - (p.right - 4))}px`;
-      if (r.bottom > p.bottom - 4) ctxMenu.style.top = `${y - (r.bottom - (p.bottom - 4))}px`;
-    });
-    // Reset submenu visibility — open closed by default; user clicks/hovers
-    // the parent row to expand.
-    ctxSubmenu.hidden = true;
-    ctxOpenInWs.setAttribute('aria-expanded', 'false');
-  }
-  function closeCtxMenu() {
-    ctxMenu.hidden = true;
-    ctxSubmenu.hidden = true;
-    ctxOpenInWs.setAttribute('aria-expanded', 'false');
-    ctxAppId = null;
-  }
-
-  // Build the workspace submenu on demand. Each row shows the slot number,
-  // the workspace name, and a "●" marker on the currently active one.
-  async function showWorkspaceSubmenu() {
-    const wsClient = await import('../../lib/workspaceClient.ts');
-    const state = wsClient.getCached() ?? (await wsClient.refresh().catch(() => null));
-    if (!state) return;
-    const rows = state.workspaces.map((w, i) => {
-      const active = w.id === state.activeWorkspaceId;
-      return `<button type="button" class="lo-ctx-ws" role="menuitem"
-                      data-ws-id="${escapeAttr(w.id)}" data-active="${active}"
-                      title="Launch in ${escapeAttr(w.name)}">
-        <span class="lo-ctx-ws-slot">${i + 1}</span>
-        <span class="lo-ctx-ws-name">${escapeHtml(w.name)}</span>
-        <span class="lo-ctx-active-mark" aria-hidden="true"><svg class="aura-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/></svg></span>
-      </button>`;
-    }).join('');
-    ctxSubmenu.innerHTML = rows;
-    ctxSubmenu.hidden = false;
-    ctxOpenInWs.setAttribute('aria-expanded', 'true');
-
-    // Edge flip: if the submenu would overflow the panel's right edge, flip
-    // it to the parent's left side instead.
-    requestAnimationFrame(() => {
-      const r = ctxSubmenu.getBoundingClientRect();
-      const p = panel.getBoundingClientRect();
-      ctxSubmenu.dataset['flip'] = r.right > p.right - 4 ? 'left' : '';
-    });
-  }
-  function escapeHtml(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-  function escapeAttr(s: string): string {
-    return escapeHtml(s).replace(/"/g, '&quot;');
-  }
-
-  // Right-click on a tile → open menu. Use clientX/Y relative to the panel
-  // (the panel is fixed-positioned, and the context menu is absolutely-
-  // positioned inside it, so panel-local coords land in the right spot).
-  grid.addEventListener('contextmenu', (e) => {
-    const tile = (e.target as HTMLElement).closest<HTMLElement>('.lo-app');
-    if (!tile) return;
+    if (e.key !== 'Escape' || !isOpen()) return;
     e.preventDefault();
-    const appId = tile.dataset['appId'];
-    if (!appId) return;
-    const p = panel.getBoundingClientRect();
-    openCtxMenu(appId, e.clientX - p.left, e.clientY - p.top);
+    if (content.ctxOpen()) { content.closeCtx(true); return; }
+    if (search.value !== '') { content.filter(''); search.focus(); return; }
+    closePanelAndReturnFocus();
   });
-
-  // "Open" entry: same path as a left click on the tile.
-  // "Open in workspace ▸" entry: build + reveal the submenu.
-  ctxMenu.addEventListener('click', (e) => {
-    const item = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
-    if (!item) return;
-    const action = item.dataset['action'];
-    if (action === 'open') {
-      const id = ctxAppId;
-      closeCtxMenu();
-      if (id) (window as any).auraLaunchApp?.(id);
-      closePanel();
-      return;
-    }
-    if (action === 'open-in-ws') {
-      void showWorkspaceSubmenu();
-      return;
-    }
-  });
-
-  // Workspace-target click inside the submenu.
-  ctxSubmenu.addEventListener('click', (e) => {
-    const row = (e.target as HTMLElement).closest<HTMLElement>('.lo-ctx-ws');
-    const wsId = row?.dataset['wsId'];
-    if (!wsId || !ctxAppId) return;
-    const appId = ctxAppId;
-    closeCtxMenu();
-    (window as any).auraLaunchApp?.(appId, { workspaceId: wsId });
-    closePanel();
-  });
-
-  // Click anywhere outside the menu (including a different tile) dismisses.
-  panel.addEventListener('click', (e) => {
-    if (ctxMenu.hidden) return;
-    if (ctxMenu.contains(e.target as Node)) return;
-    closeCtxMenu();
-  });
-  // Suppress the browser's native context menu on rest of the panel so
-  // right-clicking outside a tile doesn't show the OS menu inside our chrome.
+  // No browser menu inside the panel chrome (tiles and tags have their own).
   panel.addEventListener('contextmenu', (e) => {
-    if ((e.target as HTMLElement).closest('.lo-app')) return; // tile handler runs
+    if ((e.target as HTMLElement).closest('.lo-tile, .lo-tag, .lo-ctx, input')) return;
     e.preventDefault();
-    closeCtxMenu();
   });
 
   /**
-   * Filter the grid to tiles whose name or id contains `q`, mirroring `q`
-   * into the search box. One function for the box's own keystrokes and for
-   * the shell MCP's search_launcher, so an agent typing into the launcher
-   * looks exactly like a human doing it. Returns what is left visible.
+   * Filter the grid by `q` (fuzzy over name, id and tags), mirroring `q` into
+   * the search box. One function for the box's own keystrokes and for the
+   * shell MCP's search_launcher, so an agent typing into the launcher looks
+   * exactly like a human doing it. Returns what is left visible.
    */
-  function applyLauncherFilter(q: string): Array<{ appId: string; name: string }> {
-    if (search.value !== q) search.value = q;
-    const needle = q.trim().toLowerCase();
-    const matches: Array<{ appId: string; name: string }> = [];
-    grid.querySelectorAll<HTMLElement>('.lo-app').forEach(el => {
-      const name = el.querySelector('.lo-app-name')?.textContent ?? '';
-      const id   = el.dataset['appId'] ?? '';
-      el.hidden = needle !== '' && !name.toLowerCase().includes(needle) && !id.toLowerCase().includes(needle);
-      if (!el.hidden) matches.push({ appId: id, name });
-    });
-    updateCount();
-    // If the user was on a tile that just got filtered out, leave focus on
-    // the search field — they're mid-typing. Don't auto-jump back into the
-    // grid; that would steal their cursor.
-    const focused = document.activeElement as HTMLElement | null;
-    if (focused && focused.classList.contains('lo-app') && focused.hidden) {
-      search.focus();
-    }
-    return matches;
-  }
-  search.addEventListener('input', () => { applyLauncherFilter(search.value); });
+  const applyLauncherFilter = (q: string) => content.filter(q);
   (window as any).auraLauncherSearch = applyLauncherFilter;
 
-  const isOpen = () => panel.getAttribute('aria-hidden') === 'false';
   registerUiCommand('openLauncher', ({ query }) => {
-    openPanel();   // clears the box — so the filter goes on after
+    openPanel();   // clears the box, so the filter goes on after
     const q = typeof query === 'string' ? query : '';
     return { open: true, query: q, ...(q ? { matches: applyLauncherFilter(q) } : {}) };
   });
@@ -729,99 +578,24 @@ import Icon from '../ui/Icon.astro';
   });
   registerSnapshotPart('launcher', () => ({ open: isOpen(), query: search.value }));
 
-  grid.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-app-id]');
-    const appId = btn?.dataset['appId'];
-    if (!appId) return;
-    const launch = (window as any).auraLaunchApp;
-    if (typeof launch === 'function') {
-      launch(appId);
-      closePanel();
-    } else {
-      // Fallback for pages that don't define the rich in-place launcher
-      // (e.g. standalone routes). POST the start, then go home.
-      void fetch(`/api/apps/${appId}/start`, { method: 'POST' }).finally(() => {
-        window.location.href = '/';
-      });
-    }
-  });
-
-  // ─── Keyboard navigation ───────────────────────────────────────────────
-  // Search input + grid form a single composer:
-  //   • Type to filter, ArrowDown / Enter inside the search field moves
-  //     focus down to the first visible app (then arrow + Enter to pick).
-  //     `Enter` doesn't directly launch — it's the "commit search, start
-  //     navigating" gesture; the user can still launch from the search
-  //     field via Ctrl+Enter.
-  //   • Inside the grid: Arrow keys move focus geometrically (Left/Right
-  //     within a row, Up/Down across rows). Enter on a focused tile
-  //     fires its native click (the browser does this for us via
-  //     <button> semantics).
-  //   • ArrowUp from the first row returns focus to the search input.
-  function visibleTiles(): HTMLElement[] {
-    return Array.from(grid.querySelectorAll<HTMLElement>('.lo-app'))
-      .filter((el) => !el.hidden && el.dataset['enabled'] !== 'false');
-  }
-  function focusFirstTile(): boolean {
-    const t = visibleTiles()[0];
-    if (!t) return false;
-    t.focus();
-    return true;
-  }
-  // Geometric next-tile-in-direction. Uses bounding rects so the user's
-  // actual visual layout is what we navigate, not a hardcoded column count
-  // (the grid is `auto-fill, minmax(96px, 1fr)` so columns vary by panel
-  // width). For Left/Right we prefer same-row neighbours; for Up/Down we
-  // pick the nearest tile on the prev/next row, biased to similar X.
-  function nextTile(current: HTMLElement, dir: 'up' | 'down' | 'left' | 'right'): HTMLElement | null {
-    const tiles = visibleTiles();
-    if (tiles.length === 0) return null;
-    const cur = current.getBoundingClientRect();
-    const cx  = cur.left + cur.width  / 2;
-    const cy  = cur.top  + cur.height / 2;
-    // Row tolerance: half the tile height. Anything whose center Y is
-    // within that of the current tile is "same row".
-    const rowTol = cur.height / 2;
-    let best: HTMLElement | null = null;
-    let bestCost = Infinity;
-    for (const t of tiles) {
-      if (t === current) continue;
-      const r = t.getBoundingClientRect();
-      const tx = r.left + r.width  / 2;
-      const ty = r.top  + r.height / 2;
-      const dx = tx - cx;
-      const dy = ty - cy;
-      let cost = Infinity;
-      if (dir === 'left'  && dx < 0 && Math.abs(dy) <= rowTol)  cost = -dx + Math.abs(dy) * 4;
-      if (dir === 'right' && dx > 0 && Math.abs(dy) <= rowTol)  cost =  dx + Math.abs(dy) * 4;
-      if (dir === 'up'    && dy < -rowTol)                       cost = -dy + Math.abs(dx) * 2;
-      if (dir === 'down'  && dy >  rowTol)                       cost =  dy + Math.abs(dx) * 2;
-      if (cost < bestCost) { bestCost = cost; best = t; }
-    }
-    return best;
-  }
-
+  // ─── Keyboard: search box and close button ─────────────────────────────
   // Vertical focus chain (top → bottom): close button → search → first tile.
-  // The two non-grid stops are the close button (header) and the search
-  // input (under the header); ArrowUp/Down on either jumps along the chain
-  // so a user can reach Close without taking their hands off the arrows.
-  //
-  //   • Search:  ArrowDown → first tile.  ArrowUp → close button.  Enter → first tile.
-  //   • Close:   ArrowDown → search input.  ArrowUp → no-op (top of chain).
-  //   • Grid:    ArrowUp from top row → search input.  (See grid handler.)
+  //   • Search:  ArrowDown / Enter → first tile.  ArrowUp → close button.
+  //              Ctrl+Enter launches the first match directly.
+  //   • Close:   ArrowDown → search input.
+  //   • Grid:    arrows move between tiles; ArrowUp from the top row → search
+  //              (lib/launcherPanel.ts).
   search.addEventListener('keydown', (e) => {
-    // Ctrl+Enter: skip the focus step and launch the first match directly.
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      const first = visibleTiles()[0];
-      const appId = first?.dataset['appId'];
+      const appId = content.tiles()[0]?.closest<HTMLElement>('[data-app-id]')?.dataset['appId'];
       if (!appId) return;
-      const launch = (window as any).auraLaunchApp;
-      if (typeof launch === 'function') { launch(appId); closePanel(); }
+      launch(appId);
       e.preventDefault(); e.stopPropagation();
       return;
     }
     if (e.key === 'Enter' || e.key === 'ArrowDown') {
-      if (focusFirstTile()) { e.preventDefault(); e.stopPropagation(); }
+      const first = content.tiles()[0];
+      if (first) { first.focus(); e.preventDefault(); e.stopPropagation(); }
       return;
     }
     if (e.key === 'ArrowUp') {
@@ -829,103 +603,12 @@ import Icon from '../ui/Icon.astro';
       e.preventDefault(); e.stopPropagation();
     }
   });
-  // Close button: ArrowDown drops back into the search field, Enter (native
-  // button click) actually closes the panel.
   close.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') {
       search.focus(); search.select();
       e.preventDefault(); e.stopPropagation();
     }
   });
-
-  // Grid-level keydown: arrow keys move geometric focus; Enter falls
-  // through to native button click; ArrowUp from the top row returns
-  // to the search input.
-  grid.addEventListener('keydown', (e) => {
-    const current = (e.target as HTMLElement).closest<HTMLElement>('.lo-app');
-    if (!current) return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      const dirMap: Record<string, 'left' | 'right' | 'up' | 'down'> = {
-        ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
-      };
-      const next = nextTile(current, dirMap[e.key]!);
-      if (next) { next.focus(); e.preventDefault(); e.stopPropagation(); }
-      else if (e.key === 'ArrowUp') {
-        // Top row, going further up → back to the search field.
-        search.focus();
-        search.select();
-        e.preventDefault(); e.stopPropagation();
-      }
-    }
-  });
-
-  // ─── Live enable/disable + install/remove updates ─────────────────────────
-  // Two cases the launcher reacts to:
-  //   • app:enabledChanged — flip data-enabled on the tile in place (CSS does
-  //     the rest). No re-fetch needed since the tile already exists in SSR
-  //     (we ship every installed app, not just enabled ones).
-  //   • app:installed / app:removed — re-fetch /api/apps and rebuild the
-  //     grid. Cheap (~5 KB), simpler than reasoning about insertion order.
-  // Transport is socket.io via osEvents (same channel the desktop already
-  // uses for app:* / activity:* / workspaces:* updates).
-  import('../../lib/osEvents.ts').then(({ osEvents }) => {
-    osEvents.subscribe(['app:enabledChanged', 'app:installed', 'app:removed'], (ev: any) => {
-      if (ev.type === 'app:enabledChanged' && typeof ev.appId === 'string' && typeof ev.enabled === 'boolean') {
-        const tile = grid.querySelector<HTMLElement>(`.lo-app[data-app-id="${CSS.escape(ev.appId)}"]`);
-        if (tile) tile.dataset['enabled'] = String(ev.enabled);
-        return;
-      }
-      if (ev.type === 'app:installed' || ev.type === 'app:removed') {
-        // Background refresh — a network blip just leaves the current grid
-        // alone; the next install/remove event retries.
-        void rebuildGrid().catch((err) => console.warn(`[launcher] grid rebuild failed: ${err.message}`));
-      }
-    });
-  });
-
-  /**
-   * Reload the launcher tiles from /api/apps. Only used on install/remove
-   * (the much rarer event) — enable/disable just flips an attribute above.
-   */
-  async function rebuildGrid(): Promise<void> {
-    const r = await fetch('/api/apps');
-    if (!r.ok) throw new Error(`/api/apps returned ${r.status}`);
-    const apps = (await r.json() as Array<{
-      manifest: { id: string; name: string; icon?: string; componentType?: 'activity' | 'service' };
-      enabled: boolean;
-    }>)
-      // Services are headless — see the SSR filter at the top of this
-      // file for the rationale.
-      .filter((a) => a.manifest.componentType !== 'service');
-    // Sort by name to match the SSR ordering (alphabetical via Object key
-    // iteration order; getManifests doesn't guarantee, but that's close).
-    apps.sort((a, b) => a.manifest.name.localeCompare(b.manifest.name));
-    // Manifest names and icons are app-supplied: text nodes, never markup.
-    grid.replaceChildren(...apps.map((a) => {
-      const m = a.manifest;
-      const glyph = (m.icon ?? m.name.charAt(0)).toUpperCase();
-      const btn = document.createElement('button');
-      btn.className = 'lo-app';
-      btn.dataset['appId'] = m.id;
-      btn.dataset['enabled'] = String(a.enabled);
-      btn.title = m.name;
-      const span = (cls: string, text: string) => {
-        const el = document.createElement('span');
-        el.className = cls;
-        el.textContent = text;
-        return el;
-      };
-      const initial = span('lo-app-initial', glyph);
-      initial.dataset['len'] = String(glyph.length);
-      btn.append(initial, span('lo-app-name', m.name), span('lo-app-id', m.id));
-      return btn;
-    }));
-    // The rebuild replaces every tile, so the `hidden` flags the search box
-    // had set are gone — re-apply the current query or a filtered grid comes
-    // back showing everything.
-    if (search.value.trim() !== '') applyLauncherFilter(search.value);
-    else updateCount();
-  }
 
   // Boot stage 2: this bar's triggers work from here on.
   markBarReady('launcher');

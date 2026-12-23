@@ -45,13 +45,14 @@ const session = sessionBootInfo();
 // `/api/kv/os/<pref>` serves the browser, else the shared one from before the move.
 const kv = sharedKv();
 const userId = (await requestUserId(Astro.request)) ?? localOwnerId();
-// `dock-pins` (D4) is a core USER_PREF_KEY; typed through the parameter until
-// the shell type-checks against a core build that has it.
-const prefKey = (k: 'dock-pins') => k as Parameters<typeof readUserPrefValue>[2];
-const [mruMap, workspacesEntry, storedPins] = await Promise.all([
+// `dock-pins` and `launcher-tags` (D4) are core USER_PREF_KEYS; typed through
+// the parameter until the shell type-checks against a core build that has them.
+const prefKey = (k: 'dock-pins' | 'launcher-tags') => k as Parameters<typeof readUserPrefValue>[2];
+const [mruMap, workspacesEntry, storedPins, launcherTags] = await Promise.all([
   readUserPrefValue<Record<string, number>>(kv, userId, 'app-mru').then((v) => v ?? {}).catch(() => ({} as Record<string, number>)),
   readUserPref<WorkspaceState>(kv, userId, 'workspaces').catch(() => null),
   readUserPrefValue<unknown>(kv, userId, prefKey('dock-pins')).catch(() => null),
+  readUserPrefValue<unknown>(kv, userId, prefKey('launcher-tags')).catch(() => null),
 ]);
 const storedWorkspaces = workspacesEntry?.value ?? null;
 // First run (no `dock-pins` yet): the pins start as the top MRU apps, what the
@@ -244,7 +245,7 @@ const ssrSlots = ssrVisibleViews.map((v) => {
 });
 const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:none; position:absolute; inset:0;';
 ---
-<OSLayout dock={dockBoot}>
+<OSLayout dock={dockBoot} launcherTags={{ value: launcherTags, userId }}>
   <div id="desktop-content">
     <div id="static-layout">
       {ssrPlaced.length === 0 && <LayoutManager views={[]} strategyId={active.layoutId} layoutState={active.layoutState} />}

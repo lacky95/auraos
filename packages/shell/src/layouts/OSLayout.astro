@@ -27,8 +27,10 @@ import { sharedKv } from '../lib/sharedKv';
 interface Props {
   /** The dock's pins and recency (pages/index.astro reads them with the other prefs). */
   dock?: DockBoot;
+  /** The user's launcher tags (pref `launcher-tags`), for the launcher. */
+  launcherTags?: { value: unknown; userId: string | null };
 }
-const { dock } = Astro.props;
+const { dock, launcherTags } = Astro.props;
 
 // SSR theme load now goes through the OS KV (Redis) directly — no app
 // dependency. `bootstrapKv()` ensures `os/theme` exists before this SSR
@@ -546,7 +548,7 @@ const activeThemeId   = activeTheme.id;
     position:fixed isn't subject to any potential ancestor stacking context
     or overflow:auto clipping from #dock / #os-root.
   -->
-  <LauncherOverlay />
+  <LauncherOverlay tags={launcherTags} />
   <!--
     Notification list (drop-up / phone sheet, z 1060) and pop-ups (z 1070),
     at body root like the launcher — outside #os-root's grid. Both attach to
