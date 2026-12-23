@@ -68,8 +68,10 @@ export const OVERLAY_SELECTORS: ReadonlyArray<{ name: string; selector: string }
   { name: 'processManager', selector: '#pm-panel[aria-hidden="false"]' },
   { name: 'lockscreen',     selector: '#lockscreen[aria-hidden="false"]' },
   { name: 'dialog',         selector: '[role="dialog"][data-state="open"]' },
-  { name: 'workspaces',     selector: '#ws-bundle[data-open="true"] #ws-content' },
+  { name: 'workspaces',     selector: '#ws-menu:not([hidden])' },
   { name: 'workspaceMenu',  selector: '#ws-ctx:not([hidden])' },
+  { name: 'layoutMenu',     selector: '#layout-menu:not([hidden])' },
+  { name: 'userMenu',       selector: '#user-menu:not([hidden])' },
   // Notification dialogues (phase 4): window overlay panel / blocking cover,
   // floating panel / phone sheet / full view, AuraOS desktop decision.
   { name: 'notificationDialog', selector: '.aura-dlg[data-open="true"]' },
