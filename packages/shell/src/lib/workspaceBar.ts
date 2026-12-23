@@ -152,8 +152,11 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
   // Right after load the bar is still settling (viewport zoom, fonts, fits):
   // a smooth scroll started then gets cut off by the next fit. Until this
   // passes, reveals are instant and repeat after each fit and strip resize.
-  const settleUntil = performance.now() + 2000;
+  // Opening the dropdown starts a short window too: in the mini bar the strip
+  // is in there and only gets its size once the menu shows.
+  let settleUntil = performance.now() + 2000;
   const settling = (): boolean => performance.now() < settleUntil;
+  const settleFor = (ms: number): void => { settleUntil = Math.max(settleUntil, performance.now() + ms); };
 
   function revealActive(smooth: boolean): void {
     if (stripTouching) return;
@@ -343,6 +346,7 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
       clearPeek();
       renderWsList();
       // In the mini bar the strip is in here: it could not scroll while hidden.
+      settleFor(600);
       requestAnimationFrame(() => { updateStripEdges(); revealActive(false); });
     },
     onClose: () => { cancelEdit(); clearPeek(); },
