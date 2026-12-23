@@ -70,3 +70,73 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 
 .glow-text { text-shadow: var(--aura-glow-primary); }
 .glow-border { box-shadow: var(--aura-glow-subtle); border: var(--aura-border); }
+
+/* ── Shell chrome primitives (top bar, dock, launcher, process manager) ──
+ * Shared by the bars and panels so their buttons and menus look alike.
+ * Rows are built at runtime, so these are plain global classes. */
+
+/* Square 22px controls; a .tb-group joins them like a segmented control. */
+.tb-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 22px; height: 22px; padding: 0; line-height: 1;
+  background: transparent; border: var(--aura-border); color: var(--aura-color-text-dim);
+  font-family: var(--aura-font-mono); font-size: 0.85rem; cursor: pointer;
+  transition: color 0.1s, border-color 0.1s, background 0.1s, box-shadow 0.1s;
+}
+.tb-btn:hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
+.tb-btn:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
+.tb-btn[aria-expanded="true"], .tb-btn[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+.tb-btn-text { width: auto; min-width: 44px; padding: 0 8px; font-size: 0.65rem; letter-spacing: 0.06em; color: var(--aura-color-text); }
+.tb-group { display: inline-flex; align-items: center; border: var(--aura-border); }
+.tb-group > .tb-btn { border: none; }
+.tb-group > * + * { border-left: var(--aura-border) !important; }
+
+/* Menus and context menus. Placement is the owner's job (body-local px). */
+.tb-menu {
+  position: absolute; z-index: 1100; min-width: 200px; max-width: min(320px, calc(100% - 16px));
+  display: flex; flex-direction: column; padding: 4px;
+  background: var(--aura-color-surface); border: var(--aura-border); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-family: var(--aura-font-mono); font-size: var(--aura-font-size-xs); letter-spacing: 0.06em; text-transform: uppercase;
+  color: var(--aura-color-text);
+  overflow-y: auto; overscroll-behavior: contain;
+  animation: tb-menu-in 0.12s ease-out;
+}
+.tb-menu[hidden] { display: none; }
+@keyframes tb-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .tb-menu { animation: none; } }
+.tb-menu-head {
+  padding: 4px 8px 6px; margin-bottom: 4px; border-bottom: var(--aura-border);
+  color: var(--aura-color-text-dim); font-size: 0.58rem; letter-spacing: 0.12em;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tb-menu-list { display: flex; flex-direction: column; }
+.tb-menu-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 4px 8px;
+  background: transparent; border: 1px solid transparent; color: var(--aura-color-text);
+  font: inherit; letter-spacing: inherit; text-transform: inherit; text-align: left; cursor: pointer;
+}
+.tb-menu-item > svg { color: var(--aura-color-text-dim); flex-shrink: 0; }
+.tb-menu-item > span:not(.tb-menu-chev):not(.tb-menu-tag) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tb-menu-item:hover, .tb-menu-item:focus-visible, .tb-menu-item[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); color: var(--aura-color-primary); outline: none;
+}
+.tb-menu-item:is(:hover, :focus-visible) > svg { color: var(--aura-color-primary); }
+.tb-menu-item[aria-checked="true"], .tb-menu-item[aria-checked="true"] > svg { color: var(--aura-color-primary); }
+.tb-menu-item:disabled { opacity: 0.35; pointer-events: none; }
+.tb-menu-chev { display: inline-flex; color: var(--aura-color-text-dim); transition: transform 0.1s; }
+.tb-menu-item[aria-expanded="true"] .tb-menu-chev { transform: rotate(90deg); }
+.tb-menu-tag { font-size: 0.5rem; padding: 0 4px; border: var(--aura-border); color: var(--aura-color-text-dim); }
+.tb-danger:is(:hover, :focus-visible), .tb-danger[aria-expanded="true"] {
+  color: var(--aura-color-danger); background: color-mix(in srgb, var(--aura-color-danger) 12%, transparent);
+}
+
+/* An app with a running instance: the process manager button's dot, on the
+ * icon's top-left corner. Set data-running="true" on the tile. */
+[data-running="true"] > .app-run-dot { display: block; }
+.app-run-dot {
+  display: none; position: absolute; top: 4px; left: 4px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--aura-color-primary); box-shadow: var(--aura-glow-primary); pointer-events: none;
+  animation: app-run-pulse 1.6s ease-in-out infinite;
+}
+@keyframes app-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .app-run-dot { animation: none; } }
