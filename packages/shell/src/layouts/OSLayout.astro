@@ -20,16 +20,15 @@ import DeveloperModeBadge from '../components/shell/DeveloperModeBadge.astro';
 import AccessModeWarning from '../components/shell/AccessModeWarning.astro';
 import { ThemeManager, readUserPrefValue } from '@aura/core';
 import { localOwnerId, requestUserId } from '../lib/userContext';
-import type { AppManifest, ColorMode } from '@aura/core';
+import type { ColorMode } from '@aura/core';
+import type { DockBoot } from '../lib/dockPins';
 import { sharedKv } from '../lib/sharedKv';
 
 interface Props {
-  pinnedApps?: AppManifest[];
-  /** Per-app enable/disable map. Threaded down to the Dock so its tiles can
-   *  carry `data-enabled` for the live SSE-driven toggle. */
-  enabledMap?: Record<string, boolean>;
+  /** The dock's pins and recency (pages/index.astro reads them with the other prefs). */
+  dock?: DockBoot;
 }
-const { pinnedApps = [], enabledMap = {} } = Astro.props;
+const { dock } = Astro.props;
 
 // SSR theme load now goes through the OS KV (Redis) directly — no app
 // dependency. `bootstrapKv()` ensures `os/theme` exists before this SSR
@@ -540,7 +539,7 @@ const activeThemeId   = activeTheme.id;
     <main id="desktop">
       <slot />
     </main>
-    <Dock apps={pinnedApps} enabledMap={enabledMap} />
+    <Dock boot={dock} />
   </div>
   <!--
     LauncherOverlay mounted at body root (not inside the dock) so its

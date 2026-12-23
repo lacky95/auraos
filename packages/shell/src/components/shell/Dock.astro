@@ -1,45 +1,51 @@
 ---
-import type { AppManifest } from '@aura/core';
+import { getAppManager } from '@aura/core';
+import { escapeJsonForScript } from '@aura/ui/lib/utils';
 import ProcessManager from './ProcessManager.astro';
 import Icon from '../ui/Icon.astro';
 import NotificationButton from './notifications/NotificationButton.astro';
 import KeyboardButton from './keyboard/KeyboardButton.astro';
+import { catalogEntry, type CatalogApp } from '../../lib/catalogEntry';
+import { RECENT_MAX, type DockBoot } from '../../lib/dockPins';
 
 interface Props {
-  apps: AppManifest[];
-  /** `{ appId → enabled }`. Disabled tiles are hidden via CSS and live-flipped
-   *  through the SSE handler at the end of this file. */
-  enabledMap?: Record<string, boolean>;
+  /** Pins, recency and the user (pages/index.astro via OSLayout). */
+  boot?: DockBoot;
 }
-const { apps, enabledMap = {} } = Astro.props;
+const boot: DockBoot = Astro.props.boot ?? { pins: [], seeded: false, mru: {}, userId: null };
+// First paint: the pins, then the recent apps (lib/dockPins.ts rules), names
+// on. The script re-renders at once with the fit cascade (lib/dockBar.ts).
+const mgr = getAppManager();
+const enabledMap = mgr.getEnabledState();
+const byId = new Map<string, CatalogApp>();
+for (const m of mgr.getManifests()) {
+  const e = catalogEntry(m, enabledMap[m.id] !== false);
+  if (e?.enabled) byId.set(e.id, e);
+}
+const pinned = boot.pins.filter((id) => byId.has(id)).map((id) => byId.get(id)!);
+const recent = Object.entries(boot.mru)
+  .filter(([id, at]) => at > 0 && byId.has(id) && !boot.pins.includes(id))
+  .sort((a, b) => b[1] - a[1])
+  .slice(0, RECENT_MAX)
+  .map(([id]) => byId.get(id)!);
+const tiles = [...pinned.map((a) => ({ a, kind: 'pinned' as const })), ...recent.map((a) => ({ a, kind: 'recent' as const }))];
+// Icons the script builds menus with (lib/iconTemplate.ts).
+const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-right', 'history'];
 ---
 <nav id="dock">
   <!--
     Keyboard-nav entry point. Ctrl+Alt+Space focuses this button so the
-    user can arrow-walk the chrome from a stable anchor. Visually a thin
-    "half-width" pill before the main app launcher — narrow on purpose so
-    it doesn't fight the launcher for prominence.
+    user can arrow-walk the chrome from a stable anchor. Lock moved to the
+    user menu (D3); the keymap lock is unchanged.
   -->
-  <div class="nav-entry-stack">
-    <!-- Void button: keyboard/joystick entry point (top half). -->
-    <button
-      id="dock-nav-entry"
-      type="button"
-      class="nav-entry-btn"
-      aria-label="Void"
-      title="Void · Window selection (Enter) · Ctrl+Alt+Space focuses this">
-      <span class="nav-entry-icon" aria-hidden="true"><Icon name="circle-dot" /></span>
-    </button>
-    <!-- Lock button (bottom half). -->
-    <button
-      id="dock-lock-btn"
-      type="button"
-      class="nav-entry-btn"
-      aria-label="Lock screen"
-      title="Lock screen">
-      <span class="nav-entry-icon" aria-hidden="true"><Icon name="lock" /></span>
-    </button>
-  </div>
+  <button
+    id="dock-nav-entry"
+    type="button"
+    class="nav-entry-btn"
+    aria-label="Void"
+    title="Void · Window selection (Enter) · Ctrl+Alt+Space focuses this">
+    <span class="nav-entry-icon" aria-hidden="true"><Icon name="circle-dot" /></span>
+  </button>
   <button
     id="dock-launcher-btn"
     type="button"
@@ -50,66 +56,46 @@ const { apps, enabledMap = {} } = Astro.props;
   </button>
   <ProcessManager />
   <div class="separator"></div>
-  <div id="dock-items" class="dock-items">
-    {apps.map(app => {
-      const glyph = (app.icon ?? app.name.charAt(0)).toUpperCase();
-      const enabled = enabledMap[app.id] !== false;
-      return (
-        <button
-          class="dock-item"
-          data-app-id={app.id}
-          data-enabled={String(enabled)}
-          title={app.name}
-          onclick={`window.auraLaunchApp('${app.id}')`}
-        >
-          <span class="app-initial" data-len={glyph.length}>{glyph}</span>
-          <span class="app-label">{app.name}</span>
-        </button>
-      );
-    })}
-  </div>
-
   <!--
-    Overflow button + dropup popup. Hidden by default; shown by the
-    ResizeObserver in the script below when the dock is too narrow to
-    fit every tile. The dropup opens UP (since the dock is at the
-    bottom) and lists the tiles that didn't fit. When the dock is so
-    narrow that only one tile would be visible (or zero), every tile
-    collapses into the dropup so the layout never lands on a single
-    awkward visible tile.
+    Pinned apps, the +N tile, then recently used apps. Rebuilt by
+    lib/dockBar.ts (fit cascade, menus, drag reorder); these SSR tiles are
+    the first paint only.
   -->
-  <button
-    id="dock-overflow-btn"
-    type="button"
-    class="dock-overflow-btn"
-    title="More apps"
-    aria-haspopup="menu"
-    aria-expanded="false"
-    hidden
-  >
-    <span class="dock-overflow-icon" aria-hidden="true"><Icon name="ellipsis" /></span>
-  </button>
-  <div id="dock-overflow-menu" class="dock-overflow-menu" role="menu" hidden></div>
+  <div id="dock-items" class="dock-items" data-compact="false">
+    {tiles.map(({ a, kind }) => (
+      <button
+        type="button"
+        class="dock-item"
+        data-app-id={a.id}
+        data-kind={kind}
+        title={`${a.name} · ${kind === 'pinned' ? 'Pinned' : 'Recently used'}`}
+      >
+        <span class="app-run-dot" aria-hidden="true"></span>
+        <span class="app-initial" data-len={a.glyph.length}>{a.glyph}</span>
+        <span class="app-label">{a.name}</span>
+      </button>
+    ))}
+  </div>
   <!--
     Notification bell, far right (margin-left: auto). Not a .dock-item, so
-    fitDockItems never folds it into the overflow menu; it only steps its
-    size tier down (wide → compact, data-dock-tiers) before any
-    app tile is folded. It registers the
-    'notifications' shell anchor; the list and pop-ups live in
+    the fit never folds it into +N; it only steps its size tier down (wide →
+    compact, data-dock-tiers) before any app tile goes (lib/dockFit.ts). It
+    registers the 'notifications' shell anchor; the list and pop-ups live in
     notifications/NotificationCenter + NotificationToasts (OSLayout).
   -->
   <NotificationButton />
   <!-- Virtual keyboard toggle: rightmost, just right of the bell. -->
   <KeyboardButton />
+  <script type="application/json" id="dock-state" set:html={escapeJsonForScript(boot)}></script>
+  <template id="dock-icons">{ICONS.map((n) => <span data-icon={n}><Icon name={n} /></span>)}</template>
 </nav>
 
 <style is:global>
-  /* All selectors are either id-anchored (#dock), dock-* prefixed, or
-     nested under a specific parent — because dock-item tiles are rebuilt
-     via document.createElement in the MRU/install SSE handler and those
-     elements don't carry Astro's data-astro-cid-* scope attribute, so a
-     scoped style block would leave them unstyled. Same rationale as the
-     is:global block in ProcessManager.astro. */
+  /* Global: the tiles, the +N drop-up, the menus, the name hint and the drag
+     copy are built at runtime (lib/dockBar.ts) and never carry Astro's
+     data-astro-cid-* scope attribute. All selectors are #dock-anchored or
+     dock-* / dmm-* prefixed. The drop-up's tiles reuse the launcher's global
+     .lo-app classes (LauncherOverlay.astro), so both look alike. */
   #dock {
     display: flex;
     align-items: center;
@@ -118,30 +104,18 @@ const { apps, enabledMap = {} } = Astro.props;
     height: var(--aura-dock-height);
     background: var(--aura-color-surface);
     border-top: var(--aura-border);
-    /* Responsive overflow: when there isn't room for every pinned-app tile
-       the JS `fitDockItems()` at the end of this file hides them from the
-       right edge inward (data-hidden="true"). `overflow: hidden` is the
-       safety net for the half-frame before that fit pass runs — we never
-       want a scrollbar in the dock. */
+    /* The fit cascade (lib/dockFit.ts) keeps the content inside; this is the
+       safety net for the frame before it runs. Never a scrollbar. */
     overflow: hidden;
   }
 
-  /* Void + Lock stacked vertically: together they fill the old 22×44 chip. */
-  .nav-entry-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    width: 22px;
-    height: 44px;
-    flex-shrink: 0;
-  }
+  /* Void: the keyboard / joystick entry point, the launcher's height. */
   .nav-entry-btn {
     display: flex;
     align-items: center;
     justify-content: center;
-    /* Half the launcher-btn width (44 / 2); each half of the stack. */
     width: 22px;
-    height: 21px;
+    height: 44px;
     color: var(--aura-color-text-dim);
     font-size: 0.9rem;
     border: var(--aura-border);
@@ -220,47 +194,65 @@ const { apps, enabledMap = {} } = Astro.props;
     flex-shrink: 0;
   }
 
+  /* ── App tiles ──
+   * Pinned and recently used share the tile; the look tells them apart.
+   * Pinned: solid frame with an accent foot. Recent: dashed, quieter. */
+  .dock-items {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    /* Natural width (no shrink, no clip): the fit measures #dock's overflow. */
+    flex-shrink: 0;
+    touch-action: pan-x;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
   .dock-item {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 2px;
+    height: 44px;
     padding: 4px 14px;
+    min-width: 56px;
+    flex-shrink: 0;
     background: transparent;
     border: var(--aura-border);
     color: var(--aura-color-text);
     cursor: pointer;
     font-family: var(--aura-font-mono);
     font-size: var(--aura-font-size-xs);
-    min-width: 56px;
+    line-height: 1.5;
     transition: box-shadow 0.1s;
-  }
-  .dock-item:hover,
-  .dock-item:focus,
-  .dock-item:focus-visible {
-    box-shadow: var(--aura-glow-primary); color: var(--aura-color-primary); outline: none;
   }
   .dock-item:focus-visible {
     box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-primary);
+    color: var(--aura-color-primary);
+    outline: none;
   }
-  /* Disabled apps disappear from the dock (Android-style "hide on disable").
-     The data-enabled attr is set at SSR + flipped live by the SSE handler
-     at the end of this file. */
-  .dock-item[data-enabled="false"] { display: none; }
-  /* Responsive trimming. Tiles that don't fit the dock width are flagged
-     `data-hidden="true"` by `fitDockItems()` (bottom of this file) and
-     hidden via CSS. We hide from the rightmost pinned tile inwards so
-     the most-recently-used apps stay visible. */
-  .dock-item[data-hidden="true"] { display: none; }
-
+  .dock-item[data-kind="pinned"] {
+    border-color: color-mix(in srgb, var(--aura-color-primary) 35%, var(--aura-color-border));
+    box-shadow: inset 0 -2px 0 var(--aura-color-primary);
+  }
+  .dock-item[data-kind="recent"] {
+    border-style: dashed;
+    color: color-mix(in srgb, var(--aura-color-text) 70%, var(--aura-color-text-dim));
+  }
+  .dock-item[data-kind="recent"] .app-initial { opacity: 0.75; }
+  /* Hover for mouse and pen only: a finger's tap leaves no hover look. */
+  html:not([data-pointer="touch"]) .dock-item:hover { box-shadow: var(--aura-glow-primary); color: var(--aura-color-primary); }
+  html:not([data-pointer="touch"]) .dock-item[data-kind="pinned"]:hover { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
+  html:not([data-pointer="touch"]) .dock-item[data-kind="recent"]:hover { border-style: solid; }
+  html:not([data-pointer="touch"]) .dock-item[data-kind="recent"]:hover .app-initial { opacity: 1; }
   .dock-item .app-initial {
-    /* Uniform size across 1/2/3-char glyphs; sized to fit "SET" in the dock tile. */
     font-size: 0.7rem;
     letter-spacing: 0.04em;
     color: var(--aura-color-primary);
     font-weight: 500;
   }
-
   .dock-item .app-label {
     font-size: var(--aura-font-size-xs);
     text-transform: uppercase;
@@ -270,122 +262,99 @@ const { apps, enabledMap = {} } = Astro.props;
     text-overflow: ellipsis;
     max-width: 56px;
   }
+  /* Compact tiles (cascade step 2): glyph only, 44px squares. */
+  #dock-items[data-compact="true"] .dock-item { width: 44px; min-width: 44px; padding: 0; }
+  #dock-items[data-compact="true"] .app-label { display: none; }
+  #dock-items[data-compact="true"] .app-initial { font-size: 0.75rem; }
+  /* +N: the folded pins and the recent apps without room. */
+  .dock-more .app-initial { font-weight: 700; }
+  .dock-more[aria-expanded="true"] { border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  .dock-more[data-drop-target="true"] { border-color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 18%, transparent); }
 
-  /* ── Dock items container ──
-   * Wrapper around the pinned-app tiles. Sits between the separator and
-   * the overflow button. Must NOT have `overflow: hidden` or `min-width: 0`
-   * — those let the wrapper silently clip its children, hiding the very
-   * overflow that `fitDockItems` needs to detect. We rely on `#dock`'s own
-   * `overflow: hidden` to clip the visual overflow during the brief frame
-   * before the JS pass hides the rightmost tiles. */
-  .dock-items {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
+  /* ── Drag to reorder: the slot stays as a dashed gap, a lifted copy follows
+     the pointer and settles into the slot on drop. ── */
+  .dock-item[data-armed="true"] { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); transform: scale(1.04); }
+  .dock-item[data-dragging="true"], .dmm-app[data-dragging="true"] {
+    border: 1px dashed var(--aura-color-primary);
+    background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent);
+    box-shadow: none;
   }
+  .dock-item[data-dragging="true"] > *, .dmm-app[data-dragging="true"] > * { visibility: hidden; }
+  .dock-ghost {
+    position: fixed; z-index: 1300; margin: 0; pointer-events: none;
+    background: var(--aura-color-surface); border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary);
+    box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary), 0 10px 24px rgba(0, 0, 0, 0.45);
+    transform: scale(1.08) rotate(-2deg); transform-origin: 50% 100%; opacity: 0.95;
+  }
+  .dock-ghost-drop { transition: left 0.14s ease-out, top 0.14s ease-out, transform 0.14s ease-out; transform: none; }
+  @media (prefers-reduced-motion: reduce) { .dock-ghost { transform: none; } .dock-ghost-drop { transition: none; } }
+  body.dock-dragging, body.dock-dragging * { cursor: grabbing !important; }
 
-  /* ── Overflow trigger ── */
-  .dock-overflow-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 32px;
-    height: 44px;
-    color: var(--aura-color-text-dim);
-    font-size: 1rem;
-    border: var(--aura-border);
-    background: transparent;
-    cursor: pointer;
-    flex-shrink: 0;
-    padding: 0;
-    transition: box-shadow 0.1s, color 0.1s;
-  }
-  .dock-overflow-btn:hover,
-  .dock-overflow-btn:focus,
-  .dock-overflow-btn:focus-visible {
-    color: var(--aura-color-primary);
-    box-shadow: var(--aura-glow-primary);
-    outline: none;
-  }
-  .dock-overflow-btn[aria-expanded="true"] {
-    color: var(--aura-color-bg);
-    background: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-  }
-  .dock-overflow-icon { line-height: 1; font-size: 1.2rem; letter-spacing: 0.1em; }
+  /* ── Menus (on <body>, placed in body-local px by lib/dockBar.ts) ── */
+  .tb-menu.dock-ctx { position: fixed; width: 210px; }
+  .dock-ctx .tb-menu-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; justify-items: start; }
+  .dock-ctx .tb-menu-item > :first-child { justify-self: center; }
+  /* An app's menu over the drop-up: above it. */
+  .dock-sub-ctx { z-index: 1215; }
+  .dmm-app[data-armed="true"] { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
+  .dmm-app[data-ctx-open="true"] { outline: 1px solid var(--aura-color-primary); outline-offset: -1px; }
 
-  /* ── Dropup menu ── */
-  /* Positioned ABOVE the dock (the dock is fixed at the bottom of the
-   * viewport). Anchored to the right edge of the dock so it pops up from
-   * where the overflow button sits, matching macOS / Windows taskbar
-   * overflow popovers. */
-  .dock-overflow-menu {
-    position: fixed;
-    right: 16px;                /* matches dock horizontal padding */
-    bottom: calc(var(--aura-dock-height) + 6px);
-    z-index: 1050;
-    min-width: 220px;
-    max-width: min(360px, 90vw);
-    max-height: 60vh;
-    overflow-y: auto;
-    background: var(--aura-color-surface);
-    border: var(--aura-border);
-    box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.45);
-    padding: 4px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  /* +N drop-up in the launcher's tile design: a header strip per section,
+     up to three tiles per row, one scroll body capped to the room above. */
+  .tb-menu.dock-ctx.dock-more-menu {
+    width: auto; min-width: 200px; max-width: min(420px, calc(100% - 16px)); padding: 0;
+    overflow: hidden; text-transform: none; letter-spacing: normal;
   }
-  .dock-overflow-menu[hidden] { display: none; }
+  .dmm-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+  .dmm-head {
+    position: sticky; top: 0; z-index: 1;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    height: 36px; padding: 0 12px;
+    background: var(--aura-color-surface-2); border-bottom: var(--aura-border);
+  }
+  .dmm-grid + .dmm-head { border-top: var(--aura-border); }
+  .dmm-title {
+    display: inline-flex; align-items: center; gap: 6px;
+    color: var(--aura-color-primary); font-size: var(--aura-font-size-sm); letter-spacing: 0.12em; text-transform: uppercase;
+  }
+  .dmm-head[data-kind="recent"] .dmm-title { color: color-mix(in srgb, var(--aura-color-text) 70%, var(--aura-color-text-dim)); }
+  .dmm-count {
+    padding: 2px 8px; border: var(--aura-border); color: var(--aura-color-text-dim);
+    font-size: var(--aura-font-size-xs); font-variant-numeric: tabular-nums;
+  }
+  .dmm-grid { display: grid; grid-template-columns: repeat(var(--dmm-cols, 3), 124px); gap: 6px; padding: 10px 12px 12px; position: relative; }
+  .dmm-grid[data-cols="1"] { --dmm-cols: 1; }
+  .dmm-grid[data-cols="2"] { --dmm-cols: 2; }
+  .dmm-app { position: relative; padding: 14px 8px 12px; box-shadow: inset 0 -2px 0 var(--aura-color-primary); }
+  .dmm-app:focus-visible, html:not([data-pointer="touch"]) .dmm-app:hover { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
+  .dmm-app .lo-app-initial { font-size: 1.1rem; }
+  .dmm-app[data-kind="recent"] { box-shadow: none; border-style: dashed; }
+  .dmm-app[data-kind="recent"] .lo-app-initial { opacity: 0.75; }
+  .dmm-app[data-kind="recent"]:focus-visible, html:not([data-pointer="touch"]) .dmm-app[data-kind="recent"]:hover { border-style: solid; box-shadow: var(--aura-glow-subtle); }
+  @media (max-width: 440px) { .dmm-grid { grid-template-columns: repeat(min(var(--dmm-cols, 3), 2), minmax(0, 1fr)); } }
 
-  .dock-overflow-item {
-    display: grid;
-    grid-template-columns: 28px 1fr;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 10px;
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--aura-color-text);
-    cursor: pointer;
-    font-family: var(--aura-font-mono);
-    text-align: left;
-    transition: background 0.1s, color 0.1s, border-color 0.1s;
+  /* Compact tiles: the app's name above a tile (first tap / hover). */
+  .dock-hint {
+    position: fixed; z-index: 1220; pointer-events: none; padding: 3px 8px;
+    background: var(--aura-color-surface-2); border: 1px solid var(--aura-color-primary);
+    box-shadow: var(--aura-glow-subtle), 0 4px 12px rgba(0, 0, 0, 0.45);
+    color: var(--aura-color-text); font-family: var(--aura-font-mono); font-size: var(--aura-font-size-xs);
+    letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap;
+    animation: tb-menu-in 0.12s ease-out;
   }
-  .dock-overflow-item:hover,
-  .dock-overflow-item:focus,
-  .dock-overflow-item:focus-visible {
-    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent);
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    outline: none;
-  }
-  .dock-overflow-glyph {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 24px;
-    border: 1px solid var(--aura-color-border);
-    color: var(--aura-color-primary);
-    font-size: 0.75rem;
-    letter-spacing: 0.04em;
-    font-weight: 500;
-  }
-  .dock-overflow-name {
-    font-size: var(--aura-font-size-xs);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .dock-hint[hidden] { display: none; }
+  .dock-hint[data-kind="recent"] { border-style: dashed; border-color: var(--aura-color-border); }
+  .dock-hint::after {
+    content: ''; position: absolute; top: 100%; left: var(--hint-arrow, 50%); width: 6px; height: 6px; margin-left: -4px; margin-top: -3px;
+    background: inherit; border-right: inherit; border-bottom: inherit; transform: rotate(45deg);
   }
 </style>
 
 <script>
   import { markBarReady } from '../../lib/bootTimeline.ts';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
+  import { installDock } from '../../lib/dockBar.ts';
+  import { iconSet } from '../../lib/iconTemplate.ts';
   const keyDispatcher = getKeyDispatcher();
 
   // Inline `onclick="window.auraToggleLauncher()"` runs at click time, but it
@@ -429,15 +398,6 @@ const { apps, enabledMap = {} } = Astro.props;
     e.preventDefault();
     e.stopPropagation();
     document.dispatchEvent(new CustomEvent('aura:window-select.toggle'));
-  });
-
-  // Lock lives on its own button now (the Void button above is keyboard/
-  // joystick only). Direct in-window call: the LockScreenOverlay defines
-  // `auraLockScreen` on this same top window.
-  document.getElementById('dock-lock-btn')?.addEventListener('click', () => {
-    const lock = (window as any).auraLockScreen;
-    if (typeof lock === 'function') lock();
-    else console.warn('[Dock] auraLockScreen not available — LockScreenOverlay missing?');
   });
 
   // ─── Chrome arrow-key navigation ───────────────────────────────────────
@@ -501,272 +461,11 @@ const { apps, enabledMap = {} } = Astro.props;
     }
   });
 
-  // Live enable/disable updates over socket.io (same channel the desktop
-  // uses for app:* / activity:* / workspaces:* changes). When the user
-  // toggles an app in Settings → Apps or via `aura app enable/disable`,
-  // flip data-enabled on the matching dock tile — CSS handles the show/hide.
-  const dock = document.getElementById('dock') as HTMLElement | null;
-  if (dock) {
-    import('../../lib/osEvents.ts').then(({ osEvents }) => {
-      osEvents.subscribe('app:enabledChanged', (ev: any) => {
-        if (typeof ev?.appId !== 'string' || typeof ev?.enabled !== 'boolean') return;
-        const tile = dock.querySelector<HTMLElement>(`.dock-item[data-app-id="${CSS.escape(ev.appId)}"]`);
-        if (tile) tile.dataset['enabled'] = String(ev.enabled);
-      });
-
-      // MRU re-ordering. /api/apps/<id>/start writes a timestamp to
-      // os/app-mru on every successful launch and emits app:mruChanged via
-      // the OS event bus → sioPlugin → this handler. Two cases:
-      //   1. The launched app's tile is already in the dock → just move it
-      //      to the front (cheap DOM move, no fetch, no rebuild).
-      //   2. The launched app wasn't in the top-5 → it should be now;
-      //      re-fetch /api/apps + the live mru map and rebuild the tile
-      //      list so the newcomer appears + the oldest gets dropped.
-      osEvents.subscribe('app:mruChanged', async (ev: any) => {
-        if (typeof ev?.appId !== 'string') return;
-        const itemsWrap = document.getElementById('dock-items');
-        if (!itemsWrap) return;
-        const existing = itemsWrap.querySelector<HTMLElement>(`.dock-item[data-app-id="${CSS.escape(ev.appId)}"]`);
-        if (existing) {
-          // Fast path: already in the dock — just promote to first inside #dock-items.
-          const first = itemsWrap.firstElementChild;
-          if (existing !== first) itemsWrap.insertBefore(existing, first);
-          return;
-        }
-        // Slow path: newcomer. Fetch the canonical list + mru map and
-        // rebuild every tile inside #dock-items.
-        try {
-          const [appsRes, mruRes] = await Promise.all([
-            fetch('/api/apps'),
-            fetch('/api/admin/apps/mru'),
-          ]);
-          if (!appsRes.ok || !mruRes.ok) return;
-          const apps = await appsRes.json() as Array<{
-            manifest: { id: string; name: string; icon?: string; componentType?: 'activity' | 'service' };
-            enabled: boolean;
-          }>;
-          const mru = (await mruRes.json()).mru as Record<string, number>;
-          const top5 = apps
-            .filter((a) => a.enabled !== false)
-            // Services have no UI and shouldn't squat a dock slot. Mirrors
-            // the SSR pinned-apps filter in pages/index.astro.
-            .filter((a) => a.manifest.componentType !== 'service')
-            .sort((a, b) => {
-              const am = mru[a.manifest.id] ?? 0;
-              const bm = mru[b.manifest.id] ?? 0;
-              if (am !== bm) return bm - am;
-              return a.manifest.name.localeCompare(b.manifest.name);
-            })
-            .slice(0, 5);
-          itemsWrap.replaceChildren();
-          const frag = document.createDocumentFragment();
-          for (const a of top5) {
-            const m = a.manifest;
-            const glyph = (m.icon ?? m.name.charAt(0)).toUpperCase();
-            const btn = document.createElement('button');
-            btn.className = 'dock-item';
-            btn.dataset['appId']   = m.id;
-            btn.dataset['enabled'] = String(a.enabled);
-            btn.title = m.name;
-            btn.onclick = () => (window as any).auraLaunchApp?.(m.id);
-            const initial = document.createElement('span');
-            initial.className = 'app-initial';
-            initial.dataset['len'] = String(glyph.length);
-            initial.textContent = glyph;
-            const label = document.createElement('span');
-            label.className = 'app-label';
-            label.textContent = m.name;
-            btn.append(initial, label);
-            frag.appendChild(btn);
-          }
-          itemsWrap.appendChild(frag);
-        } catch { /* network blip — next launch retries */ }
-      });
-    });
-  }
-
-  // ─── Responsive trimming ────────────────────────────────────────────────
-  // The dock is `overflow: hidden`, so anything past the right edge would be
-  // clipped silently. Instead, hide whole pinned-app tiles from the right
-  // inward (most-recent stays visible) until everything fits.
-  //
-  // Re-run on:
-  //   • viewport resize (ResizeObserver on #dock)
-  //   • MRU rebuild / enable-disable flips (MutationObserver on #dock —
-  //     children added/removed, or data-enabled attribute changes).
-  //
-  // ProcessManager's slide-in panel is absolutely positioned, so it doesn't
-  // contribute to dock width — we only need to react to the small #pm-toggle
-  // button, which is fixed-size. No PM observer needed.
-  const dockFit = document.getElementById('dock') as HTMLElement | null;
-  if (dockFit) {
-    const overflowBtn  = document.getElementById('dock-overflow-btn')  as HTMLButtonElement | null;
-    const overflowMenu = document.getElementById('dock-overflow-menu') as HTMLDivElement    | null;
-
-    /** Build the dropup menu DOM from the array of overflowed tiles. Each
-     *  entry mirrors the dock-item glyph + name so the menu reads as a
-     *  vertical version of the dock. Clicking a row launches the app and
-     *  closes the menu. */
-    function populateOverflowMenu(overflow: HTMLElement[]) {
-      if (!overflowMenu) return;
-      overflowMenu.replaceChildren(...overflow.map((el) => {
-        const id    = el.dataset['appId'] ?? '';
-        const name  = el.title || id;
-        const glyph = el.querySelector<HTMLElement>('.app-initial')?.textContent ?? '?';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'dock-overflow-item';
-        btn.setAttribute('role', 'menuitem');
-        btn.dataset['appId'] = id;
-        btn.title = name;
-        const gl = document.createElement('span');
-        gl.className = 'dock-overflow-glyph';
-        gl.dataset['len'] = String(glyph.length);
-        gl.textContent = glyph;
-        const nm = document.createElement('span');
-        nm.className = 'dock-overflow-name';
-        nm.textContent = name;
-        btn.append(gl, nm);
-        return btn;
-      }));
-    }
-
-    function setOverflowOpen(open: boolean) {
-      if (!overflowBtn || !overflowMenu) return;
-      overflowMenu.hidden = !open;
-      overflowBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
-    }
-
-    /** Single-tile threshold: below this many tiles fitting, collapse ALL
-     *  remaining tiles into the dropup so the layout doesn't land on a
-     *  single awkward visible tile. */
-    const MIN_VISIBLE_TILES = 2;
-
-    /** Size-tiered chrome (e.g. the notification bell): `data-dock-tiers`
-     *  lists its tiers widest first ("wide,medium,compact"), `data-tier-max`
-     *  is the widest one it wants right now, `data-tier` is what we pick.
-     *  Tiers step down BEFORE any app tile is folded; the last tier stays. */
-    const tieredEls = () => Array.from(dockFit.querySelectorAll<HTMLElement>('[data-dock-tiers]'));
-    const tiersOf = (el: HTMLElement) => (el.dataset['dockTiers'] ?? '').split(',').map((t) => t.trim()).filter(Boolean);
-    const overflowing = () => dockFit.scrollWidth > dockFit.clientWidth + 1;
-
-    const fitDockItems = () => {
-      const items = Array.from(dockFit.querySelectorAll<HTMLElement>('.dock-items > .dock-item'));
-      // Reset state first so we measure natural width on every pass.
-      for (const el of items) delete el.dataset['hidden'];
-      if (overflowBtn) overflowBtn.hidden = true;
-      const tiered = tieredEls();
-      for (const el of tiered) {
-        const tiers = tiersOf(el);
-        const max = el.dataset['tierMax'];
-        el.dataset['tier'] = max && tiers.includes(max) ? max : (tiers[0] ?? '');
-      }
-      // 0) Degrade tiered chrome first (all of them one step, repeatedly).
-      let stepped = true;
-      while (stepped && overflowing()) {
-        stepped = false;
-        for (const el of tiered) {
-          const tiers = tiersOf(el);
-          const i = tiers.indexOf(el.dataset['tier'] ?? '');
-          if (i >= 0 && i < tiers.length - 1) { el.dataset['tier'] = tiers[i + 1]!; stepped = true; }
-        }
-      }
-
-      // Disabled tiles stay hidden by the data-enabled rule.
-      const visible = items.filter((el) => el.dataset['enabled'] !== 'false');
-
-      // 1) Trim from the right while overflowing.
-      let trimIdx = visible.length;
-      while (trimIdx > 0 && overflowing()) {
-        // First overflow → reveal the overflow button so subsequent
-        // measurements account for its width.
-        if (overflowBtn && overflowBtn.hidden) {
-          overflowBtn.hidden = false;
-        }
-        trimIdx -= 1;
-        const tile = visible[trimIdx];
-        if (!tile) break;          // ran out of tiles to trim
-        tile.dataset['hidden'] = 'true';
-      }
-
-      // 2) Sub-threshold rule: if fewer than MIN_VISIBLE_TILES are still
-      //    visible (but there ARE pinned tiles), collapse the rest into
-      //    the overflow menu too. Avoids the "single lonely tile" state.
-      const remainingVisible = trimIdx;
-      const someOverflow = remainingVisible < visible.length;
-      if (someOverflow && remainingVisible > 0 && remainingVisible < MIN_VISIBLE_TILES) {
-        for (let j = 0; j < remainingVisible; j++) {
-          const tile = visible[j];
-          if (tile) tile.dataset['hidden'] = 'true';
-        }
-        trimIdx = 0;
-      }
-
-      // 3) Populate the overflow menu with everything that's hidden.
-      const overflowed = visible.slice(trimIdx);
-      if (overflowed.length > 0) {
-        if (overflowBtn) overflowBtn.hidden = false;
-        populateOverflowMenu(overflowed);
-      } else {
-        if (overflowBtn) overflowBtn.hidden = true;
-        setOverflowOpen(false);
-      }
-    };
-
-    // ── Overflow popup interaction ────────────────────────────────────
-    overflowBtn?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isOpen = overflowMenu?.hidden === false;
-      setOverflowOpen(!isOpen);
-    });
-    overflowMenu?.addEventListener('click', (e) => {
-      const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-app-id]');
-      const id = btn?.dataset['appId'];
-      if (!id) return;
-      setOverflowOpen(false);
-      (window as any).auraLaunchApp?.(id);
-    });
-    // Close on outside click (uses composedPath to survive DOM mutations
-    // from launching an app).
-    document.addEventListener('click', (e) => {
-      if (overflowMenu?.hidden) return;
-      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-      if (overflowBtn  && path.includes(overflowBtn))  return;
-      if (overflowMenu && path.includes(overflowMenu)) return;
-      setOverflowOpen(false);
-    });
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && overflowMenu?.hidden === false) {
-        setOverflowOpen(false);
-      }
-    });
-
-    // Schedule on the next frame: layout isn't finalised at script-eval
-    // time, especially with the SSR fonts still loading.
-    requestAnimationFrame(fitDockItems);
-
-    const ro = new ResizeObserver(fitDockItems);
-    ro.observe(dockFit);
-    // Tiered chrome asks for a refit when its content width may change.
-    let refitRaf = 0;
-    document.addEventListener('aura:dock.refit', () => {
-      if (!refitRaf) refitRaf = requestAnimationFrame(() => { refitRaf = 0; fitDockItems(); });
-    });
-
-    // Watch the wrapper directly. MRU rebuilds replace its children, and
-    // SSE-driven data-enabled flips toggle attributes on the tile children
-    // (subtree:true so the attribute mutations are caught one level down).
-    const itemsWrap = document.getElementById('dock-items');
-    if (itemsWrap) {
-      const mo = new MutationObserver(fitDockItems);
-      mo.observe(itemsWrap, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['data-enabled'],
-      });
-    }
-  }
+  // App tiles: pins + recent, fit cascade, +N drop-up, menus, drag reorder,
+  // name hint, running dots, live enable / install / pin changes.
+  const dockEl = document.getElementById('dock');
+  const itemsEl = document.getElementById('dock-items');
+  if (dockEl && itemsEl) installDock({ dock: dockEl, items: itemsEl, icon: iconSet('dock-icons') });
 
   // Boot stage 2: this bar's triggers work from here on.
   markBarReady('dock');

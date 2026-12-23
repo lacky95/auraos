@@ -11,6 +11,7 @@ import { ssrGridLayout } from '../lib/layout/gridShape';
 import { logicalFrameUrl } from '../lib/appFrame';
 import { desktopSignIn } from '../lib/authSurface';
 import { localOwnerId, requestUserId } from '../lib/userContext';
+import type { DockBoot } from '../lib/dockPins';
 
 // The shell page must never be served stale: WebView hosts (Android) cache
 // heuristically when no Cache-Control is present, which leaves devices
@@ -39,17 +40,23 @@ const enabledMap: Record<string, boolean> = mgr.getEnabledState();
 await waitForRestore(15_000);
 const session = sessionBootInfo();
 
-// Both SSR reads in one round of the shared KV connection (lib/sharedKv.ts).
+// The SSR reads in one round of the shared KV connection (lib/sharedKv.ts).
 // Per-user preferences (D46): the caller's own value, the same one
 // `/api/kv/os/<pref>` serves the browser, else the shared one from before the move.
 const kv = sharedKv();
 const userId = (await requestUserId(Astro.request)) ?? localOwnerId();
-const [mruMap, workspacesEntry] = await Promise.all([
+// `dock-pins` (D4) is a core USER_PREF_KEY; typed through the parameter until
+// the shell type-checks against a core build that has it.
+const prefKey = (k: 'dock-pins') => k as Parameters<typeof readUserPrefValue>[2];
+const [mruMap, workspacesEntry, storedPins] = await Promise.all([
   readUserPrefValue<Record<string, number>>(kv, userId, 'app-mru').then((v) => v ?? {}).catch(() => ({} as Record<string, number>)),
   readUserPref<WorkspaceState>(kv, userId, 'workspaces').catch(() => null),
+  readUserPrefValue<unknown>(kv, userId, prefKey('dock-pins')).catch(() => null),
 ]);
 const storedWorkspaces = workspacesEntry?.value ?? null;
-const pinnedApps = [...allApps]
+// First run (no `dock-pins` yet): the pins start as the top MRU apps, what the
+// dock showed before it had pins; the dock stores them (lib/dockPins.ts).
+const mruSeed = [...allApps]
   .filter((m) => enabledMap[m.id] !== false)
   // Services are headless by design — they have no UI and clicking their
   // launcher tile only produces the SERVICE-HAS-NO-UI placeholder. Hide
@@ -63,6 +70,9 @@ const pinnedApps = [...allApps]
     return a.name.localeCompare(b.name); // tiebreak: alphabetical
   })
   .slice(0, 5);
+const dockBoot: DockBoot = Array.isArray(storedPins)
+  ? { pins: storedPins.filter((x): x is string => typeof x === 'string'), seeded: false, mru: mruMap, userId }
+  : { pins: mruSeed.map((m) => m.id), seeded: true, mru: mruMap, userId };
 
 // SSR workspace state — the user's `workspaces` preference, else the shared
 // `os/workspaces` that bootstrapKv() populates before any request hits this
@@ -234,7 +244,7 @@ const ssrSlots = ssrVisibleViews.map((v) => {
 });
 const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:none; position:absolute; inset:0;';
 ---
-<OSLayout pinnedApps={pinnedApps}>
+<OSLayout dock={dockBoot}>
   <div id="desktop-content">
     <div id="static-layout">
       {ssrPlaced.length === 0 && <LayoutManager views={[]} strategyId={active.layoutId} layoutState={active.layoutState} />}
@@ -1654,7 +1664,10 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     };
   }
 
-  window.auraLaunchApp = async (appId: string, opts?: { workspaceId?: string }) => {
+  // `newInstance`: start another instance instead of reusing a running one
+  // (the dock / launcher "Start new instance"; only offered for
+  // instanceMode 'multi', where /start always spawns a new one).
+  window.auraLaunchApp = async (appId: string, opts?: { workspaceId?: string; newInstance?: boolean }) => {
     // Optional target workspace: switch to it FIRST so `pushPendingView` and
     // the eventual `addMemberToActive` from `pending.replaceWith` claim the
     // app for that workspace (the context-menu "Open in workspace ▸ X" path).
@@ -1707,7 +1720,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
 
       // activityMode='multi' branch
       const wantNewInstance =
-        manifest.instanceMode === 'multi' && manifest.defaultLaunch === 'new-instance';
+        manifest.instanceMode === 'multi' && (opts?.newInstance === true || manifest.defaultLaunch === 'new-instance');
 
       let targetInstanceId: string | null = null;
       let targetInstanceState = 'creating';
