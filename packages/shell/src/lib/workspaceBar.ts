@@ -149,6 +149,11 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
   // ── Number strip ───────────────────────────────────────────────────────
   let stripActiveId: string | null = null;   // the workspace the strip last revealed
   let stripTouching = false;                 // a finger is on the strip: no auto-scroll
+  // Right after load the bar is still settling (viewport zoom, fonts, fits):
+  // a smooth scroll started then gets cut off by the next fit. Until this
+  // passes, reveals are instant and repeat after each fit and strip resize.
+  const settleUntil = performance.now() + 2000;
+  const settling = (): boolean => performance.now() < settleUntil;
 
   function revealActive(smooth: boolean): void {
     if (stripTouching) return;
@@ -183,6 +188,10 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     e.preventDefault();
     pillsEl.scrollLeft += e.deltaMode === 1 ? delta * 16 : delta;
   }, { passive: false });
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => { if (settling()) { revealActive(false); updateStripEdges(); } }).observe(pillsEl);
+  }
+  void document.fonts?.ready.then(() => { if (settling()) revealActive(false); });
   pillsEl.addEventListener('touchstart', () => { stripTouching = true; }, { passive: true });
   pillsEl.addEventListener('touchend', () => { stripTouching = false; }, { passive: true });
   pillsEl.addEventListener('touchcancel', () => { stripTouching = false; }, { passive: true });
@@ -221,7 +230,7 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     pillsEl.scrollLeft = keep;
     if (stripActiveId !== activeId) {
       stripActiveId = activeId;
-      requestAnimationFrame(() => revealActive(true));
+      requestAnimationFrame(() => revealActive(!settling()));
     }
     updateStripEdges();
 
@@ -806,8 +815,10 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
       bar, right, render, stripSqueezed, placeStrip,
       selectorWidth: () => selector.offsetWidth,
       done: () => {
-        if (pillsEl.parentElement === host) pillsEl.scrollLeft = scroll;
-        else {
+        if (pillsEl.parentElement === host) {
+          pillsEl.scrollLeft = scroll;
+          if (settling()) requestAnimationFrame(() => { revealActive(false); updateStripEdges(); });
+        } else {
           stripActiveId = '';
           requestAnimationFrame(() => { updateStripEdges(); revealActive(false); });
         }
