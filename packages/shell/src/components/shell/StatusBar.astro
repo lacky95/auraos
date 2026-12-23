@@ -135,6 +135,7 @@ let initialTimeZone: string = '';
         </div>
         <!-- Only the switch toggles; the label and the row do nothing. -->
         <div class="um-toggle"><span id="um-autohide-label">Auto-hide bars</span><button type="button" class="um-switch" id="um-autohide" data-view="autohide" role="menuitemcheckbox" aria-checked="false" aria-labelledby="um-autohide-label"></button></div>
+        <div class="um-toggle"><span id="um-seconds-label">Show seconds</span><button type="button" class="um-switch" id="um-seconds" data-view="seconds" role="menuitemcheckbox" aria-checked="true" aria-labelledby="um-seconds-label"></button></div>
       </div>
     </div>
     <div class="um-actions">
@@ -294,18 +295,35 @@ let initialTimeZone: string = '';
     const tz  = el?.dataset['timeZone'] || undefined;
     return { fmt, loc, tz };
   }
+  // Seconds on or off is a device preference (user menu, "Show seconds"),
+  // like auto-hide: a TV across the room may want a calmer clock than a desk.
+  const CLOCK_SECONDS_KEY = 'aura.shell.clock-seconds';
+  let clockSeconds = true;
+  try { clockSeconds = localStorage.getItem(CLOCK_SECONDS_KEY) !== '0'; } catch { /* storage blocked: default */ }
   function tick() {
     const el = document.getElementById('clock');
     if (!el) return;
     const { fmt, loc, tz } = readClockPrefs();
+    // Without seconds, name hour and minute; with them, keep the locale's default.
+    // (12h keeps the locale's unpadded hour, as with seconds: 9:05 pm, not 09:05 pm.)
+    const parts: Intl.DateTimeFormatOptions = clockSeconds ? {} : { hour: fmt === '12h' ? 'numeric' : '2-digit', minute: '2-digit' };
     try {
-      el.textContent = new Date().toLocaleTimeString(loc, { hour12: fmt === '12h', timeZone: tz });
+      el.textContent = new Date().toLocaleTimeString(loc, { ...parts, hour12: fmt === '12h', timeZone: tz });
     } catch {
       // Bad locale or zone string from the user — fall back to en-GB in the
       // device zone so the clock still ticks instead of crashing the script.
-      el.textContent = new Date().toLocaleTimeString('en-GB', { hour12: fmt === '12h' });
+      el.textContent = new Date().toLocaleTimeString('en-GB', { ...parts, hour12: fmt === '12h' });
     }
   }
+  function applyClockSeconds(next: boolean, persist = true) {
+    clockSeconds = next;
+    document.getElementById('um-seconds')?.setAttribute('aria-checked', next ? 'true' : 'false');
+    if (persist) { try { localStorage.setItem(CLOCK_SECONDS_KEY, next ? '1' : '0'); } catch { /* not kept */ } }
+    tick();
+  }
+  applyClockSeconds(clockSeconds, false);
+  // Another tab on this device flipped it.
+  window.addEventListener('storage', (e) => { if (e.key === CLOCK_SECONDS_KEY) applyClockSeconds(e.newValue !== '0', false); });
   tick();
   setInterval(tick, 1000);
   // Tap / click the clock: a month calendar drops down under it.
@@ -1028,6 +1046,8 @@ let initialTimeZone: string = '';
       case 'zoom-reset': viewportClient.patchActive({ zoom: 1 }); break;
       case 'viewport':   menus.closeAll(); openSettings(); break;
       case 'autohide':   applyAutohide(!autohideEnabled); break;
+      // The clock gets narrower or wider: refit the bar.
+      case 'seconds':    applyClockSeconds(!clockSeconds); queueFit(); break;
       // Fullscreen needs this click's user gesture: call it right here.
       case 'fullscreen': void toggleFullscreen(); break;
     }
