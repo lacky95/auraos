@@ -32,172 +32,153 @@ let initialTimeZone: string = '';
 ---
 <header id="statusbar">
   <span id="os-about-btn" class="os-name" role="button" tabindex="0" aria-haspopup="dialog" title="About AuraOS" data-early-click="about">A<span class="os-name-rest">URA</span><span class="os-ver">OS</span></span>
+  <!--
+    Right group, in order: the workspace selector (working context), ‹ › and
+    the number strip, compact + new workspace, the layout selector (spatial
+    organization), the reload-pending chip, the clock, the view tools (from
+    1100 px) and the user menu. lib/topBarFit.ts drops parts as the bar
+    narrows (data-* tiers on #statusbar); lib/workspaceBar.ts wires the
+    workspace parts.
+  -->
   <div class="right">
-    <!--
-      Workspace switcher: a row of numbered pills (1..N) plus a [+] add-new
-      button, followed by a chip showing the active workspace's layout
-      strategy (clickable to cycle). Populated client-side from the
-      workspaceClient — see the <script> block below.
-    -->
-    <!--
-      Workspace bundle. Inline reading order is: name field → numbered pills
-      (switcher) → layout chip. Children degrade in PRIORITY order as the bar
-      narrows, driven by `data-fold` (none → chip → all) set by fitWorkspaceUI():
-        • the numbered pills + ‹/› arrows and the name field are the priority
-          controls and stay inline the longest;
-        • the layout chip is the lowest-priority control — it folds into the
-          dropdown FIRST so the number buttons keep their room;
-        • only when even one pill won't fit do the pills fold in too, leaving
-          the name field beside the ▦ button;
-        • `data-name-hidden` drops the name only as a last resort.
-      `#ws-content` is the dropdown popover HOST: fitWorkspaceUI relocates the
-      folded nodes (chip, then pills) into it, and the ▦ trigger (#ws-collapse-
-      btn) opens it. The pills/chip otherwise live inline as direct children.
-    -->
-    <div id="ws-bundle" class="ws-bundle" data-fold="none" data-name-hidden="false">
-      <!--
-        The name field leads the bundle (workspace name → switcher → layout
-        chip). It stays beside the ▦ button when the pills + chip fold into the
-        dropdown; it is only dropped (data-name-hidden) as a last resort when
-        even button + field won't fit.
-      -->
-      <input
-        id="ws-name-input"
-        class="ws-name-input"
-        type="text"
-        autocomplete="off"
-        spellcheck="false"
-        maxlength="40"
-        placeholder="Workspace"
-        aria-label="Active workspace name"
-        title="Rename the active workspace"
-      />
-      <!-- ‹ ▦ › — when everything has folded (data-fold="all") the arrows
-           stay beside the ▦ button so the workspace can still be stepped
-           without opening the dropdown. Same data-ws-action as the pill
-           row's arrows (onPillClick). -->
-      <div class="ws-fold-group" role="group" aria-label="Workspace">
-      <button id="ws-fold-prev" type="button" class="status-btn ws-fold-nav" data-ws-action="prev"
-              title="Previous workspace" aria-label="Previous workspace"><Icon name="chevron-left" /></button>
-      <button
-        id="ws-collapse-btn"
-        type="button"
-        class="status-btn ws-collapse-btn"
-        title="Workspaces"
-        aria-haspopup="true"
-        aria-expanded="false"
-        aria-controls="ws-content"
-      >
-        <span class="ws-collapse-icon" aria-hidden="true"><Icon name="layout-grid" /></span>
-        <!-- Fully folded (‹ n ›): the active workspace's number instead of ▦. -->
-        <span class="ws-collapse-num" aria-hidden="true"></span>
+    <!-- #ws-bundle, #ws-collapse-btn and #ws-pills keep their old ids: the
+         notification DialogLayer marks workspaces through them. The bundle is
+         layout-transparent (display: contents). -->
+    <div id="ws-bundle" class="ws-bundle" data-fold="none">
+      <button id="ws-collapse-btn" type="button" class="tb-select ws-selector" aria-haspopup="menu" aria-expanded="false" aria-controls="ws-menu" title="Workspaces">
+        <span class="tb-select-num"></span><span class="tb-select-name"></span><span class="tb-select-chev" aria-hidden="true"><Icon name="chevron-down" /></span>
       </button>
-      <button id="ws-fold-next" type="button" class="status-btn ws-fold-nav" data-ws-action="next"
-              title="Next workspace" aria-label="Next workspace"><Icon name="chevron-right" /></button>
+      <div id="ws-nav" class="ws-nav" role="group" aria-label="Workspaces">
+        <span class="tb-group ws-arrows">
+          <button type="button" class="tb-btn" data-ws-action="prev" title="Previous workspace" aria-label="Previous workspace"><Icon name="chevron-left" /></button>
+          <button type="button" class="tb-btn" data-ws-action="next" title="Next workspace" aria-label="Next workspace"><Icon name="chevron-right" /></button>
+        </span>
+        <div id="ws-pills" class="ws-nums"></div>
       </div>
-      <div id="ws-pills" class="ws-pills"></div>
-      <!-- Compact + "+" — their own group so the dropdown can put them on the
-           pill row or, when that row is too wide, beside the layout chip. -->
-      <div id="ws-pill-actions" class="ws-pills ws-pill-actions"></div>
-      <button id="ws-layout-chip" class="layout-chip" title="Cycle workspace layout" aria-label="Layout strategy">
-        <span class="layout-chip-icon" aria-hidden="true"><Icon name="layout-grid" /></span>
-        <span class="layout-chip-name">—</span>
-        <span class="layout-chip-cycle" aria-hidden="true"><Icon name="rotate-cw" /></span>
+      <span id="ws-tools" class="tb-group ws-tools">
+        <button type="button" class="tb-btn" data-ws-action="compact" title="Compact workspaces (remove empty ones, renumber WS names)" aria-label="Compact workspaces"><Icon name="fold-horizontal" /></button>
+        <button type="button" class="tb-btn" data-ws-action="new" title="New workspace" aria-label="New workspace"><Icon name="plus" /></button>
+      </span>
+      <button id="layout-selector" type="button" class="tb-select" aria-haspopup="menu" aria-expanded="false" aria-controls="layout-menu" title="Workspace layout">
+        <span class="tb-select-icon" aria-hidden="true"></span><span class="tb-select-name"></span><span class="tb-select-chev" aria-hidden="true"><Icon name="chevron-down" /></span>
       </button>
-      <!-- Dropdown popover host: two rows, empty until fitWorkspaceUI()
-           relocates the folded controls into them. Row 1: pills (+ compact
-           and "+" when they fit); row 2: layout chip (+ compact and "+"
-           otherwise) — see arrangeDropdown(). Absolutely positioned, so its
-           DOM position here doesn't affect the inline bar layout. -->
-      <div id="ws-content" class="ws-content" role="group" aria-label="Workspaces"><div id="ws-drop-row1" class="ws-drop-row"></div><div id="ws-drop-row2" class="ws-drop-row"></div></div>
-      <!--
-        Per-pill context menu (right-click / long-press on a numbered pill).
-        Static markup so Astro's scoped <style> applies — the pills themselves
-        are innerHTML-generated and need the is:inline block, this doesn't.
-
-        It lives here as the LAST child of the bundle, but openCtxMenu()
-        re-parents it to whichever element currently hosts `#ws-pills` (this
-        bundle inline, or `#ws-content` when the pills have folded into the
-        dropdown) so it can anchor to the clicked pill in both modes.
-
-        Each row is a disclosure: clicking it expands the panel below it, and
-        only one panel is open at a time. Delete deliberately hides behind a
-        `Sure? [Yes] [No]` confirm — the menu can be opened by an accidental
-        long-press, so a destructive action must not be one stray click away.
-      -->
-      <div id="ws-ctx" class="ws-ctx" role="menu" aria-label="Workspace actions" hidden>
-        <div id="ws-ctx-title" class="ws-ctx-title"></div>
-
-        <button class="ws-ctx-item" data-ws-ctx="move" type="button" role="menuitem"
-                aria-haspopup="true" aria-expanded="false" aria-controls="ws-ctx-move-panel">
-          <span>Move</span><span class="ws-ctx-chev" aria-hidden="true"><Icon name="chevron-right" /></span>
-        </button>
-        <div id="ws-ctx-move-panel" class="ws-ctx-panel" hidden>
-          <button id="ws-ctx-dec" class="ws-ctx-step" data-ws-ctx="dec" type="button" aria-label="Previous slot"><Icon name="chevron-left" /></button>
-          <input id="ws-ctx-slot" class="ws-ctx-slot" type="text" inputmode="numeric"
-                 autocomplete="off" maxlength="3" aria-label="Target slot" />
-          <button id="ws-ctx-inc" class="ws-ctx-step" data-ws-ctx="inc" type="button" aria-label="Next slot"><Icon name="chevron-right" /></button>
-          <button class="ws-ctx-ok" data-ws-ctx="move-ok" type="button">OK</button>
-        </div>
-
-        <button class="ws-ctx-item" data-ws-ctx="rename" type="button" role="menuitem"
-                aria-haspopup="true" aria-expanded="false" aria-controls="ws-ctx-rename-panel">
-          <span>Rename</span><span class="ws-ctx-chev" aria-hidden="true"><Icon name="chevron-right" /></span>
-        </button>
-        <div id="ws-ctx-rename-panel" class="ws-ctx-panel" hidden>
-          <input id="ws-ctx-name" class="ws-ctx-name" type="text" maxlength="40"
-                 autocomplete="off" spellcheck="false" aria-label="Workspace name" />
-          <button class="ws-ctx-ok" data-ws-ctx="rename-ok" type="button">OK</button>
-        </div>
-
-        <button id="ws-ctx-delete" class="ws-ctx-item ws-ctx-danger" data-ws-ctx="delete" type="button" role="menuitem"
-                aria-haspopup="true" aria-expanded="false" aria-controls="ws-ctx-delete-panel">
-          <span>Delete</span><span class="ws-ctx-chev" aria-hidden="true"><Icon name="chevron-right" /></span>
-        </button>
-        <div id="ws-ctx-delete-panel" class="ws-ctx-panel" hidden>
-          <span class="ws-ctx-confirm-q">Sure?</span>
-          <button class="ws-ctx-ok ws-ctx-ok-danger" data-ws-ctx="delete-yes" type="button">Yes</button>
-          <button class="ws-ctx-cancel" data-ws-ctx="delete-no" type="button">No</button>
-        </div>
-      </div>
     </div>
     <button
       id="shell-reload-pending"
       type="button"
       class="reload-pending-chip"
-      title="The shell changed while auto-reload is off — click to reload"
+      title="The shell changed while auto-reload is off: click to reload"
       aria-label="Reload the shell"
       hidden
     ><Icon name="rotate-cw" /><span class="reload-pending-label">RELOAD</span></button>
     <span id="clock" class="clock" data-clock-format={initialClockFormat} data-locale={initialLocale} data-time-zone={initialTimeZone}>--:--:--</span>
-    <div class="status-zoom" role="group" aria-label="Page zoom">
-      <button id="zoom-out"   type="button" class="status-btn" title="Zoom out (Ctrl -)">-</button>
-      <button id="zoom-level" type="button" class="status-btn status-btn-text" title="Reset zoom to 100%">100%</button>
-      <button id="zoom-in"    type="button" class="status-btn" title="Zoom in (Ctrl +)">+</button>
-      <button id="settings-btn" type="button" class="status-btn" title="Settings" aria-haspopup="dialog" data-early-click="viewport">
-        <span class="status-btn-icon" aria-hidden="true"><Icon name="settings" /></span>
-      </button>
+    <!-- From 1100 px: the viewport controls; below that they live in the user menu. -->
+    <span id="view-tools" class="view-tools">
+      <span class="tb-group" role="group" aria-label="Page zoom">
+        <button id="zoom-out" type="button" class="tb-btn view-step" data-view="zoom-out" title="Zoom out (Ctrl -)">-</button>
+        <button id="zoom-level" type="button" class="tb-btn tb-btn-text" data-view="zoom-reset" data-zoom-level title="Reset zoom to 100%">100%</button>
+        <button id="zoom-in" type="button" class="tb-btn view-step" data-view="zoom-in" title="Zoom in (Ctrl +)">+</button>
+        <button id="settings-btn" type="button" class="tb-btn" data-view="viewport" title="Viewport settings" aria-haspopup="dialog" data-early-click="viewport"><Icon name="settings" /></button>
+      </span>
+      <button id="autohide-btn" type="button" class="tb-btn" data-view="autohide" title="Auto-hide bars: desktop fills the screen; top/bottom bars reveal on edge-hover" aria-pressed="false"><Icon name="unfold-vertical" /></button>
+      <button id="fullscreen-btn" type="button" class="tb-btn" data-view="fullscreen" data-fs-icon title="Enter fullscreen (F11)" aria-pressed="false"><Icon name="maximize" /></button>
+    </span>
+    <button id="user-btn" type="button" class="tb-btn tb-user" aria-haspopup="menu" aria-expanded="false" aria-controls="user-menu" title="User and system"><Icon name="user" /></button>
+  </div>
+
+  <!-- Workspace list: click switches (and stays open), right-click / hold
+       opens the context menu, drag reorders, the pencil renames in place. -->
+  <div id="ws-menu" class="tb-menu" role="menu" aria-label="Workspaces" hidden>
+    <div class="tb-menu-head">Workspaces</div>
+    <!-- Mini bar only: the number strip moves in here from the top bar. -->
+    <div id="ws-menu-strip" class="ws-menu-strip" hidden></div>
+    <div id="ws-list" class="ws-list"></div>
+    <div class="ws-foot">
+      <span id="ws-foot-count" class="ws-foot-count"></span>
+      <!-- Mini bar only: the short list (active row) or all of them. -->
+      <button type="button" id="ws-expand" class="tb-btn tb-square ws-expand" aria-pressed="false" title="Show all workspaces" aria-label="Show all workspaces"><span class="ws-expand-more"><Icon name="chevrons-up-down" /></span><span class="ws-expand-less"><Icon name="chevrons-down-up" /></span></button>
+      <button type="button" class="tb-btn tb-square" data-ws-action="compact" title="Compact workspaces (remove empty ones, renumber WS names)" aria-label="Compact workspaces"><Icon name="fold-horizontal" /></button>
+      <button type="button" class="tb-btn tb-square" data-ws-action="new" title="New workspace" aria-label="New workspace"><Icon name="plus" /></button>
     </div>
-    <button
-      id="autohide-btn"
-      type="button"
-      class="status-btn"
-      title="Auto-hide bars: desktop fills the screen; top/bottom bars reveal on edge-hover"
-      aria-pressed="false"
-    >
-      <span id="autohide-icon" class="status-btn-icon" aria-hidden="true"><Icon name="unfold-vertical" /></span>
-    </button>
-    <button
-      id="fullscreen-btn"
-      type="button"
-      class="status-btn"
-      title="Toggle fullscreen (F11)"
-      aria-pressed="false"
-    >
-      <span id="fullscreen-icon" class="status-btn-icon" aria-hidden="true"><Icon name="maximize" /></span>
-    </button>
+  </div>
+
+  <div id="layout-menu" class="tb-menu" role="menu" aria-label="Workspace layout" hidden>
+    <div class="tb-menu-head lm-head"><span>Layout</span><span id="layout-menu-ws" class="lm-head-ws"></span></div>
+    <div id="layout-list" class="tb-menu-list"></div>
+  </div>
+
+  <!-- User and system. Rows without a real value stay hidden (lib/userMenu.ts). -->
+  <div id="user-menu" class="tb-menu" role="menu" aria-label="User and system" hidden>
+    <div class="um-user">
+      <span class="um-avatar" aria-hidden="true"><span id="um-initial"></span><span class="um-avatar-icon"><Icon name="user" /></span></span>
+      <span class="um-who"><b id="um-name"></b><span id="um-role" class="um-dim"></span></span>
+    </div>
+    <div class="um-body">
+      <div class="um-sec" data-um-sec hidden>
+        <div class="um-sec-head">Current session</div>
+        <div class="um-row" data-um-row="device" hidden><span>Device</span><span data-um-value></span></div>
+      </div>
+      <div class="um-sec" data-um-sec hidden>
+        <div class="um-sec-head">System</div>
+        <div class="um-row" data-um-row="systemName" hidden><span>Name</span><span data-um-value></span></div>
+        <div class="um-row" data-um-row="version" hidden><span>AuraOS</span><span data-um-value></span></div>
+        <div class="um-row" data-um-row="host" hidden><span>Host</span><span data-um-value></span></div>
+      </div>
+      <div class="um-sec">
+        <div class="um-sec-head">Display</div>
+        <div class="um-row"><span>Zoom</span>
+          <span class="tb-group" role="group" aria-label="Page zoom">
+            <button type="button" class="tb-btn" data-view="zoom-out" title="Zoom out (Ctrl -)" aria-label="Zoom out"><Icon name="minus" /></button>
+            <button type="button" class="tb-btn tb-btn-text" data-view="zoom-reset" data-zoom-level title="Reset zoom to 100%">100%</button>
+            <button type="button" class="tb-btn" data-view="zoom-in" title="Zoom in (Ctrl +)" aria-label="Zoom in"><Icon name="plus" /></button>
+          </span>
+        </div>
+        <!-- Only the switch toggles; the label and the row do nothing. -->
+        <div class="um-toggle"><span id="um-autohide-label">Auto-hide bars</span><button type="button" class="um-switch" id="um-autohide" data-view="autohide" role="menuitemcheckbox" aria-checked="false" aria-labelledby="um-autohide-label"></button></div>
+      </div>
+    </div>
+    <div class="um-actions">
+      <button type="button" class="tb-btn tb-square um-actions-start" id="um-viewport" data-view="viewport" title="Viewport settings" aria-label="Viewport settings"><Icon name="settings" /></button>
+      <button type="button" class="tb-btn tb-square" id="um-lock" title="Lock screen" aria-label="Lock screen"><Icon name="lock" /></button>
+      <button type="button" class="tb-btn tb-square" id="um-fullscreen" data-view="fullscreen" data-fs-icon title="Enter fullscreen (F11)" aria-label="Fullscreen" aria-pressed="false"><Icon name="maximize" /></button>
+    </div>
+  </div>
+
+  <!-- Workspace context menu (right-click / hold / Shift+F10 on a workspace).
+       Delete hides behind a confirm: a stray hold can open the menu. -->
+  <div id="ws-ctx" class="tb-menu ws-ctx" role="menu" aria-label="Workspace actions" hidden>
+    <div id="ws-ctx-title" class="tb-menu-head"></div>
+    <button class="tb-menu-item" data-ws-ctx="move" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false" aria-controls="ws-ctx-move-panel"><Icon name="arrow-right" /><span>Move</span><span class="tb-menu-chev" aria-hidden="true"><Icon name="chevron-right" /></span></button>
+    <div id="ws-ctx-move-panel" class="ws-ctx-panel" hidden>
+      <button class="tb-btn" data-ws-ctx="dec" type="button" aria-label="Previous slot"><Icon name="chevron-left" /></button>
+      <input id="ws-ctx-slot" class="tb-input ws-ctx-slot" type="text" inputmode="numeric" autocomplete="off" maxlength="3" aria-label="Target slot" />
+      <button class="tb-btn" data-ws-ctx="inc" type="button" aria-label="Next slot"><Icon name="chevron-right" /></button>
+      <button class="tb-btn tb-ok" data-ws-ctx="move-ok" type="button" aria-label="Move" title="Move"><Icon name="check" /></button>
+    </div>
+    <button class="tb-menu-item" data-ws-ctx="rename" type="button" role="menuitem"><Icon name="pencil" /><span>Rename</span></button>
+    <button id="ws-ctx-delete" class="tb-menu-item tb-danger" data-ws-ctx="delete" type="button" role="menuitem" aria-haspopup="true" aria-expanded="false" aria-controls="ws-ctx-delete-panel"><Icon name="trash-2" /><span>Delete</span><span class="tb-menu-chev" aria-hidden="true"><Icon name="chevron-right" /></span></button>
+    <div id="ws-ctx-delete-panel" class="ws-ctx-panel" hidden>
+      <span class="ws-ctx-q">Delete workspace?</span>
+      <button class="tb-btn tb-danger-fill" data-ws-ctx="delete-yes" type="button" aria-label="Delete" title="Delete"><Icon name="check" /></button>
+      <button class="tb-btn" data-ws-ctx="delete-no" type="button" aria-label="Cancel" title="Cancel"><Icon name="x" /></button>
+    </div>
   </div>
 </header>
+
+<!-- Icons for rows the bar builds at runtime (lib/workspaceBar.ts copies them inline). -->
+<template id="tb-icons">
+  <span data-icon="grip-vertical"><Icon name="grip-vertical" /></span>
+  <span data-icon="chevron-left"><Icon name="chevron-left" /></span>
+  <span data-icon="chevron-right"><Icon name="chevron-right" /></span>
+  <span data-icon="pencil"><Icon name="pencil" /></span>
+  <span data-icon="check"><Icon name="check" /></span>
+  <span data-icon="x"><Icon name="x" /></span>
+  <span data-icon="maximize"><Icon name="maximize" /></span>
+  <span data-icon="minimize"><Icon name="minimize" /></span>
+</template>
+
+<!-- Drag ghost for workspace reordering (follows the pointer, body-local px). -->
+<div id="ws-ghost" class="ws-ghost" aria-hidden="true" hidden><span class="ws-ghost-num"></span><span class="ws-ghost-name"></span><span class="ws-ghost-tag">Dragging</span></div>
 
 <!--
   Edge badge for auto-hide mode (shown only while it's on, see OSLayout's
@@ -270,7 +251,6 @@ let initialTimeZone: string = '';
   import { requestOpen } from '../../lib/openRequest.ts';
   import { claimEarlyClicks } from '../../lib/earlyClicks.ts';
   import * as workspaceClient from '../../lib/workspaceClient';
-  import { registerDropTarget, WINDOW_DRAG_EVENT } from '../../lib/windowDrag';
   import * as viewportClient from '../../lib/viewportClient';
   import { queueViewportBroadcast } from '../../lib/viewportBroadcaster.ts';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
@@ -280,6 +260,10 @@ let initialTimeZone: string = '';
   import { installShellReloadGuard, installRebuildListener, RELOAD_PENDING_EVENT } from '../../lib/devReload';
   import { loadBarsPrefs, onBarsPrefs, AUTOHIDE_EVENT } from '../../lib/barsPrefs.ts';
   import { installClockCalendar } from './clockCalendar.ts';
+  import '../../lib/pointerKind.ts';
+  import { createTopBarMenus } from '../../lib/topBarMenus.ts';
+  import { installWorkspaceBar } from '../../lib/workspaceBar.ts';
+  import { loadUserMenuInfo, type UserMenuInfo } from '../../lib/userMenu.ts';
 
   const keyDispatcher = getKeyDispatcher();
 
@@ -348,19 +332,18 @@ let initialTimeZone: string = '';
   // Fullscreen toggle. Browser fullscreen requires a user gesture, so this
   // only works from the click handler — not via auraToggleFullscreen() from
   // other code unless that code is itself in a user-initiated callback.
-  const fsBtn  = document.getElementById('fullscreen-btn') as HTMLButtonElement | null;
-  const fsIcon = document.getElementById('fullscreen-icon');
-
-  // Lucide sprite refs — swapped via innerHTML on fullscreen change.
-  const ICON_ENTER = '<svg class="aura-icon" aria-hidden="true"><use href="/api/os/icons.svg#lucide-maximize"/></svg>';
-  const ICON_EXIT  = '<svg class="aura-icon" aria-hidden="true"><use href="/api/os/icons.svg#lucide-minimize"/></svg>';
+  // Two fullscreen buttons: the view tools' (wide bars) and the user menu's.
+  // Their icons swap with inline copies from <template id="tb-icons">.
+  const tbIcons = (document.getElementById('tb-icons') as HTMLTemplateElement | null)?.content;
+  const tbIcon = (name: string) => tbIcons?.querySelector(`[data-icon="${name}"]`)?.innerHTML ?? '';
 
   function syncState() {
     const isFs = !!document.fullscreenElement;
-    if (fsBtn)  fsBtn.setAttribute('aria-pressed', isFs ? 'true' : 'false');
-    if (fsBtn)  fsBtn.dataset['fs'] = isFs ? 'on' : 'off';
-    if (fsBtn)  fsBtn.title = isFs ? 'Exit fullscreen (F11)' : 'Enter fullscreen (F11)';
-    if (fsIcon) fsIcon.innerHTML = isFs ? ICON_EXIT : ICON_ENTER;
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-view="fullscreen"]')) {
+      b.setAttribute('aria-pressed', isFs ? 'true' : 'false');
+      b.title = isFs ? 'Exit fullscreen (F11)' : 'Enter fullscreen (F11)';
+      if (b.hasAttribute('data-fs-icon')) b.innerHTML = tbIcon(isFs ? 'minimize' : 'maximize');
+    }
   }
 
   async function toggleFullscreen() {
@@ -375,7 +358,6 @@ let initialTimeZone: string = '';
     }
   }
 
-  fsBtn?.addEventListener('click', toggleFullscreen);
   // Stay in sync if the user exits via Esc or F11
   document.addEventListener('fullscreenchange', syncState);
   syncState();
@@ -787,6 +769,7 @@ let initialTimeZone: string = '';
       autohideBtn.setAttribute('aria-pressed', next ? 'true' : 'false');
       autohideBtn.dataset['active'] = next ? 'on' : 'off';
     }
+    document.getElementById('um-autohide')?.setAttribute('aria-checked', next ? 'true' : 'false');
     if (next) {
       // Reveal both bars briefly so the toggle is visible feedback.
       bumpReveal('top');
@@ -807,7 +790,6 @@ let initialTimeZone: string = '';
   try {
     if (localStorage.getItem(AUTOHIDE_KEY) === '1') applyAutohide(true, /*persist*/ false);
   } catch {}
-  autohideBtn?.addEventListener('click', () => applyAutohide(!autohideEnabled));
   document.addEventListener('mousemove', onMouseMove);
   (window as any).auraToggleAutohideBars = () => applyAutohide(!autohideEnabled);
   (window as any).auraSetAutohideBars = (on: boolean) => { if (!!on !== autohideEnabled) applyAutohide(!!on); };
@@ -849,9 +831,6 @@ let initialTimeZone: string = '';
 
   type Margins = { top: number; right: number; bottom: number; left: number };
 
-  const zoomOutBtn   = document.getElementById('zoom-out')   as HTMLButtonElement | null;
-  const zoomInBtn    = document.getElementById('zoom-in')    as HTMLButtonElement | null;
-  const zoomLevelBtn = document.getElementById('zoom-level') as HTMLButtonElement | null;
 
   let currentZoomValue: number = 1;   // M — main zoom (everything)
   let shellZoomValue:   number = 1;   // S — OS chrome multiplier
@@ -917,8 +896,8 @@ let initialTimeZone: string = '';
       body.style.transform       = `scale(${bodyScale})`;
     }
 
-    // The status-bar % readout always reflects the MAIN zoom.
-    if (zoomLevelBtn) zoomLevelBtn.textContent = `${Math.round(currentZoomValue * 100)}%`;
+    // The % readouts (view tools, user menu) always reflect the MAIN zoom.
+    for (const b of document.querySelectorAll('[data-zoom-level]')) b.textContent = `${Math.round(currentZoomValue * 100)}%`;
 
     // Tell app iframes the viewport scale changed. The body `transform:
     // scale()` above is paint-only, so a child's ResizeObserver never
@@ -964,14 +943,6 @@ let initialTimeZone: string = '';
   (window as any).auraSetAppZoom   = setAppZoom;
   (window as any).auraSetMargins   = setMargins;
 
-  // The status-bar −/＋/% buttons edit the MAIN zoom of the ACTIVE profile.
-  // They go through viewportClient so the change persists to localStorage and
-  // echoes to every other tab via the `storage` event; viewportClient calls
-  // back into the apply primitives above for the instant visual.
-  zoomOutBtn?.addEventListener('click',   () => viewportClient.patchActive({ zoom: currentZoomValue - ZOOM_STEP }));
-  zoomInBtn?.addEventListener('click',    () => viewportClient.patchActive({ zoom: currentZoomValue + ZOOM_STEP }));
-  zoomLevelBtn?.addEventListener('click', () => viewportClient.patchActive({ zoom: 1 }));
-
   // Load viewport profiles from device localStorage, then apply the active
   // profile + wire the cross-tab `storage` sync. refresh() is synchronous
   // under the hood (just a localStorage read) but kept async for the dialog.
@@ -985,9 +956,9 @@ let initialTimeZone: string = '';
   // (zoom + margins) flows through window.auraSetZoom / window.auraSetMargins
   // exposed above — the React side reads localStorage on each open to seed
   // its initial state.
-  const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement | null;
+  // The gear buttons (view tools, user menu) reach it through the data-view
+  // click handler of the top bar below.
   function openSettings()  { requestOpen('aura.viewport.open'); }
-  settingsBtn?.addEventListener('click', openSettings);
   (window as any).auraOpenSettings = openSettings;
   claimEarlyClicks('viewport', openSettings);
 
@@ -1003,537 +974,27 @@ let initialTimeZone: string = '';
   });
   claimEarlyClicks('about', openAbout);
 
-  // ---- Workspace switcher ----------------------------------------------
-  // Pill row + layout chip wired against workspaceClient (which the
-  // desktop page also uses, so we share the same module-scoped cache).
-  //
-  // Click pill   → setActive(id)
-  // Click [+]    → createWorkspace()
-  // Click chip   → cycle the active workspace's layoutId across all
-  //                strategies registered in @aura/core's LayoutStrategyRegistry.
-  // Ctrl+1..9    → activate workspace #N (1-indexed)
-  // Ctrl+Shift+N → create + activate a new workspace
-  const pillsEl     = document.getElementById('ws-pills')        as HTMLElement       | null;
-  const nameInput   = document.getElementById('ws-name-input')   as HTMLInputElement  | null;
-  const layoutChip  = document.getElementById('ws-layout-chip')  as HTMLButtonElement | null;
-  const bundleEl    = document.getElementById('ws-bundle')       as HTMLElement       | null;
-  const popoverEl   = document.getElementById('ws-content')      as HTMLElement       | null;
-  const collapseBtn = document.getElementById('ws-collapse-btn') as HTMLButtonElement | null;
-  const foldPrevBtn = document.getElementById('ws-fold-prev') as HTMLButtonElement | null;
-  const collapseNumEl = collapseBtn?.querySelector<HTMLElement>('.ws-collapse-num') ?? null;
-  const foldNextBtn = document.getElementById('ws-fold-next') as HTMLButtonElement | null;
-  const actionsEl   = document.getElementById('ws-pill-actions') as HTMLElement       | null;
-  const dropRow1El  = document.getElementById('ws-drop-row1')    as HTMLElement       | null;
-  const dropRow2El  = document.getElementById('ws-drop-row2')    as HTMLElement       | null;
-  const statusBar   = document.getElementById('statusbar')       as HTMLElement       | null;
-  const rightEl     = statusBar?.querySelector('.right')         as HTMLElement       | null;
-  const osNameEl    = statusBar?.querySelector('.os-name')       as HTMLElement       | null;
+  // ---- Top bar: workspaces, layout, user menu ----------------------------
+  // lib/workspaceBar.ts wires the workspace selector and list, the number
+  // strip and ‹ › (300 ms scrub), the layout menu, the workspace context
+  // menu, drag reorder and window drops; lib/topBarFit.ts fits the bar to its
+  // width; lib/topBarMenus.ts places and closes the dropdowns and keeps the
+  // auto-hidden bar up while one is open.
+  const statusBar = document.getElementById('statusbar') as HTMLElement;
+  const menus = createTopBarMenus({
+    pinBar: (on) => (window as any).auraPinBar?.('top', 'topbar-menu', on),
+  });
+  const wsBar = installWorkspaceBar({ menus });
 
-  // Per-pill context menu (see the `#ws-ctx` markup above).
-  const ctxEl        = document.getElementById('ws-ctx')               as HTMLElement       | null;
-  const ctxTitleEl   = document.getElementById('ws-ctx-title')         as HTMLElement       | null;
-  const ctxMovePanel = document.getElementById('ws-ctx-move-panel')    as HTMLElement       | null;
-  const ctxRenPanel  = document.getElementById('ws-ctx-rename-panel')  as HTMLElement       | null;
-  const ctxDelPanel  = document.getElementById('ws-ctx-delete-panel')  as HTMLElement       | null;
-  const ctxSlotInput = document.getElementById('ws-ctx-slot')          as HTMLInputElement  | null;
-  const ctxNameInput = document.getElementById('ws-ctx-name')          as HTMLInputElement  | null;
-  const ctxDecBtn    = document.getElementById('ws-ctx-dec')           as HTMLButtonElement | null;
-  const ctxIncBtn    = document.getElementById('ws-ctx-inc')           as HTMLButtonElement | null;
-  const ctxDelBtn    = document.getElementById('ws-ctx-delete')        as HTMLButtonElement | null;
-
-  // ── Responsive collapse ───────────────────────────────────────────────
-  // The workspace switcher degrades gracefully as the bar narrows (narrow
-  // viewport / heavy zoom / lots of workspaces):
-  //
-  // Controls degrade in PRIORITY order — the numbered pills + ‹/› arrows are
-  // the controls we fight hardest to keep on screen:
-  //
-  //   1. `data-fold="chip"` — the lowest-priority control, the layout chip,
-  //      folds into the dropdown FIRST, so dropping it (not a pill) is the
-  //      first response to overflow and the number buttons keep their room;
-  //   2. shrink the number of numbered pills shown inline, 4 → 3 → 2 → 1
-  //      (the dynamic `pillWindow`; `‹/›` pagination keeps every workspace
-  //      reachable as the window tightens);
-  //   3. `data-fold="all"` — when even a SINGLE pill won't fit, the pills fold
-  //      into the dropdown too (it now hosts pills + chip), but the name field
-  //      stays beside the ▦ button so the active workspace name stays visible;
-  //   4. shrink the AURAOS logo to its "A" (`data-logo-hidden` on #statusbar;
-  //      it still opens About) — the workspace name matters more than branding;
-  //   5. hide the clock (`data-clock-hidden`), also below the name;
-  //   6. last resort, if button + name field still won't fit, drop the name
-  //      field too (`data-name-hidden`) and show only the icon button.
-  //
-  // Overflow is measured in LAYOUT pixels, which is what makes this honest
-  // about the active viewport/zoom profile:
-  //
-  //   • The shell fakes zoom with `body { transform: scale(bodyScale);
-  //     width: calc((100vw − margins) / bodyScale) }`. `transform` is paint
-  //     only — it does NOT change layout — but the width compensation DOES.
-  //     So `#statusbar.clientWidth` is the bar's real layout width and already
-  //     reflects zoom + margins (zoom IN → smaller layout width).
-  //   • The pills/clock/chip are sized in fixed CSS px, so their `offsetWidth`
-  //     stays constant in that same layout space.
-  //   → zoom in shrinks the available width while the controls keep their px
-  //     footprint, so they overflow and we shed pills. Exactly the ask.
-  //
-  // We compare the right-hand group's intrinsic width against the space left
-  // after the OS name, instead of `#statusbar.scrollWidth`. A `space-between`
-  // flex container does NOT reliably grow scrollWidth when an inner item's
-  // fixed-width children overflow a shrunk box, so the old scrollWidth check
-  // silently read "no overflow" under zoom. `.right` is pinned `flex-shrink: 0`
-  // (see CSS), so `rightEl.offsetWidth` is its true intrinsic width here.
-  const SAFETY_GAP_PX = 8;  // keep a little air between the OS name and the controls
-  function rightOverflowing(): boolean {
-    if (!statusBar || !rightEl) return false;
-    const cs = getComputedStyle(statusBar);
-    const padX = parseFloat(cs.paddingLeft || '0') + parseFloat(cs.paddingRight || '0');
-    const available = statusBar.clientWidth - padX - (osNameEl?.offsetWidth ?? 0) - SAFETY_GAP_PX;
-    return rightEl.offsetWidth > available;
-  }
-
-  // Coalesce refits to one per frame — ResizeObserver fires in bursts during a
-  // drag, and each refit re-renders the pill row a few times.
+  // Coalesce refits to one per frame: ResizeObserver fires in bursts during
+  // a resize, and zoom changes arrive here too (applyViewport).
   let fitQueued = false;
   function queueFit() {
     if (fitQueued) return;
     fitQueued = true;
-    requestAnimationFrame(() => { fitQueued = false; fitWorkspaceUI(); });
+    requestAnimationFrame(() => { fitQueued = false; wsBar.fit(); });
   }
-  if (statusBar && typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(queueFit).observe(statusBar);
-  }
-
-  // Place the workspace dropdown horizontally centered in the viewport,
-  // vertically pinned just below the trigger button.
-  function pickAnchor() {
-    if (!bundleEl) return;
-    // The dropdown (only shown once something has folded) always centers
-    // horizontally in the viewport — the ▦ trigger sits in different places
-    // on the bar depending on layout/screen size, and the center placement is
-    // predictable for the user regardless.
-    // Vertical stays pinned just below the trigger via `--ws-popover-top`.
-    const rect = bundleEl.getBoundingClientRect();
-    bundleEl.style.setProperty('--ws-popover-top', `${rect.bottom + 6}px`);
-    bundleEl.dataset['anchor'] = 'center';
-  }
-
-  // Collapse-button toggle. Once anything has folded (data-fold ≠ none) the
-  // ▦ trigger is shown; clicking it flips [data-open], which reveals the
-  // dropdown host `.ws-content` (with its folded controls) as an absolute-
-  // positioned popover. The click-outside listener below dismisses it on any
-  // click outside the bundle (including selecting a workspace from inside).
-  collapseBtn?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!bundleEl) return;
-    const next = bundleEl.dataset['open'] !== 'true';
-    if (next) pickAnchor();   // re-measure on every open so a resize between
-                              // toggles still picks the right side
-    bundleEl.dataset['open'] = String(next);
-    collapseBtn.setAttribute('aria-expanded', String(next));
-    if (next) arrangeDropdown();
-  });
-  // Window drag & drop (lib/windowDrag.ts): dropping a window on a numbered
-  // pill moves it to that workspace. Pills are re-rendered constantly, so the
-  // target resolves by `data-ws-id` from the element under the pointer.
-  registerDropTarget({
-    id: 'workspace-pill',
-    resolve(el, src) {
-      const pill = el.closest<HTMLElement>('.ws-pill[data-ws-id]');
-      const wsId = pill?.dataset['wsId'];
-      if (!pill || !wsId) return null;
-      if (workspaceClient.findOwner(src.viewId)?.id === wsId) return null;
-      return { el: pill, data: wsId };
-    },
-    drop(src, data) {
-      return workspaceClient.addMemberToWorkspace(data as string, src.viewId);
-    },
-  });
-  // Folded bar (small screens): the pills live in the dropdown, so it opens
-  // as soon as a window drag starts — the pills are drop targets for the whole
-  // drag — and closes when the drag ends (dropped or cancelled).
-  window.addEventListener(WINDOW_DRAG_EVENT, (e) => {
-    if (!bundleEl) return;
-    const active = (e as CustomEvent<{ active: boolean }>).detail?.active === true;
-    if (active) {
-      if (bundleEl.dataset['fold'] !== 'all') return;
-      pickAnchor();
-      bundleEl.dataset['open'] = 'true';
-      collapseBtn?.setAttribute('aria-expanded', 'true');
-      arrangeDropdown();
-    } else if (bundleEl.dataset['open'] === 'true') {
-      bundleEl.dataset['open'] = 'false';
-      collapseBtn?.setAttribute('aria-expanded', 'false');
-    }
-  });
-
-  // Re-pick anchor if the viewport changes while the popover is open
-  // (responsive resize, zoom changes, etc.).
-  window.addEventListener('resize', () => {
-    if (bundleEl?.dataset['open'] === 'true') { pickAnchor(); arrangeDropdown(); }
-  });
-  // Close-on-outside-click. `composedPath()` is captured at dispatch time
-  // so it survives DOM mutations during the click handler chain. We need
-  // that because pill-click → setActive → renderPills replaces the pill's
-  // HTML synchronously; by the time this document-level handler runs,
-  // `e.target` (the original pill button) is no longer in the DOM, and
-  // `bundleEl.contains(target)` would return false → mistakenly close the
-  // popover. composedPath().includes(bundleEl) tests the original path.
-  document.addEventListener('click', (e) => {
-    if (!bundleEl || bundleEl.dataset['open'] !== 'true') return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if (path.includes(bundleEl)) return;
-    // Fallback for older browsers without composedPath: do the cheap check.
-    if (path.length === 0 && bundleEl.contains(e.target as Node)) return;
-    bundleEl.dataset['open'] = 'false';
-    collapseBtn?.setAttribute('aria-expanded', 'false');
-  });
-
-  // Ordered list of registered strategy ids. Falls back to the v1 seeded
-  // set if the inventory endpoint isn't reachable (e.g. Settings down).
-  // Fallback for when /api/os/layouts hasn't answered yet. Icon names are
-  // Lucide ids from the OS sprite — matches what the endpoint resolves them to
-  // (packages/shell/src/pages/api/os/layouts.ts GLYPH_TO_LUCIDE).
-  let availableLayouts: Array<{ id: string; name: string; icon?: string }> =
-    [{ id: 'tiling', name: 'Tiling', icon: 'layout-grid' },
-     { id: 'fullscreen', name: 'Fullscreen', icon: 'square' },
-     { id: 'stack', name: 'Free Window', icon: 'layout-template' }];
-  // Retry on the boot-race 404: Settings autoStarts in parallel with the
-  // shell's first paint, so this fetch can land before the providers are
-  // registered. Five short tries cover the ~3s cold-start window.
-  (async () => {
-    for (let i = 0; i < 5; i++) {
-      try {
-        const r = await fetch('/api/os/layouts');
-        if (r.ok) {
-          const list = await r.json() as typeof availableLayouts;
-          if (Array.isArray(list) && list.length > 0) {
-            availableLayouts = list;
-            const cached = workspaceClient.getCached();
-            if (cached) renderLayoutChip(cached);  // pick up the icon list once it arrives
-          }
-          return;
-        }
-        if (r.status !== 404) return;
-      } catch { return; }
-      await new Promise((r) => setTimeout(r, 400));
-    }
-  })();
-
-  // Pagination: show at most `pillWindow` numbered pills at once. When the
-  // user has more workspaces than fit, render `< >` arrows that step the
-  // selection one workspace at a time. The window auto-shifts so whichever
-  // pill is currently "selected" stays visible.
-  //
-  // `pillWindow` is dynamic: it starts at MAX and `fitWorkspaceUI()` shrinks it
-  // toward MIN (1) as the bar runs out of room, so the switcher reduces the
-  // number of workspaces shown instead of overflowing the bar.
-  const MAX_PILL_WINDOW = 4;   // most numbered pills shown inline at full width
-  const MIN_PILL_WINDOW = 1;   // last resort before collapsing into the dropdown
-  let pillWindow = MAX_PILL_WINDOW;
-  let pillOffset = 0;
-
-  // Debounced step: `<` / `>` clicks update the visually-selected pill
-  // immediately so the user gets instant feedback, but defer the real
-  // setActive() call by SCRUB_DELAY_MS. Tapping the chevrons several times
-  // in a row only swaps the layout once (to the final destination). A
-  // number-pill or `+` click cancels any pending step and fires instantly.
-  const SCRUB_DELAY_MS = 300;
-  let pendingActiveId: string | null = null;
-  let pendingTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function clearPending() {
-    if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
-    pendingActiveId = null;
-  }
-
-  function scheduleScrubCommit() {
-    if (pendingTimer) clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(() => {
-      const target = pendingActiveId;
-      pendingActiveId = null;
-      pendingTimer = null;
-      if (target) {
-        workspaceClient.setActive(target).catch((err) => console.warn('[StatusBar] setActive failed', err));
-      }
-    }, SCRUB_DELAY_MS);
-  }
-
-  function clampOffset(total: number): number {
-    const max = Math.max(0, total - pillWindow);
-    return Math.min(Math.max(0, pillOffset), max);
-  }
-
-  // The pill-row chevrons are inlined (like COMPACT_ICON below):
-  // an external `<use href="/api/os/icons.svg#…">` stays blank until the sprite
-  // has loaded, and at desktop boot that request queues behind the proxied app
-  // windows and event streams (HTTP/1.1, ~6 connections) — the arrows showed up
-  // seconds after the numbered pills.
-  const svgIcon = (paths: string) => `<svg class="aura-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
-  const CHEVRON_LEFT_ICON  = svgIcon('<path d="m15 18-6-6 6-6"/>');
-  const CHEVRON_RIGHT_ICON = svgIcon('<path d="m9 18 6-6-6-6"/>');
-
-  // Lucide `fold-horizontal`, inlined: it is not in the curated sprite (which
-  // comes from @aura/core's built dist), and inlining keeps currentColor.
-  const COMPACT_ICON = '<svg class="aura-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h6"/><path d="M22 12h-6"/><path d="M12 2v2"/><path d="M12 8v2"/><path d="M12 14v2"/><path d="M12 20v2"/><path d="m19 9-3 3 3 3"/><path d="m5 15 3-3-3-3"/></svg>';
-
-  function renderPills(state: workspaceClient.WorkspaceState) {
-    if (!pillsEl) return;
-    const total = state.workspaces.length;
-    const paginated = total > pillWindow;
-
-    // Effective active = the pending scrub target (if any), else the
-    // committed active. Both highlighting and window auto-shift use this so
-    // the user sees their click reflected even before the debounced commit
-    // fires.
-    const effectiveActiveId = pendingActiveId ?? state.activeWorkspaceId;
-    const activeIdx = state.workspaces.findIndex((w) => w.id === effectiveActiveId);
-    if (paginated && activeIdx >= 0) {
-      if (activeIdx < pillOffset) pillOffset = activeIdx;
-      else if (activeIdx >= pillOffset + pillWindow) pillOffset = activeIdx - pillWindow + 1;
-    }
-    pillOffset = clampOffset(total);
-
-    const start = paginated ? pillOffset : 0;
-    const end   = paginated ? Math.min(total, pillOffset + pillWindow) : total;
-
-    // Disable chevrons when at the absolute first / last workspace.
-    const atFirst = activeIdx <= 0;
-    const atLast  = activeIdx === -1 || activeIdx >= total - 1;
-    const prev = paginated
-      ? `<button class="ws-pill ws-pill-nav" data-ws-action="prev" ${atFirst ? 'disabled' : ''} title="Previous workspace">${CHEVRON_LEFT_ICON}</button>`
-      : '';
-    const next = paginated
-      ? `<button class="ws-pill ws-pill-nav" data-ws-action="next" ${atLast ? 'disabled' : ''} title="Next workspace">${CHEVRON_RIGHT_ICON}</button>`
-      : '';
-
-    const numbered = state.workspaces.slice(start, end).map((w, i) => {
-      const slot = start + i + 1;
-      const active = w.id === effectiveActiveId;
-      const pending = pendingActiveId === w.id;
-      return `<button class="ws-pill" data-ws-id="${escapeAttr(w.id)}" data-active="${active}" ${pending ? 'data-pending="true"' : ''} title="${escapeAttr(w.name)} (${w.members.length} window${w.members.length === 1 ? '' : 's'})">${slot}</button>`;
-    }).join('');
-
-    // Compact: drop empty workspaces + renumber default `WS <n>` names.
-    // Disabled when it would change nothing.
-    const compact = `<button class="ws-pill ws-pill-compact" data-ws-action="compact" ${workspaceClient.canCompact(state) ? '' : 'disabled'} title="Compact workspaces (remove empty ones, renumber WS names)">${COMPACT_ICON}</button>`;
-    const add = `<button class="ws-pill ws-pill-add" data-ws-action="new" title="New workspace (Ctrl+Shift+N)">+</button>`;
-    pillsEl.innerHTML = prev + numbered + next;
-    // Fully folded, the ▦ button shows the (pending or committed) active number.
-    if (collapseNumEl) collapseNumEl.textContent = activeIdx >= 0 ? String(activeIdx + 1) : '–';
-    // The folded-bar arrows step through ALL workspaces (no window there).
-    if (foldPrevBtn) foldPrevBtn.disabled = total < 2 || activeIdx <= 0;
-    if (foldNextBtn) foldNextBtn.disabled = total < 2 || activeIdx === -1 || activeIdx >= total - 1;
-    if (actionsEl) actionsEl.innerHTML = compact + add;
-    arrangeDropdown();   // pill count may have changed the row width
-  }
-
-  // Relocate the pills + layout chip between their inline home (as direct
-  // children of `.ws-bundle`, after the name field + ▦ button) and the dropdown
-  // popover host (`#ws-content`), per the requested fold level. The inline
-  // reading order is name → ▦ → pills → chip, and `#ws-content` is the LAST
-  // child of the bundle, so relocating a node inline = `insertBefore(node,
-  // popoverEl)` (drops it just before the popover host, after ▦). `insertBefore`
-  // MOVES an existing node, so these calls are idempotent and the controls keep
-  // their event listeners (delegation on `#ws-pills`, click on the chip).
-  //
-  //   'none' → pills + chip inline (name, then pills, then chip)
-  //   'chip' → chip in the dropdown; name + pills still inline
-  //   'all'  → pills + chip both in the dropdown (pills first); name inline
-  function setFold(fold: 'none' | 'chip' | 'all'): void {
-    if (!bundleEl || !popoverEl) return;
-    bundleEl.dataset['fold'] = fold;
-    if (fold === 'none') {
-      // Inline, in order: pills, compact/+, chip (all before the popover host).
-      if (pillsEl)    bundleEl.insertBefore(pillsEl, popoverEl);
-      if (actionsEl)  bundleEl.insertBefore(actionsEl, popoverEl);
-      if (layoutChip) bundleEl.insertBefore(layoutChip, popoverEl);
-    } else if (fold === 'chip') {
-      if (pillsEl)    bundleEl.insertBefore(pillsEl, popoverEl);
-      if (actionsEl)  bundleEl.insertBefore(actionsEl, popoverEl);
-      if (layoutChip) dropRow2El?.appendChild(layoutChip);
-    } else {
-      // 'all' — pills on row 1, chip on row 2; arrangeDropdown() places
-      // compact/+ on whichever row they fit.
-      if (pillsEl)    dropRow1El?.appendChild(pillsEl);
-      if (layoutChip) dropRow2El?.appendChild(layoutChip);
-      arrangeDropdown();
-    }
-  }
-
-  // Folded dropdown ('all'): compact + "+" go on the pill row when it has the
-  // room, else onto row 2 after the layout chip. Only measurable while the
-  // dropdown is shown, so it re-runs on open, on resize and after renderPills.
-  function arrangeDropdown(): void {
-    if (!bundleEl || !actionsEl || !dropRow1El || !dropRow2El) return;
-    if (bundleEl.dataset['fold'] !== 'all') return;
-    dropRow1El.appendChild(actionsEl);
-    if (bundleEl.dataset['open'] !== 'true') return;
-    // Measure the unwrapped row 1 against the popover's capped width.
-    bundleEl.dataset['dropMeasure'] = 'true';
-    const overflows = dropRow1El.scrollWidth > dropRow1El.clientWidth + 1;
-    delete bundleEl.dataset['dropMeasure'];
-    if (overflows) dropRow2El.appendChild(actionsEl);
-  }
-
-  // Size the workspace switcher to the available bar width, degrading in
-  // priority order (see the "Responsive collapse" note above): drop the layout
-  // chip first, then shrink the numbered pills MAX → MIN, then fold the pills
-  // into the dropdown too (name stays beside the button), and only as a last
-  // resort drop the name field. Safe to call on every resize and state change.
-  //
-  // Every path through the fit re-runs `renderPills()`, which replaces the pill
-  // DOM wholesale — so an open context menu has to be re-anchored (or closed,
-  // if its pill scrolled out of the window) afterwards. The wrapper guarantees
-  // that happens on all three exits of the tier cascade below.
-  function fitWorkspaceUI(): void {
-    fitWorkspaceUITiers();
-    reanchorCtxMenu();
-  }
-
-  function fitWorkspaceUITiers(): void {
-    if (!statusBar || !bundleEl) return;
-    const state = workspaceClient.getCached();
-
-    // Tier 0: everything inline at full pill count. Overflow is measured in
-    // LAYOUT pixels (the popover is out of flow and never "overflows").
-    setFold('none');
-    bundleEl.dataset['nameHidden'] = 'false';
-    statusBar.dataset['logoHidden'] = 'false';
-    statusBar.dataset['clockHidden'] = 'false';
-    pillWindow = MAX_PILL_WINDOW;
-    if (state) renderPills(state);
-    if (!rightOverflowing()) {
-      bundleEl.dataset['open'] = 'false';
-      collapseBtn?.setAttribute('aria-expanded', 'false');
-      return;
-    }
-
-    // Tier 1: fold the chip into the dropdown FIRST (lowest priority), so the
-    // number buttons keep their room, then shrink the pills one at a time.
-    setFold('chip');
-    pillWindow = MAX_PILL_WINDOW;
-    if (state) renderPills(state);
-    while (pillWindow > MIN_PILL_WINDOW && rightOverflowing()) {
-      pillWindow -= 1;
-      if (state) renderPills(state);
-    }
-    if (!rightOverflowing()) {
-      bundleEl.dataset['open'] = 'false';
-      collapseBtn?.setAttribute('aria-expanded', 'false');
-      return;
-    }
-
-    // Tier 2: even a single pill won't fit → fold the pills into the dropdown
-    // too (it now hosts pills + chip). Keep the name field beside the ▦ button.
-    // The popover has its own width, so restore the full window for it.
-    setFold('all');
-    pillWindow = MAX_PILL_WINDOW;
-    if (state) renderPills(state);
-
-    // Tier 3: the workspace name outranks branding — shrink the AURAOS logo
-    // to its "A" before touching the name field. rightOverflowing() reads the
-    // logo's offsetWidth, which then is just the "A", so the freed space counts.
-    if (!rightOverflowing()) return;
-    statusBar.dataset['logoHidden'] = 'true';
-
-    // Tier 4: the clock is also less important than the workspace name.
-    if (!rightOverflowing()) return;
-    statusBar.dataset['clockHidden'] = 'true';
-
-    // Tier 5 (last resort): if button + name field still overflow (very narrow
-    // bar / heavy zoom), drop the name field too and show just the ▦ button.
-    bundleEl.dataset['nameHidden'] = rightOverflowing() ? 'true' : 'false';
-  }
-
-  // The `icon` field from /api/os/layouts is a Lucide id — resolved once by
-  // the endpoint (packages/shell/src/pages/api/os/layouts.ts) so every
-  // consumer (this chip, Settings → Workspaces, Settings → Layouts) renders
-  // the same glyph for a strategy. Guarded against odd names with a strict
-  // kebab-case allowlist so a bogus `icon` can't inject HTML.
-  function layoutIconSvg(name: string): string {
-    const safe = /^[a-z0-9-]+$/.test(name) ? name : 'layout-template';
-    return `<svg class="aura-icon" aria-hidden="true"><use href="/api/os/icons.svg#lucide-${safe}"/></svg>`;
-  }
-
-  function renderLayoutChip(state: workspaceClient.WorkspaceState) {
-    if (!layoutChip) return;
-    const iconEl = layoutChip.querySelector<HTMLElement>('.layout-chip-icon');
-    const nameEl = layoutChip.querySelector<HTMLElement>('.layout-chip-name');
-    const active = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-    if (!active) {
-      if (iconEl) iconEl.innerHTML = layoutIconSvg('layout-grid');
-      if (nameEl) nameEl.textContent = '—';
-      return;
-    }
-    const meta = availableLayouts.find((m) => m.id === active.layoutId);
-    const icon = meta?.icon ?? 'layout-grid';
-    const name = (meta?.name ?? active.layoutId).split('/')[0]!.trim().toUpperCase();
-    if (iconEl) iconEl.innerHTML = layoutIconSvg(icon);
-    if (nameEl) nameEl.textContent = name;
-    layoutChip.title = `Layout: ${meta?.name ?? active.layoutId} — click to cycle`;
-  }
-
-  // The active workspace's name lives in an editable field beside the pills.
-  // `renderNameField` keeps it in sync with the workspace state, but must NOT
-  // clobber the user's in-progress edit — so it skips re-writing the value
-  // while the field is focused AND still bound to the same workspace. If the
-  // active workspace changed underneath the cursor (e.g. a Ctrl+Digit switch
-  // fired while typing), we re-sync to the newly-active workspace's name.
-  let nameFieldBoundId: string | null = null;
-  function renderNameField(state: workspaceClient.WorkspaceState) {
-    if (!nameInput) return;
-    const active = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-    const activeId = active?.id ?? null;
-    if (document.activeElement === nameInput && activeId === nameFieldBoundId) return;
-    nameFieldBoundId = activeId;
-    nameInput.value = active?.name ?? '';
-    nameInput.disabled = !active;
-  }
-
-  // Live rename. Each keystroke patches the active workspace's name through
-  // the debounced writer (optimistic local update + coalesced PUT), so the
-  // pills' tooltips and the Settings page track the edit without a reload.
-  // Empty input is allowed mid-edit but never persisted — blur restores the
-  // stored name if the field was left blank.
-  nameInput?.addEventListener('input', () => {
-    const state = workspaceClient.getCached();
-    if (!state) return;
-    const name = nameInput.value;
-    if (name.trim().length === 0) return;
-    workspaceClient.patchWorkspaceDebounced(state.activeWorkspaceId, { name });
-  });
-  nameInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      nameInput.blur();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      const active = workspaceClient.getCached()?.workspaces
-        .find((w) => w.id === nameFieldBoundId);
-      nameInput.value = active?.name ?? '';
-      nameInput.blur();
-    }
-  });
-  // Finalize on blur: trim the value (restoring the stored name if the user
-  // left it blank), then push the final value through the debounced writer so
-  // it both supersedes any pending mid-edit patch and persists the trimmed
-  // result.
-  nameInput?.addEventListener('blur', () => {
-    const state = workspaceClient.getCached();
-    if (!state) return;
-    const active = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-    if (!active) return;
-    const trimmed = nameInput.value.trim();
-    const finalName = trimmed.length > 0 ? trimmed : active.name;
-    nameInput.value = finalName;
-    if (finalName !== active.name) {
-      workspaceClient.patchWorkspaceDebounced(active.id, { name: finalName });
-    }
-  });
-
-  function escapeAttr(s: string): string {
-    return s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-  }
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(queueFit).observe(statusBar);
 
   // Hydrate from the SSR JSON if the desktop already injected it; otherwise
   // pull straight from the provider. Either way the singleton ends up
@@ -1550,419 +1011,62 @@ let initialTimeZone: string = '';
       console.warn('[StatusBar] failed to hydrate workspace state', err);
     }
   })();
+  // A changed workspace list can change the strip's width: fit, which renders.
+  workspaceClient.subscribe(() => wsBar.fit());
 
-  workspaceClient.subscribe((state) => {
-    // Render the fixed-width neighbours (name field + layout chip) first so the
-    // pill fit measures against their final widths, then fit/render the pills.
-    renderNameField(state);
-    renderLayoutChip(state);
-    fitWorkspaceUI();
-  });
-
-  const onPillClick = (e: MouseEvent) => {
-    // A long-press already opened the context menu for this pill; the click
-    // that follows pointerup must not also switch workspace. stopPropagation
-    // additionally keeps the document-level dismiss handlers from closing the
-    // menu we just opened (and from collapsing the ▦ dropdown around it).
-    if (suppressNextPillClick) {
-      suppressNextPillClick = false;
-      e.stopPropagation();
-      return;
-    }
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-ws-id], [data-ws-action]');
-    if (!btn || btn.disabled) return;
-    const action = btn.dataset['wsAction'];
-
-    // `+` create — cancel any pending scrub commit, then fire.
-    if (action === 'new') {
-      clearPending();
-      workspaceClient.createWorkspace().catch((err) => console.warn('[StatusBar] createWorkspace failed', err));
-      return;
-    }
-
-    // Compact — cancel any pending scrub (its target may be removed), then fire.
-    if (action === 'compact') {
-      clearPending();
-      workspaceClient.compactWorkspaces().catch((err) => console.warn('[StatusBar] compactWorkspaces failed', err));
-      return;
-    }
-
-    // `‹` / `›` — step the SELECTED workspace by one. Highlight flips
-    // immediately; the actual setActive() call is debounced by
-    // SCRUB_DELAY_MS so rapid taps only commit the final destination.
-    if (action === 'prev' || action === 'next') {
-      const state = workspaceClient.getCached();
-      if (!state) return;
-      const total = state.workspaces.length;
-      if (total === 0) return;
-      const currentId = pendingActiveId ?? state.activeWorkspaceId;
-      const currentIdx = state.workspaces.findIndex((w) => w.id === currentId);
-      if (currentIdx < 0) return;
-      const nextIdx = action === 'prev'
-        ? Math.max(0, currentIdx - 1)
-        : Math.min(total - 1, currentIdx + 1);
-      if (nextIdx === currentIdx) return; // already at the end
-      pendingActiveId = state.workspaces[nextIdx]!.id;
-      scheduleScrubCommit();
-      renderPills(state);
-      return;
-    }
-
-    // Number-pill click — instant. Cancel any pending scrub first.
-    const id = btn.dataset['wsId'];
-    if (id) {
-      clearPending();
-      workspaceClient.setActive(id).catch((err) => console.warn('[StatusBar] setActive failed', err));
-    }
-  };
-  pillsEl?.addEventListener('click', onPillClick);
-  actionsEl?.addEventListener('click', onPillClick);
-  foldPrevBtn?.addEventListener('click', onPillClick);
-  foldNextBtn?.addEventListener('click', onPillClick);
-
-  // ---- Per-pill context menu ------------------------------------------
-  // Right-click or long-press a numbered pill → a menu with Move / Rename /
-  // Delete. Each row is a disclosure that expands a panel in place; only one
-  // panel is open at a time.
-  //
-  // Move is the interesting one: a bounded `‹ N ›  OK` stepper pre-filled with
-  // the pill's current slot. Committing splices the workspace to that position
-  // (see workspaceClient.moveWorkspace) — everything from the target slot
-  // onwards shifts up one. `activeWorkspaceId` is untouched, so the workspace
-  // you're on stays the one you're on; it just renumbers.
-  //
-  // We track the target by ID only, never by element: `renderPills()` replaces
-  // the entire pill row on every state change, so any element reference we
-  // held would be stale within a frame.
-  let ctxWsId: string | null = null;
-  let ctxPanel: 'move' | 'rename' | 'delete' | null = null;
-  const LONGPRESS_MS = 500;
-  const LONGPRESS_SLOP_PX = 8;
-
-  function clamp(n: number, lo: number, hi: number): number {
-    return Math.min(Math.max(n, lo), hi);
-  }
-  /** Total workspaces = the highest selectable slot (there is no configured max). */
-  function ctxTotal(): number {
-    return workspaceClient.getCached()?.workspaces.length ?? 0;
-  }
-  /** 1-based slot of the workspace the menu is bound to, or 0 if it's gone. */
-  function ctxSlot(): number {
-    const state = workspaceClient.getCached();
-    if (!state || !ctxWsId) return 0;
-    return state.workspaces.findIndex((w) => w.id === ctxWsId) + 1;
-  }
-  function ctxPill(): HTMLElement | null {
-    if (!pillsEl || !ctxWsId) return null;
-    return pillsEl.querySelector<HTMLElement>(`.ws-pill[data-ws-id="${CSS.escape(ctxWsId)}"]`);
-  }
-
-  /** Expand one disclosure panel (or none) and sync the rows' aria-expanded. */
-  function openCtxPanel(which: 'move' | 'rename' | 'delete' | null): void {
-    if (!ctxEl) return;
-    ctxPanel = which;
-    if (ctxMovePanel) ctxMovePanel.hidden = which !== 'move';
-    if (ctxRenPanel)  ctxRenPanel.hidden  = which !== 'rename';
-    if (ctxDelPanel)  ctxDelPanel.hidden  = which !== 'delete';
-    ctxEl.querySelectorAll<HTMLElement>('.ws-ctx-item[aria-haspopup]').forEach((row) => {
-      row.setAttribute('aria-expanded', String(row.dataset['wsCtx'] === which));
-    });
-    if (which === 'move' && ctxSlotInput) {
-      ctxSlotInput.value = String(ctxSlot());
-      syncStepBounds();
-      ctxSlotInput.focus();
-      ctxSlotInput.select();
-    }
-    if (which === 'rename' && ctxNameInput) {
-      const state = workspaceClient.getCached();
-      ctxNameInput.value = state?.workspaces.find((w) => w.id === ctxWsId)?.name ?? '';
-      ctxNameInput.focus();
-      ctxNameInput.select();
-    }
-    // Panels change the menu's height/width — re-run the overflow correction.
-    positionCtxMenu();
-  }
-
-  /** Disable ‹ at slot 1 and › at the last slot. */
-  function syncStepBounds(): void {
-    const n = Number(ctxSlotInput?.value);
-    if (ctxDecBtn) ctxDecBtn.disabled = !Number.isFinite(n) || n <= 1;
-    if (ctxIncBtn) ctxIncBtn.disabled = !Number.isFinite(n) || n >= ctxTotal();
-  }
-
-  /**
-   * Anchor the menu under its pill.
-   *
-   * `#ws-pills` is relocated between the bundle (inline) and `#ws-content`
-   * (the ▦ dropdown) by setFold(), so the menu has to follow it — both hosts
-   * are positioned elements, and `.ws-pills` itself is not, which makes
-   * `pill.offsetParent` the host in either mode.
-   *
-   * Offsets, not client rects: the shell zooms via `body { transform: scale() }`,
-   * which scales getBoundingClientRect() output but leaves CSS `left`/`top` in
-   * unscaled layout px. Mixing the two would misplace the menu at any zoom
-   * other than 100%.
-   */
-  function positionCtxMenu(): boolean {
-    if (!ctxEl || !pillsEl) return false;
-    const pill = ctxPill();
-    const host = pillsEl.parentElement;
-    if (!pill || !host) return false;
-    if (ctxEl.parentElement !== host) host.appendChild(ctxEl);
-
-    const left = pill.offsetLeft;
-    ctxEl.style.left = `${left}px`;
-    ctxEl.style.top  = `${pill.offsetTop + pill.offsetHeight + 4}px`;
-
-    // Nudge back inside the viewport if the menu hangs off the right edge.
-    // The overflow is measured in client px, so divide by the current body
-    // scale to convert it into the layout px that `left` speaks.
-    const rect = ctxEl.getBoundingClientRect();
-    const overflow = rect.right - (window.innerWidth - 6);
-    if (overflow > 0) {
-      const scale = ctxEl.offsetWidth > 0 ? rect.width / ctxEl.offsetWidth : 1;
-      ctxEl.style.left = `${left - overflow / (scale || 1)}px`;
-    }
-    return true;
-  }
-
-  function openCtxMenu(wsId: string): void {
-    if (!ctxEl) return;
-    const state = workspaceClient.getCached();
-    const ws = state?.workspaces.find((w) => w.id === wsId);
-    if (!state || !ws) return;
-    ctxWsId = wsId;
-    if (ctxTitleEl) ctxTitleEl.textContent = `${ws.name} · Slot ${ctxSlot()}`;
-    // deleteWorkspace() refuses to remove the last workspace — reflect that in
-    // the UI rather than letting the user confirm a no-op.
-    if (ctxDelBtn) ctxDelBtn.disabled = state.workspaces.length <= 1;
-    ctxEl.hidden = false;
-    openCtxPanel(null);
-    if (!positionCtxMenu()) closeCtxMenu();
-  }
-
-  function closeCtxMenu(refocusPill = false): void {
-    if (!ctxEl || ctxEl.hidden) return;
-    const pill = refocusPill ? ctxPill() : null;
-    ctxEl.hidden = true;
-    openCtxPanel(null);
-    ctxWsId = null;
-    pill?.focus();
-  }
-
-  /**
-   * Called at the end of every fitWorkspaceUI() pass — i.e. after every
-   * `renderPills()` — because the pill the menu points at has just been
-   * replaced by a fresh node (or dropped from the paginated window, or
-   * deleted). Re-anchor to the new node, or give up and close.
-   */
-  function reanchorCtxMenu(): void {
-    if (!ctxEl || ctxEl.hidden) return;
-    if (!positionCtxMenu()) { closeCtxMenu(); return; }
-    const state = workspaceClient.getCached();
-    const ws = state?.workspaces.find((w) => w.id === ctxWsId);
-    if (ctxTitleEl && ws) ctxTitleEl.textContent = `${ws.name} · Slot ${ctxSlot()}`;
-    if (ctxDelBtn && state) ctxDelBtn.disabled = state.workspaces.length <= 1;
-  }
-
-  // ── Triggers ──
-  // Right-click a numbered pill. The `+` and ‹/› buttons have no data-ws-id,
-  // so they fall through to the bundle-level suppressor below.
-  pillsEl?.addEventListener('contextmenu', (e) => {
-    const pill = (e.target as HTMLElement | null)?.closest<HTMLElement>('.ws-pill[data-ws-id]');
-    const id = pill?.dataset['wsId'];
-    if (!id) return;
-    e.preventDefault();
-    e.stopPropagation();
-    openCtxMenu(id);
-  });
-  // Right-clicking anywhere else in the switcher shouldn't pop the browser's
-  // native menu inside our chrome (same guard the launcher uses on its panel).
-  bundleEl?.addEventListener('contextmenu', (e) => {
-    if ((e.target as HTMLElement | null)?.closest('#ws-ctx')) return;  // let inputs keep their menu
-    e.preventDefault();
-    closeCtxMenu();
-  });
-
-  // Long-press (touch / pen / mouse-hold) — the touch equivalent of right-click.
-  // On fire we flag the pointerup's click so it doesn't ALSO switch workspace.
-  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-  let longPressOrigin: { x: number; y: number } | null = null;
-  let suppressNextPillClick = false;
-
-  function cancelLongPress(): void {
-    if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
-    longPressOrigin = null;
-  }
-
-  pillsEl?.addEventListener('pointerdown', (e) => {
-    // A click that never arrived (touch cancel, focus loss) must not swallow
-    // the next real one — reset on every fresh press.
-    suppressNextPillClick = false;
-    cancelLongPress();
-    if (e.button !== 0) return;
-    const pill = (e.target as HTMLElement | null)?.closest<HTMLElement>('.ws-pill[data-ws-id]');
-    const id = pill?.dataset['wsId'];
-    if (!id) return;
-    longPressOrigin = { x: e.clientX, y: e.clientY };
-    longPressTimer = setTimeout(() => {
-      longPressTimer = null;
-      longPressOrigin = null;
-      suppressNextPillClick = true;
-      openCtxMenu(id);
-    }, LONGPRESS_MS);
-  });
-  pillsEl?.addEventListener('pointermove', (e) => {
-    if (!longPressOrigin) return;
-    const dx = e.clientX - longPressOrigin.x;
-    const dy = e.clientY - longPressOrigin.y;
-    if (Math.hypot(dx, dy) > LONGPRESS_SLOP_PX) cancelLongPress();  // it's a drag/scroll
-  });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave'] as const) {
-    pillsEl?.addEventListener(ev, cancelLongPress);
-  }
-
-  // Keyboard equivalent — the pills are real <button>s and the bar already has
-  // arrow-key navigation, so Shift+F10 / the Menu key should work on them too.
-  pillsEl?.addEventListener('keydown', (e) => {
-    if (e.key !== 'ContextMenu' && !(e.key === 'F10' && e.shiftKey)) return;
-    const pill = (e.target as HTMLElement | null)?.closest<HTMLElement>('.ws-pill[data-ws-id]');
-    const id = pill?.dataset['wsId'];
-    if (!id) return;
-    e.preventDefault();
-    openCtxMenu(id);
-  });
-
-  // ── Menu actions ──
-  ctxEl?.addEventListener('click', (e) => {
-    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-ws-ctx]');
-    if (!btn || btn.disabled) return;
-    const action = btn.dataset['wsCtx'];
-    const id = ctxWsId;
-    if (!id) return;
-
-    switch (action) {
-      // Disclosure rows toggle their panel.
-      case 'move':
-      case 'rename':
-      case 'delete':
-        openCtxPanel(ctxPanel === action ? null : action);
-        return;
-
-      case 'dec':
-      case 'inc': {
-        if (!ctxSlotInput) return;
-        const cur = Number(ctxSlotInput.value);
-        const base = Number.isFinite(cur) && cur > 0 ? cur : ctxSlot();
-        ctxSlotInput.value = String(clamp(base + (action === 'inc' ? 1 : -1), 1, ctxTotal()));
-        syncStepBounds();
-        return;
-      }
-
-      case 'move-ok':
-        commitMove();
-        return;
-
-      case 'rename-ok':
-        commitRename();
-        closeCtxMenu();
-        return;
-
-      case 'delete-no':
-        openCtxPanel(null);
-        return;
-
-      case 'delete-yes':
-        closeCtxMenu();
-        workspaceClient.deleteWorkspace(id)
-          .catch((err) => console.warn('[StatusBar] deleteWorkspace failed', err));
-        return;
+  // View controls: the bar's view tools (wide bars) and the user menu's
+  // Display section and actions share the same data-view actions.
+  statusBar.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-view]');
+    if (!btn || (btn as HTMLButtonElement).disabled) return;
+    switch (btn.dataset['view']) {
+      // The -/+/% buttons edit the MAIN zoom of the ACTIVE profile through
+      // viewportClient, so it persists and echoes to the other tabs; it calls
+      // back into the apply primitives above for the instant visual.
+      case 'zoom-out':   viewportClient.patchActive({ zoom: currentZoomValue - ZOOM_STEP }); break;
+      case 'zoom-in':    viewportClient.patchActive({ zoom: currentZoomValue + ZOOM_STEP }); break;
+      case 'zoom-reset': viewportClient.patchActive({ zoom: 1 }); break;
+      case 'viewport':   menus.closeAll(); openSettings(); break;
+      case 'autohide':   applyAutohide(!autohideEnabled); break;
+      // Fullscreen needs this click's user gesture: call it right here.
+      case 'fullscreen': void toggleFullscreen(); break;
     }
   });
 
-  function commitMove(): void {
-    if (!ctxSlotInput || !ctxWsId) return;
-    const id = ctxWsId;
-    const slot = normalizeSlotInput();
-    closeCtxMenu();
-    workspaceClient.moveWorkspace(id, slot - 1)
-      .catch((err) => console.warn('[StatusBar] moveWorkspace failed', err));
-  }
-
-  function commitRename(): void {
-    if (!ctxNameInput || !ctxWsId) return;
-    const state = workspaceClient.getCached();
-    const ws = state?.workspaces.find((w) => w.id === ctxWsId);
-    if (!ws) return;
-    // Blank is allowed mid-edit but never persisted — same contract as the
-    // inline #ws-name-input blur handler.
-    const trimmed = ctxNameInput.value.trim();
-    if (!trimmed || trimmed === ws.name) return;
-    workspaceClient.patchWorkspaceDebounced(ws.id, { name: trimmed });
-  }
-
-  /**
-   * Clamp the typed slot into [1, total] and write it back to the field.
-   * Runs on blur ("type 99 with 6 workspaces → snaps to 6 when you click
-   * away"), and again on commit so an OK click that didn't blur the field
-   * first can't push an out-of-range index.
-   */
-  function normalizeSlotInput(): number {
-    const total = ctxTotal();
-    const current = ctxSlot() || 1;
-    if (!ctxSlotInput) return current;
-    const parsed = parseInt(ctxSlotInput.value, 10);
-    const slot = Number.isFinite(parsed) ? clamp(parsed, 1, Math.max(1, total)) : current;
-    ctxSlotInput.value = String(slot);
-    syncStepBounds();
-    return slot;
-  }
-
-  // Digits only, but don't fight the user mid-edit: an empty field is fine
-  // while typing and resolves on blur.
-  ctxSlotInput?.addEventListener('input', () => {
-    const digits = ctxSlotInput.value.replace(/\D+/g, '');
-    if (digits !== ctxSlotInput.value) ctxSlotInput.value = digits;
-    syncStepBounds();
-  });
-  ctxSlotInput?.addEventListener('blur', () => { normalizeSlotInput(); });
-  ctxSlotInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter')  { e.preventDefault(); commitMove(); }
-    if (e.key === 'Escape') { e.preventDefault(); closeCtxMenu(true); }
-  });
-  ctxNameInput?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter')  { e.preventDefault(); commitRename(); closeCtxMenu(); }
-    if (e.key === 'Escape') { e.preventDefault(); closeCtxMenu(true); }
-  });
-
-  // ── Dismissal ──
-  // composedPath() rather than contains(e.target): pill clicks re-render
-  // `#ws-pills` synchronously, so by the time this runs the original target
-  // may already be detached (see the identical note on the ▦ popover handler).
-  document.addEventListener('click', (e) => {
-    if (!ctxEl || ctxEl.hidden) return;
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    if (path.includes(ctxEl)) return;
-    if (path.length === 0 && ctxEl.contains(e.target as Node)) return;
-    closeCtxMenu();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && ctxEl && !ctxEl.hidden) {
-      e.stopPropagation();
-      closeCtxMenu(true);
+  // ---- User menu -------------------------------------------------------
+  // Who is signed in, this screen, the system, display settings, and the
+  // viewport / lock / fullscreen actions (Lock lives here, owner decision D3;
+  // the aura.lockscreen.activate key still works). Values come from
+  // lib/userMenu.ts; a row without a real value stays hidden.
+  const userBtn = document.getElementById('user-btn') as HTMLButtonElement;
+  const userMenu = document.getElementById('user-menu') as HTMLElement;
+  function fillUserMenu(info: UserMenuInfo) {
+    const name = info.name ?? '';
+    document.getElementById('um-name')!.textContent = name || 'User';
+    const initial = document.getElementById('um-initial')!;
+    initial.textContent = name ? name.charAt(0).toUpperCase() : '';
+    userMenu.dataset['initial'] = String(!!name);
+    const role = document.getElementById('um-role')!;
+    role.textContent = info.role ?? '';
+    role.hidden = !info.role;
+    for (const row of userMenu.querySelectorAll<HTMLElement>('[data-um-row]')) {
+      const value = info[row.dataset['umRow'] as keyof UserMenuInfo];
+      row.hidden = !value;
+      row.querySelector('[data-um-value]')!.textContent = value ?? '';
     }
-  }, true);
-
-  layoutChip?.addEventListener('click', () => {
-    const state = workspaceClient.getCached();
-    if (!state) return;
-    const active = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
-    if (!active) return;
-    const ids = availableLayouts.map((m) => m.id);
-    const idx = ids.indexOf(active.layoutId);
-    const next = ids[(idx + 1) % ids.length] ?? ids[0]!;
-    workspaceClient.patchWorkspace(active.id, { layoutId: next })
-      .catch((err) => console.warn('[StatusBar] patchWorkspace failed', err));
+    for (const sec of userMenu.querySelectorAll<HTMLElement>('[data-um-sec]')) {
+      sec.hidden = !sec.querySelector('[data-um-row]:not([hidden])');
+    }
+    userBtn.title = name ? `${name}: user and system` : 'User and system';
+    menus.placeOpen();
+  }
+  menus.add(userMenu, userBtn, {
+    alignRight: true,
+    onOpen: () => { void loadUserMenuInfo().then(fillUserMenu); },
+  });
+  document.getElementById('um-lock')?.addEventListener('click', () => {
+    menus.closeAll();
+    (window as any).auraLockScreen?.();
   });
 
   // Keyboard shortcuts → KeyDispatcher. The dispatcher resolves
@@ -2012,7 +1116,7 @@ let initialTimeZone: string = '';
     else if (typeof step === 'number')      target = currentZoomValue + step * ZOOM_STEP;
     else if (typeof percent === 'number')   target = percent / 100;
     else throw new Error('setZoom needs percent, step or reset');
-    // Through viewportClient, like the −/＋ buttons: persists + syncs tabs.
+    // Through viewportClient, like the -/+ buttons: persists + syncs tabs.
     viewportClient.patchActive({ zoom: target });
     // `from` lets the caller see a request that hit the 50–400 % limit and
     // moved nothing, rather than reporting a zoom that never happened.
@@ -2035,7 +1139,7 @@ let initialTimeZone: string = '';
   registerUiCommand('switchLayout', async ({ workspaceId, layoutId }) => {
     const wsId = String(workspaceId ?? '');
     const id = String(layoutId ?? '');
-    if (!availableLayouts.some((m) => m.id === id)) throw new Error(`unknown layout "${id}"`);
+    if (!wsBar.layouts().some((m) => m.id === id)) throw new Error(`unknown layout "${id}"`);
     await workspaceClient.patchWorkspace(wsId, { layoutId: id });
     return { workspaceId: wsId, layoutId: id };
   });
@@ -2047,7 +1151,7 @@ let initialTimeZone: string = '';
       min: ZOOM_MIN * 100, max: ZOOM_MAX * 100, step: ZOOM_STEP * 100,
     },
     fullscreen: !!document.fullscreenElement,
-    layouts: availableLayouts,
+    layouts: wsBar.layouts(),
   }));
 
   // Viewport profiles live in THIS browser's localStorage, so the daemon can
@@ -2085,8 +1189,12 @@ let initialTimeZone: string = '';
   // ─── Chrome arrow-key navigation ───────────────────────────────────────
   // Mirror of the Dock handler — same rules but inverted:
   //   • ArrowLeft / ArrowRight — prev/next button in this bar.
-  //   • ArrowDown              — jump to dock, button closest by X.
+  //   • ArrowDown: into the open dropdown of this button, else jump to
+  //     the dock, button closest by X.
   //   • ArrowUp                — no-op (already at the top).
+  // The dropdowns and the context menu are left out of the bar's cycle: rows
+  // move with ArrowUp / ArrowDown inside them (lib/workspaceBar.ts), Tab
+  // walks the rest.
   const statusbar = document.getElementById('statusbar') as HTMLElement | null;
   function sbFocusables(container: HTMLElement): HTMLButtonElement[] {
     return Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
@@ -2094,7 +1202,8 @@ let initialTimeZone: string = '';
       // Same aria-hidden filter the dock uses — keeps any future
       // off-screen popover (workspace dropdown, viewport-settings dialog
       // chrome, etc.) from leaking buttons into the arrow-nav cycle.
-      .filter((b) => !b.closest('[aria-hidden="true"]'));
+      .filter((b) => !b.closest('[aria-hidden="true"]'))
+      .filter((b) => !b.closest('.tb-menu'));
   }
   function sbClosestByX(target: HTMLElement, candidates: HTMLButtonElement[]): HTMLButtonElement | null {
     if (candidates.length === 0) return null;
@@ -2117,7 +1226,7 @@ let initialTimeZone: string = '';
     // the window highlight.
     if (keyDispatcher.getMode() === 'nav') return;
     const current = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
-    if (!current || !statusbar.contains(current)) return;
+    if (!current || !statusbar.contains(current) || current.closest('.tb-menu')) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       const list = sbFocusables(statusbar);
       const idx  = list.indexOf(current);
@@ -2126,6 +1235,13 @@ let initialTimeZone: string = '';
       return;
     }
     if (e.key === 'ArrowDown') {
+      const menu = current.getAttribute('aria-expanded') === 'true'
+        ? document.getElementById(current.getAttribute('aria-controls') ?? '') : null;
+      if (menu && !menu.hidden) {
+        const into = menu.querySelector<HTMLElement>('[aria-checked="true"][tabindex], .lm-row[aria-checked="true"]')
+          ?? menu.querySelector<HTMLElement>('[tabindex], button:not(:disabled)');
+        if (into) { into.focus(); e.preventDefault(); e.stopPropagation(); return; }
+      }
       const dock = document.getElementById('dock');
       if (!dock) return;
       const pick = sbClosestByX(current, sbFocusables(dock));
@@ -2138,6 +1254,8 @@ let initialTimeZone: string = '';
 </script>
 
 <style>
+  /* The bar and its tiers. Everything the scripts build or move at runtime
+     (strip, list rows, menus) is styled in the is:global block below. */
   #statusbar {
     display: flex;
     align-items: center;
@@ -2150,37 +1268,28 @@ let initialTimeZone: string = '';
     letter-spacing: 0.08em;
     text-transform: uppercase;
     user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
   .os-name {
     color: var(--aura-color-primary);
     font-weight: bold;
     text-shadow: var(--aura-glow-primary);
-    /* Never shrink: if the bar's children are allowed to flex-shrink, an
-       overflowing bar quietly compresses their boxes (content spills INSIDE
-       each item) instead of growing #statusbar.scrollWidth — and the
-       responsive pill-fit logic, which keys off real overflow, never trips.
-       Pinning shrink to 0 makes an over-full bar overflow for real so
-       fitWorkspaceUI() can measure it and drop workspace pills. */
+    /* Never shrink: an over-full bar has to overflow for real so the fit
+       (lib/topBarFit.ts) can measure it. */
     flex-shrink: 0;
     white-space: nowrap;
     cursor: pointer;
     user-select: none;
   }
-  /* Too narrow for the full logo: keep just the "A" (still opens About). */
-  #statusbar[data-logo-hidden="true"] .os-name-rest,
-  #statusbar[data-logo-hidden="true"] .os-ver { display: none; }
-  #statusbar[data-clock-hidden="true"] .clock { display: none; }
+  /* Mini bar: the logo keeps just its "A" (still opens About). */
+  #statusbar[data-nums="off"] .os-name-rest,
+  #statusbar[data-nums="off"] .os-ver { display: none; }
   .os-name:hover { filter: brightness(1.25); }
   .os-name:focus-visible { outline: 1px solid var(--aura-color-primary); outline-offset: 2px; }
 
   .os-ver { color: var(--aura-color-text-dim); }
-
-  /* margin-left:auto keeps the group right-aligned even when the logo is
-     hidden (space-between alone would pack a lone child to the left). */
-  .right { display: flex; align-items: center; gap: 12px; flex-shrink: 0; margin-left: auto; }
-
-  .clock { color: var(--aura-color-text); font-family: var(--aura-font-mono); }
 
   /* Auto-hide edge badge. Hidden here; OSLayout's global autohide rules
      show it while the mode is on. Above the launcher / process manager
@@ -2456,12 +1565,9 @@ let initialTimeZone: string = '';
   /* Dev-only "reload pending" chip: shown when auto-reload is off and a source
      change was suppressed. Attention-toned (warning color) + pulse so it's
      obvious a change is waiting. `hidden` by default; the script reveals it. */
-  /* Small bar (everything folded, or the logo shrunk to its "A"): the chip
-     keeps just its reload icon. */
-  #statusbar:has(#ws-bundle[data-fold="all"]) .reload-pending-label,
-  #statusbar[data-logo-hidden="true"] .reload-pending-label { display: none; }
-  #statusbar:has(#ws-bundle[data-fold="all"]) .reload-pending-chip,
-  #statusbar[data-logo-hidden="true"] .reload-pending-chip { padding: 0 5px; }
+  /* Narrower bars (tight spacing, mini bar): the chip keeps just its icon. */
+  #statusbar[data-gap="tight"] .reload-pending-label { display: none; }
+  #statusbar[data-gap="tight"] .reload-pending-chip { padding: 0 5px; }
   .reload-pending-chip {
     display: inline-flex;
     align-items: center;
@@ -2472,8 +1578,9 @@ let initialTimeZone: string = '';
     font-size: var(--aura-font-size-xs);
     letter-spacing: 0.08em;
     color: var(--aura-color-bg);
-    background: var(--aura-color-warning, #d8a657);
-    border: 1px solid var(--aura-color-warning, #d8a657);
+    flex-shrink: 0;
+    background: var(--aura-color-warning);
+    border: 1px solid var(--aura-color-warning);
     cursor: pointer;
     animation: aura-reload-pending-pulse 1.6s ease-in-out infinite;
   }
@@ -2484,563 +1591,291 @@ let initialTimeZone: string = '';
     0%, 100% { opacity: 0.78; }
     50%      { opacity: 1; }
   }
-
-  /* Right-side status-bar buttons (fullscreen, etc.). Notifications live in the Dock (bottom bar). */
-  .status-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 22px;
-    height: 22px;
-    background: transparent;
-    border: var(--aura-border);
-    color: var(--aura-color-text-dim);
-    cursor: pointer;
-    font-family: var(--aura-font-mono);
-    font-size: 0.85rem;
-    line-height: 1;
-    padding: 0;
-    transition: color 0.1s, border-color 0.1s, box-shadow 0.1s;
-  }
-  .status-btn:hover,
-  .status-btn:focus,
-  .status-btn:focus-visible {
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    box-shadow: var(--aura-glow-subtle);
-    outline: none;
-  }
-  .status-btn:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-subtle);
-  }
-  /* Same keyboard-focus ring for the workspace-pill buttons (they're not
-     status-btn but live in the same chrome navigation chain). */
-  #statusbar button:focus,
-  #statusbar button:focus-visible {
-    outline: none;
-  }
-  #statusbar button:focus-visible {
-    box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-subtle);
-  }
-  /* Filled/active state when fullscreen is on */
-  .status-btn[data-fs="on"] {
-    color: var(--aura-color-bg);
-    background: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-  }
-  .status-btn-icon { line-height: 1; }
-
-  /* Zoom controls: 3 buttons sharing a border like a segmented control */
-  .status-zoom {
-    display: inline-flex;
-    align-items: center;
-    border: var(--aura-border);
-  }
-  .status-zoom .status-btn {
-    border: none;
-    width: 22px;
-  }
-  .status-zoom .status-btn + .status-btn {
-    border-left: 1px solid var(--aura-color-border);
-  }
-  .status-zoom .status-btn:hover {
-    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent);
-    box-shadow: none;
-  }
-  /* Enlarge just the +/- stepper glyphs to 1.5x the status-btn size
-     (0.85rem -> 1.275rem); the 22px button box is unchanged. */
-  #zoom-out,
-  #zoom-in {
-    font-size: 1.275rem;
-  }
-  /* The middle "value" button is wider and shows %, never gets the icon font */
-  .status-btn-text {
-    width: auto !important;
-    min-width: 44px;
-    padding: 0 10px;
-    font-size: 0.65rem;
-    letter-spacing: 0.06em;
-    color: var(--aura-color-text);
-  }
-
-  /* ── Workspace bundle ──
-   * Priority-ordered responsive folding, driven by [data-fold] (set by JS
-   * from the statusbar width):
-   *
-   *   [data-fold="none"]  everything inline (pills + chip + name); the ▦
-   *                       collapse trigger is hidden.
-   *   [data-fold="chip"]  the layout chip has been relocated into the dropdown
-   *                       (`.ws-content`); pills + name stay inline, ▦ shows.
-   *   [data-fold="all"]   pills + chip both relocated into the dropdown; only
-   *                       the name field stays beside ▦.
-   *
-   * `.ws-content` is the dropdown HOST: empty at [data-fold="none"], it
-   * receives the folded nodes and is shown as a popover when [data-open].
-   * Always-on `position: relative` so the popover absolute-positions to the
-   * bundle, not the document. */
-  .ws-bundle {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .ws-collapse-btn { display: none; }
-  .ws-fold-nav { display: none; }
-  /* ‹ n › as one segmented control, like the zoom buttons. Before the full
-     fold the group is layout-transparent and ▦ keeps its own border. */
-  .ws-fold-group { display: contents; }
-  .ws-bundle[data-fold="all"] .ws-fold-group {
-    display: inline-flex;
-    align-items: center;
-    border: var(--aura-border);
-  }
-  .ws-bundle[data-fold="all"] .ws-fold-group .status-btn { border: none; }
-  .ws-bundle[data-fold="all"] .ws-fold-group .ws-fold-nav { width: 22px; }
-  .ws-bundle[data-fold="all"] .ws-fold-group .status-btn + .status-btn { border-left: 1px solid var(--aura-color-border); }
-  .ws-bundle[data-fold="all"] .ws-fold-group .status-btn:hover {
-    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent);
-    box-shadow: none;
-  }
-  .ws-bundle[data-fold="all"] .ws-fold-nav { display: inline-flex; align-items: center; justify-content: center; }
-  .ws-fold-nav:disabled { opacity: 0.35; cursor: default; }
-  /* The ▦ trigger appears as soon as anything has folded into the dropdown. */
-  .ws-bundle[data-fold="chip"] .ws-collapse-btn,
-  .ws-bundle[data-fold="all"]  .ws-collapse-btn { display: inline-flex; }
-  /* Dropdown host is hidden until opened (it only holds folded controls). */
-  .ws-content { display: none; }
-  .ws-collapse-icon { line-height: 1; font-size: 0.9rem; }
-  /* ‹ n ›: number in the zoom-percent style (.status-btn-text). */
-  .ws-collapse-num { display: none; }
-  .ws-bundle[data-fold="all"] .ws-collapse-icon { display: none; }
-  .ws-bundle[data-fold="all"] .ws-collapse-num { display: inline; }
-  .ws-bundle[data-fold="all"] .ws-collapse-btn {
-    /* Fixed two-digit width, so 1 → 12 never shifts the arrows. */
-    width: calc(2ch + 16px);
-    min-width: 0;
-    padding: 0;
-    justify-content: center;
-    font-variant-numeric: tabular-nums;
-    font-size: 0.65rem;
-    letter-spacing: 0.06em;
-    color: var(--aura-color-text);
-  }
-
-  /* ── Workspace name field ──
-   * Editable text input for the active workspace's name, the priority control
-   * kept inline beside the pills. Sized to match the 22px chrome row; focus
-   * adopts the same primary-toned ring as the other status-bar controls. */
-  .ws-name-input {
-    width: 120px;
-    height: 22px;
-    padding: 0 8px;
-    background: transparent;
-    border: var(--aura-border);
-    color: var(--aura-color-text);
-    font-family: var(--aura-font-mono);
-    font-size: 0.65rem;
-    letter-spacing: 0.06em;
-    line-height: 1;
-    transition: color 0.1s, border-color 0.1s, box-shadow 0.1s;
-  }
-  .ws-name-input::placeholder {
-    color: var(--aura-color-text-dim);
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
-  }
-  .ws-name-input:hover {
-    border-color: var(--aura-color-primary);
-  }
-  .ws-name-input:focus,
-  .ws-name-input:focus-visible {
-    outline: none;
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    box-shadow: inset 0 0 0 1px var(--aura-color-primary), var(--aura-glow-subtle);
-  }
-  .ws-name-input:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
-  }
-
-  /* Last-resort: when even the collapse button + name field won't fit, drop
-   * the field too (button only). Set by fitWorkspaceUI() when space is tight. */
-  .ws-bundle[data-name-hidden="true"] .ws-name-input { display: none; }
-  /* The dropdown popover mounts only when opened (the ▦ trigger only exists
-   * once something has folded, so [data-open] always implies folded content).
-   * Popover anchor (right by default). The collapse-button click handler
-   * measures available space below the trigger and flips `data-anchor`
-   * to whichever side has room — so a bundle near the right edge opens
-   * leftward, and one near the left edge opens rightward. */
-  .ws-bundle[data-open="true"] .ws-content {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
-    position: absolute;
-    top: calc(100% + 6px);
-    z-index: 1100;
-    padding: 8px;
-    background: var(--aura-color-surface);
-    border: var(--aura-border);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
-    min-width: 220px;
-    /* As wide as its widest row, capped to the viewport. */
-    width: max-content;
-    max-width: min(400px, 90vw);
-  }
-  /* Two rows: pills (+ compact/+ when they fit), then the layout chip. */
-  .ws-drop-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    max-width: 100%;
-  }
-  .ws-drop-row:empty { display: none; }
-  /* Last resort on very narrow screens: the pills wrap instead of spilling
-     out. Off while arrangeDropdown() measures the unwrapped width. */
-  .ws-drop-row > .ws-pills { flex-wrap: wrap; row-gap: 6px; min-width: 0; }
-  .ws-bundle[data-drop-measure="true"] .ws-drop-row > .ws-pills { flex-wrap: nowrap; }
-  .ws-bundle[data-anchor="right"] .ws-content { right: 0; left: auto; }
-  .ws-bundle[data-anchor="left"]  .ws-content { left: 0;  right: auto; }
-  /* Center anchor — used when neither side fits in a narrow viewport.
-   * Switches to `position: fixed` so the popover can escape the bundle's
-   * containing block and centre relative to the viewport. Vertical stays
-   * anchored to the trigger via `--ws-popover-top` (set in JS to
-   * bundleEl.getBoundingClientRect().bottom + 6). */
-  .ws-bundle[data-anchor="center"][data-open="true"] .ws-content {
-    position: fixed;
-    left: 50%;
-    right: auto;
-    top: var(--ws-popover-top, 64px);
-    transform: translateX(-50%);
-  }
-  /* The collapse button gets a subtle highlight while the dropdown is open. */
-  .ws-bundle[data-open="true"] .ws-collapse-btn {
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-  }
-
-  /* ── Pill context menu ──
-   * Right-click / long-press menu anchored under a numbered pill. Same chrome
-   * as the launcher's `.lo-ctx` menu (LauncherOverlay.astro) — surface panel,
-   * hard border, no radius, monospace uppercase rows.
-   *
-   * Positioned absolutely against whichever host currently holds `#ws-pills`
-   * (`.ws-bundle` inline, `.ws-content` when folded) — both are positioned
-   * elements, and openCtxMenu() re-parents the menu accordingly. Inline
-   * `left`/`top` are written in LAYOUT px from `pill.offsetLeft/offsetTop`,
-   * NOT client rects: the shell zooms via `body { transform: scale() }`, which
-   * scales client rects but not CSS offsets.
-   *
-   * z-index sits above the `.ws-content` dropdown (1100) so it stays visible
-   * when a folded pill is right-clicked inside it. */
-  .ws-ctx {
-    position: absolute;
-    z-index: 1150;
-    min-width: 176px;
-    display: flex;
-    flex-direction: column;
-    padding: 4px;
-    background: var(--aura-color-surface);
-    border: var(--aura-border);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-    font-family: var(--aura-font-mono);
-    font-size: var(--aura-font-size-xs);
-    text-transform: none;
-  }
-  .ws-ctx[hidden] { display: none; }
-  /* Which pill this menu belongs to — "<name> · SLOT <n>". */
-  .ws-ctx-title {
-    padding: 4px 10px 6px;
-    color: var(--aura-color-text-dim);
-    font-size: 0.55rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    border-bottom: var(--aura-border);
-    margin-bottom: 4px;
-  }
-
-  .ws-ctx-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 6px 10px;
-    background: transparent;
-    border: none;
-    color: var(--aura-color-text);
-    cursor: pointer;
-    text-align: left;
-    font-family: inherit;
-    font-size: inherit;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-  }
-  .ws-ctx-item:hover,
-  .ws-ctx-item:focus-visible {
-    outline: none;
-    background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent);
-    color: var(--aura-color-primary);
-  }
-  .ws-ctx-item:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-  .ws-ctx-chev {
-    color: var(--aura-color-text-dim);
-    font-size: 0.7rem;
-    transition: transform 0.1s;
-  }
-  /* Chevron rotates down while its panel is expanded. */
-  .ws-ctx-item[aria-expanded="true"] .ws-ctx-chev { transform: rotate(90deg); }
-  .ws-ctx-item[aria-expanded="true"] {
-    color: var(--aura-color-primary);
-  }
-  /* Delete reads as destructive: secondary tone rather than primary. */
-  .ws-ctx-danger:hover,
-  .ws-ctx-danger:focus-visible,
-  .ws-ctx-danger[aria-expanded="true"] {
-    background: color-mix(in srgb, var(--aura-color-secondary) 14%, transparent);
-    color: var(--aura-color-secondary);
-  }
-
-  /* Disclosure panel shared by Move / Rename / Delete-confirm. */
-  .ws-ctx-panel {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    padding: 6px 8px;
-    background: color-mix(in srgb, var(--aura-color-primary) 6%, transparent);
-  }
-  .ws-ctx-panel[hidden] { display: none; }
-
-  /* Stepper number field. Fixed width so ‹ / › don't shift as digits change. */
-  .ws-ctx-slot,
-  .ws-ctx-name {
-    height: 22px;
-    padding: 0 6px;
-    background: transparent;
-    border: var(--aura-border);
-    color: var(--aura-color-text);
-    font-family: var(--aura-font-mono);
-    font-size: 0.7rem;
-    line-height: 1;
-    transition: color 0.1s, border-color 0.1s, box-shadow 0.1s;
-  }
-  .ws-ctx-slot { width: 44px; text-align: center; }
-  .ws-ctx-name { flex: 1; min-width: 0; }
-  .ws-ctx-slot:focus,
-  .ws-ctx-slot:focus-visible,
-  .ws-ctx-name:focus,
-  .ws-ctx-name:focus-visible {
-    outline: none;
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    box-shadow: inset 0 0 0 1px var(--aura-color-primary), var(--aura-glow-subtle);
-  }
-
-  /* ‹ / › steppers and the OK / No buttons all borrow the `.ws-pill` metrics. */
-  .ws-ctx-step,
-  .ws-ctx-ok,
-  .ws-ctx-cancel {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 22px;
-    padding: 0 8px;
-    background: transparent;
-    border: var(--aura-border);
-    color: var(--aura-color-text-dim);
-    cursor: pointer;
-    font-family: var(--aura-font-mono);
-    font-size: 0.7rem;
-    line-height: 1;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    transition: color 0.1s, border-color 0.1s, background 0.1s;
-  }
-  .ws-ctx-step { font-size: 0.85rem; }
-  .ws-ctx-step:hover,
-  .ws-ctx-cancel:hover {
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-  }
-  /* Disabled at a bound — same treatment as `.ws-pill[disabled]`. */
-  .ws-ctx-step:disabled {
-    opacity: 0.35;
-    cursor: not-allowed;
-    pointer-events: none;
-  }
-  /* OK is the commit affordance: filled, like the active pill. */
-  .ws-ctx-ok {
-    margin-left: auto;
-    padding: 0 10px;
-    color: var(--aura-color-bg);
-    background: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    font-weight: 700;
-  }
-  .ws-ctx-ok:hover { box-shadow: var(--aura-glow-subtle); }
-  .ws-ctx-ok-danger {
-    background: var(--aura-color-secondary);
-    border-color: var(--aura-color-secondary);
-  }
-  .ws-ctx-confirm-q {
-    color: var(--aura-color-text-dim);
-    font-size: 0.6rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-  }
-  /* "No" sits after the filled "Yes", which has `margin-left: auto`. */
-  .ws-ctx-cancel { padding: 0 10px; }
-
-  /* ── Layout chip ──
-   * Distinguished from the generic status-btn-text by its three-part layout
-   * (icon · name · cycle hint) and a slightly stronger border treatment.
-   * The "↻" hint reveals on hover to telegraph that the chip cycles layouts. */
-  /* Fixed-width chip so it doesn't jiggle as the user cycles through layout
-   * names of different lengths (TILING/CASCADE/COLUMNS/FULLSCREEN/ROWS/
-   * STACK). Width budget: icon (~12) + gap (6) + name slot (84) + gap (6)
-   * + cycle slot (10) + 16px h-padding. Total ≈ 134px.
-   *
-   * The cycle hint uses visibility (not opacity-only) so its slot always
-   * reserves space — the chip can't grow on hover. */
-  .layout-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    width: 134px;
-    height: 22px;
-    padding: 0 8px;
-    background: color-mix(in srgb, var(--aura-color-primary) 3%, transparent);
-    border: var(--aura-border);
-    color: var(--aura-color-text);
-    cursor: pointer;
-    font-family: var(--aura-font-mono);
-    font-size: 0.65rem;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    line-height: 1;
-    transition: color 0.1s, border-color 0.1s, background 0.1s;
-  }
-  .layout-chip:hover {
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent);
-  }
-  .layout-chip-icon {
-    flex-shrink: 0;
-    color: var(--aura-color-primary);
-    font-size: 0.85rem;
-    line-height: 1;
-  }
-  .layout-chip-name {
-    flex: 1;
-    text-align: left;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .layout-chip-cycle {
-    flex-shrink: 0;
-    width: 10px;
-    text-align: right;
-    color: var(--aura-color-text-dim);
-    font-size: 0.7rem;
-    visibility: hidden;
-    transition: color 0.1s;
-  }
-  .layout-chip:hover .layout-chip-cycle {
-    visibility: visible;
-    color: var(--aura-color-primary);
-  }
-
-  /* The handwritten .sci-* dialog/section/row/slider/check/btn rules that
-   * lived here moved to @aura/ui (vendored scificn primitives via shadcn).
-   * The Viewport dialog above is now <ViewportSettingsDialog client:load />
-   * — see ViewportSettingsDialog.tsx for the new component tree. */
 </style>
 
-<!-- ── Workspace switcher (global) ──
-     The numbered pills + ‹/› chevrons + "+" button are rendered into
-     `#ws-pills` via `pillsEl.innerHTML = ...` at runtime. Astro's default
-     scoped <style> wouldn't match runtime-generated nodes (they don't carry
-     the cid attribute), so this rule set has to live in an unscoped block.
-     is:inline tells Astro to emit the CSS verbatim, no scoping. -->
-<style is:inline>
-  .ws-pills {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
+<!-- ── Top bar (global) ──
+     The number strip, the list rows, the layout rows, the insert marker and
+     the ghost are built with innerHTML at runtime, and the strip moves
+     between the bar and the workspace list, so these rules are unscoped
+     (Astro's scoped styles would stop matching after the first re-render).
+     Everything is anchored on #statusbar or the elements' own ids. The
+     shared .tb-btn / .tb-group / .tb-menu* primitives are in styles/global.css. -->
+<style is:global>
+  /* Right group: right-aligned with an auto margin (not justify-content), so
+     an over-full bar overflows to the right where scrollWidth measures it. */
+  #statusbar > .right { display: flex; align-items: center; height: 22px; gap: 8px; flex: 1 1 auto; min-width: 0; margin-left: 12px; }
+  #statusbar > .right > *, #statusbar .ws-bundle > * { flex-shrink: 0; }
+  #statusbar .ws-bundle { display: contents; }
+  #statusbar .ws-selector { margin-left: auto; }
+  #statusbar .clock { color: var(--aura-color-text); font-family: var(--aura-font-mono); font-variant-numeric: tabular-nums; margin: 0 6px 0 12px; }
+  /* A wider gap between the clock (or view tools) and the user menu. */
+  #statusbar .tb-user { margin-left: 10px; }
+  #statusbar .tb-group > .tb-btn:hover { background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); box-shadow: none; }
+  #statusbar button:focus-visible,
+  #statusbar .ws-row:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--aura-color-primary), var(--aura-glow-subtle); }
+
+  /* Tiers (lib/topBarFit.ts). */
+  #statusbar[data-gap="tight"] { padding: 0 8px; }
+  #statusbar[data-gap="tight"] > .right { gap: 4px; margin-left: 6px; }
+  #statusbar[data-gap="tight"] .tb-user { margin-left: 6px; }
+  #statusbar[data-gap="tight"] .ws-nav { gap: 2px; }
+  #statusbar[data-names="off"] #layout-selector .tb-select-name { display: none; }
+  #statusbar[data-names="off"] #layout-selector { width: auto; }
+  /* Mini bar: no numbers in the bar; the workspace selector takes the free width. */
+  #statusbar[data-nums="off"] .ws-selector { flex: 1 1 auto; width: auto; min-width: 64px; }
+  #statusbar[data-clock="off"] .clock { display: none; }
+  #statusbar[data-tools="off"] .ws-tools { display: none; }
+  #statusbar[data-tools="new"] .ws-tools [data-ws-action="compact"] { display: none; }
+  #statusbar[data-view="off"] .view-tools { display: none; }
+  #statusbar[data-arrows="off"] .ws-arrows { display: none; }
+
+  /* Selectors: workspace (name, number in the mini bar) and layout. */
+  #statusbar .tb-select {
+    display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px 0 8px; max-width: 160px; min-width: 0;
+    background: color-mix(in srgb, var(--aura-color-primary) 3%, transparent); border: var(--aura-border);
+    color: var(--aura-color-text); font-family: var(--aura-font-mono); font-size: 0.65rem; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1;
+    cursor: pointer; transition: color 0.1s, border-color 0.1s, background 0.1s;
   }
+  #statusbar .tb-select:hover, #statusbar .tb-select[aria-expanded="true"] {
+    color: var(--aura-color-primary); border-color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent);
+  }
+  /* 151px is WS_SELECTOR_FULL in lib/topBarFit.ts. */
+  #statusbar .ws-selector { width: 151px; max-width: none; justify-content: space-between; }
+  #statusbar .ws-selector .tb-select-name { flex: 1; text-align: left; }
+  #statusbar .ws-selector .tb-select-num { display: none; flex-shrink: 0; margin-right: 6px; color: var(--aura-color-primary); font-weight: 700; }
+  #statusbar[data-nums="off"] .ws-selector .tb-select-num { display: inline; }
+  /* Fits the longest name ("Free Window"), so switching layouts never moves the bar. */
+  #layout-selector { width: 136px; max-width: none; }
+  #layout-selector .tb-select-name { flex: 1; text-align: left; }
+  #statusbar .tb-select-icon { color: var(--aura-color-primary); font-size: 0.85rem; display: inline-flex; }
+  #statusbar .tb-select-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  #statusbar .tb-select-chev { color: var(--aura-color-text-dim); font-size: 0.75rem; display: inline-flex; transition: transform 0.12s; }
+  #statusbar .tb-select[aria-expanded="true"] .tb-select-chev { transform: rotate(180deg); color: var(--aura-color-primary); }
+
+  /* Workspace navigation: ‹ › then the strip. */
+  #statusbar .ws-nav { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; gap: 4px; }
+  #statusbar > .right > .ws-bundle > .ws-nav { flex-shrink: 1; }
+  #statusbar .ws-arrows { flex-shrink: 0; }
+  #statusbar .ws-arrows > .tb-btn { width: 34px; }
+  #statusbar .ws-tools > .tb-btn { width: 30px; }
+  #statusbar .view-tools { display: inline-flex; align-items: center; gap: 8px; }
+  /* As before: the - / + glyphs at 1.5x in the unchanged 22px box. */
+  #statusbar .view-step { font-size: 1.275rem; }
+  #statusbar .ws-nav > .ws-nums { border: var(--aura-border); }
+
+  /* The number strip: one row that scrolls sideways. 4.5 numbers show, the
+     cut-off half says there is more. --ws-num-w is one number plus its divider. */
+  .ws-nums {
+    display: flex; align-items: stretch; flex: 0 1 auto; height: 22px;
+    --ws-num-w: 27px;
+    min-width: calc(2 * var(--ws-num-w) - 1px); max-width: calc(4.5 * var(--ws-num-w) - 1px);
+    overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: none;
+    touch-action: pan-x; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  .ws-nums::-webkit-scrollbar { display: none; }
+  .ws-nums:empty { display: none; }
+  /* Edge markers: a primary line on a side with more numbers beyond it. */
+  .ws-nums[data-more-left="true"] { box-shadow: inset 2px 0 0 color-mix(in srgb, var(--aura-color-primary) 60%, transparent); }
+  .ws-nums[data-more-right="true"] { box-shadow: inset -2px 0 0 color-mix(in srgb, var(--aura-color-primary) 60%, transparent); }
+  .ws-nums[data-more-left="true"][data-more-right="true"] {
+    box-shadow: inset 2px 0 0 color-mix(in srgb, var(--aura-color-primary) 60%, transparent), inset -2px 0 0 color-mix(in srgb, var(--aura-color-primary) 60%, transparent);
+  }
+  @media (min-width: 600px) { .ws-nums { --ws-num-w: 39px; } }
   .ws-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    /* Reserve room for at least two digits ("1" and "12" should be the
-     * same width) so the pill row doesn't reflow as workspaces cross
-     * the 10-slot boundary. ~14px of two-digit glyph + 20px horizontal
-     * padding → 34px-ish; rounded up for breathing room. */
-    min-width: 38px;
-    height: 22px;
-    padding: 0 10px;
-    background: transparent;
-    border: var(--aura-border);
-    color: var(--aura-color-text-dim);
-    cursor: pointer;
-    font-family: var(--aura-font-mono);
-    font-size: 0.7rem;
-    line-height: 1;
-    transition: color 0.1s, border-color 0.1s, background 0.1s;
+    flex: 0 0 auto; touch-action: pan-x;
+    display: inline-flex; align-items: center; justify-content: center; width: var(--ws-num-w); height: auto; padding: 0;
+    background: transparent; border: none; border-left: 1px solid var(--aura-color-border);
+    color: var(--aura-color-text-dim); font-family: var(--aura-font-mono); font-size: 0.7rem; line-height: 1; cursor: pointer;
+    transition: color 0.1s, background 0.1s;
   }
-  .ws-pill:hover {
-    color: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
+  .ws-pill:first-child { border-left: none; width: calc(var(--ws-num-w) - 1px); }
+  /* Hover only for pointers that really hover (mouse, pen), not after a finger tap. */
+  :root:not([data-pointer="touch"]) .ws-pill:not([data-active="true"]):hover { color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent); }
+  .ws-pill[data-active="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); font-weight: 700; }
+  .ws-pill[data-empty="true"]:not([data-active="true"]) { opacity: 0.6; }
+  /* In the workspace list (mini bar): full width, bigger touch targets. */
+  .ws-menu-strip { flex-shrink: 0; padding: 2px 4px 8px; margin-bottom: 4px; border-bottom: var(--aura-border); }
+  .ws-menu-strip[hidden] { display: none; }
+  .ws-menu-strip > .ws-nums { --ws-num-w: 34px; height: 30px; max-width: none; width: 100%; border: var(--aura-border); }
+  .ws-menu-strip .ws-pill { font-size: 0.74rem; }
+
+  /* A window dragged over a workspace (lib/windowDrag.ts data-drop-hover). */
+  .ws-pill[data-drop-hover="true"], .ws-row[data-drop-hover="true"] {
+    color: var(--aura-color-bg); background: var(--aura-color-secondary); box-shadow: var(--aura-glow-secondary);
   }
-  .ws-pill[data-active="true"] {
-    color: var(--aura-color-bg);
-    background: var(--aura-color-primary);
-    border-color: var(--aura-color-primary);
-    font-weight: 700;
+
+  /* Dropdowns and the context menu: fixed children of the bar, placed in
+     body-local px by lib/topBarMenus.ts (left / top / max-height inline). */
+  #statusbar .tb-menu { position: fixed; }
+  #ws-menu {
+    width: 280px; font-size: 0.74rem;
+    --ws-label: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim));
   }
-  .ws-pill[disabled] {
-    opacity: 0.35;
-    cursor: not-allowed;
-    pointer-events: none;
+  #ws-menu > .tb-menu-head, #layout-menu .lm-head { font-size: 0.64rem; color: color-mix(in srgb, var(--aura-color-primary) 55%, var(--aura-color-text-dim)); }
+  .ws-foot { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-shrink: 0; margin: 4px -4px -4px; padding: 8px; border-top: var(--aura-border); }
+  .ws-foot-count { margin-right: auto; color: var(--ws-label); font-size: 0.66rem; letter-spacing: 0.08em; }
+  #statusbar .tb-square { width: 30px; height: 30px; font-size: 0.95rem; }
+  .ws-expand { display: none; }
+  #statusbar[data-nums="off"] .ws-expand { display: inline-flex; margin-right: auto; }
+  #statusbar[data-nums="off"] .ws-foot-count { margin-right: 0; }
+  .ws-expand .ws-expand-less, .ws-expand[aria-pressed="true"] .ws-expand-more { display: none; }
+  .ws-expand[aria-pressed="true"] .ws-expand-less { display: inline-flex; }
+  #statusbar .ws-expand[aria-pressed="true"] { color: var(--aura-color-primary); background: transparent; border-color: var(--aura-color-primary); }
+
+  /* Workspace list rows. Shrinks with a short viewport, so the foot stays visible. */
+  .ws-list { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
+  .ws-row {
+    display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
+    border: 1px solid transparent; cursor: pointer; touch-action: pan-y;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
-  /* "‹" / "›" pagination chevrons — same chrome as a pill but always dim. */
-  .ws-pill-nav {
-    color: var(--aura-color-text-dim);
-    font-size: 0.85rem;
-    padding: 0 8px;
+  :root:not([data-pointer="touch"]) .ws-row:not([data-editing]):hover { background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent); }
+  .ws-row[data-active="true"] { color: var(--aura-color-primary); border-color: color-mix(in srgb, var(--aura-color-primary) 45%, transparent); }
+  .ws-row-num { width: 2.2ch; text-align: right; color: var(--aura-color-primary); font-weight: 700; flex-shrink: 0; }
+  .ws-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ws-row-count { color: var(--ws-label); font-size: 0.66rem; flex-shrink: 0; }
+  .ws-row-edit.tb-btn { width: 24px; height: 22px; margin-right: 2px; color: var(--ws-label); border-color: color-mix(in srgb, var(--aura-color-text-dim) 45%, var(--aura-color-border)); font-size: 0.8rem; }
+  .ws-row-edit.tb-btn:hover { border-color: var(--aura-color-primary); }
+  .ws-row-grip { color: var(--ws-label); opacity: 0.7; flex-shrink: 0; display: inline-flex; cursor: grab; }
+  .ws-row:hover .ws-row-grip { opacity: 1; }
+  .ws-row[data-editing="true"] { background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent); cursor: default; }
+  .ws-row[data-armed="true"] { outline: 1px solid var(--aura-color-primary); outline-offset: -1px; }
+  .ws-pill[data-armed="true"] { box-shadow: inset 0 0 0 1px var(--aura-color-primary); }
+  /* Short list (mini bar, data-compact): only the active row, with ‹ › on
+     its left; the footer button expands it to every row. */
+  .ws-row-arrows { display: none; }
+  #ws-menu[data-compact="true"] .ws-row-arrows { display: inline-flex; gap: 4px; flex-shrink: 0; }
+  .ws-row-arrows > .tb-btn { width: 30px; height: 24px; }
+  #ws-menu[data-compact="true"] .ws-row:not([data-active="true"], [data-editing]) { display: none; }
+  #ws-menu[data-compact="true"] .ws-row-grip { display: none; }
+
+  /* Peek: a switch in the short list makes it see-through for 2 s (restarted
+     by every further switch); the strip, ‹ › and the active row's number and
+     name stay readable. Transitions only, so the open animation is untouched. */
+  #ws-menu, #ws-menu > :not(.ws-menu-strip, .ws-list), #ws-menu .ws-row > :not(.ws-row-arrows, .ws-row-num, .ws-row-name) {
+    transition: opacity 0.3s ease-out, background-color 0.3s ease-out, border-color 0.3s ease-out, box-shadow 0.3s ease-out;
   }
-  /* Compact button: icon pill sized like the chevrons, secondary on hover
-   * like "+" (it is a workspace-list action, not a workspace). */
-  .ws-pill-compact {
-    color: var(--aura-color-text-dim);
-    padding: 0 8px;
-    font-size: 0.85rem;
+  #ws-menu[data-peek="true"] { background-color: color-mix(in srgb, var(--aura-color-surface) 15%, transparent); border-color: transparent; box-shadow: none; }
+  #ws-menu[data-peek="true"] > :not(.ws-menu-strip, .ws-list), #ws-menu[data-peek="true"] .ws-row > :not(.ws-row-arrows, .ws-row-num, .ws-row-name) { opacity: 0.3; }
+  #ws-menu[data-peek="true"] .ws-row :is(.ws-row-num, .ws-row-name) { text-shadow: 0 0 3px var(--aura-color-bg), 0 0 6px var(--aura-color-bg); }
+  #ws-menu[data-peek="true"] :is(.ws-nums, .ws-row-arrows > .tb-btn) { background-color: var(--aura-color-surface); }
+  :is(#ws-menu[data-peek="true"], #ws-menu[data-peek="true"] *) { transition-duration: 0.12s; }
+  @media (prefers-reduced-motion: reduce) { #ws-menu, #ws-menu * { transition: none; } }
+
+  /* Inline rename and the context menu's fields. */
+  #statusbar .tb-input {
+    height: 22px; padding: 0 6px; min-width: 0; background: var(--aura-color-bg); border: 1px solid var(--aura-color-primary);
+    color: var(--aura-color-primary); font-family: var(--aura-font-mono); font-size: 0.7rem; letter-spacing: 0.04em; outline: none;
+    box-shadow: var(--aura-glow-subtle); -webkit-user-select: text; user-select: text;
   }
-  .ws-pill-compact:hover {
-    color: var(--aura-color-secondary);
-    border-color: var(--aura-color-secondary);
+  .ws-rename { flex: 1; text-transform: uppercase; }
+  #statusbar .tb-ok { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+  #statusbar .tb-ok:hover { color: var(--aura-color-bg); }
+  #statusbar .tb-danger-fill { color: var(--aura-color-bg); background: var(--aura-color-danger); border-color: var(--aura-color-danger); }
+  #statusbar .tb-danger-fill:hover { color: var(--aura-color-bg); border-color: var(--aura-color-danger); }
+
+  /* Layout menu: the head names the workspace; each row is an icon tile, the
+     name with a one-line description, and a check on the current layout. */
+  #layout-menu { width: 260px; font-size: 0.74rem; --lm-label: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim)); }
+  .lm-head { display: flex; justify-content: space-between; gap: 8px; }
+  .lm-head-ws { color: var(--lm-label); overflow: hidden; text-overflow: ellipsis; }
+  #layout-list { gap: 2px; }
+  .lm-row {
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 4px 8px;
+    background: transparent; border: 1px solid transparent; color: var(--aura-color-text);
+    font: inherit; letter-spacing: 0.06em; text-transform: none; text-align: left; cursor: pointer;
   }
-  /* "+" add-workspace button: secondary color on hover so it reads as a
-   * distinct creation affordance, not just another workspace number. */
-  .ws-pill-add {
-    color: var(--aura-color-text-dim);
-    margin-left: 4px;
-    padding: 0 12px;
-    /* 1.5x the .ws-pill glyph (0.7rem -> 1.05rem) to match the zoom stepper. */
-    font-size: 1.05rem;
+  .lm-row:hover, .lm-row:focus-visible { background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent); }
+  .lm-row[aria-checked="true"] { border-color: color-mix(in srgb, var(--aura-color-primary) 45%, transparent); background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent); }
+  .lm-icon {
+    display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0;
+    border: 1px solid color-mix(in srgb, var(--aura-color-text-dim) 45%, var(--aura-color-border)); color: var(--lm-label); font-size: 0.95rem;
   }
-  .ws-pill-add:hover {
-    color: var(--aura-color-secondary);
-    border-color: var(--aura-color-secondary);
+  .lm-row:hover .lm-icon { color: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+  .lm-row[aria-checked="true"] .lm-icon { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+  .lm-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+  .lm-name { text-transform: uppercase; letter-spacing: 0.08em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lm-row[aria-checked="true"] .lm-name { color: var(--aura-color-primary); }
+  .lm-hint { font-size: 0.62rem; color: var(--lm-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lm-check { display: inline-flex; width: 1em; flex-shrink: 0; color: var(--aura-color-primary); }
+
+  /* Workspace context menu: above the workspace list it may open over. */
+  #statusbar .ws-ctx { width: 210px; z-index: 1150; }
+  .ws-ctx-panel { display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: color-mix(in srgb, var(--aura-color-primary) 6%, transparent); }
+  .ws-ctx-panel[hidden] { display: none; }
+  .ws-ctx-slot { width: 44px; text-align: center; }
+  .ws-ctx-panel .tb-ok, .ws-ctx-panel .tb-danger-fill { margin-left: auto; }
+  .ws-ctx-q { flex: 1; color: var(--aura-color-text-dim); font-size: 0.58rem; }
+
+  /* Drag to reorder: the dragged item dims, a ghost follows the pointer, a
+     glowing marker shows the drop slot. */
+  #statusbar [data-dragging="true"] { opacity: 0.35; outline: 1px dashed var(--aura-color-primary); outline-offset: -1px; }
+  .ws-insert {
+    display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px; margin: 2px 0;
+    border: 1px dashed var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 12%, transparent);
+    color: var(--aura-color-primary); font-size: 0.58rem; letter-spacing: 0.12em; box-shadow: var(--aura-glow-subtle);
+    animation: ws-insert-pulse 0.9s ease-in-out infinite alternate;
   }
+  .ws-insert-bar {
+    flex: 0 0 auto; width: 4px; align-self: stretch; margin: 1px 2px; padding: 0; min-height: 0; border: none;
+    background: var(--aura-color-primary); box-shadow: var(--aura-glow-primary);
+    animation: ws-insert-pulse 0.9s ease-in-out infinite alternate;
+  }
+  @keyframes ws-insert-pulse { from { opacity: 0.65; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .ws-insert, .ws-insert-bar { animation: none; } }
+  /* Above the launcher and the keyboard; under the edge badge (1890), the
+     trusted dialogs (1900) and the lock screen. */
+  .ws-ghost {
+    position: fixed; z-index: 1880; pointer-events: none; display: inline-flex; align-items: center; gap: 8px;
+    padding: 4px 10px; transform: translate(12px, 10px) rotate(-2deg);
+    background: var(--aura-color-surface-2); border: 1px solid var(--aura-color-primary); box-shadow: var(--aura-glow-primary);
+    font-family: var(--aura-font-mono); font-size: var(--aura-font-size-xs); letter-spacing: 0.06em; text-transform: uppercase; color: var(--aura-color-text);
+    -webkit-user-select: none; user-select: none;
+  }
+  .ws-ghost[hidden] { display: none; }
+  /* Touch: centred just below the finger, so the finger does not cover it. */
+  .ws-ghost[data-touch="true"] { transform: translate(-50%, 26px) rotate(-2deg); }
+  .ws-ghost-num { color: var(--aura-color-primary); font-weight: 700; }
+  .ws-ghost-tag { font-size: 0.5rem; padding: 0 4px; color: var(--aura-color-bg); background: var(--aura-color-primary); }
+  body[data-ws-drag="true"], body[data-ws-drag="true"] * { cursor: grabbing !important; }
+
+  /* User menu: fixed header and action row, the sections between scroll. */
+  #user-menu {
+    width: 280px; padding: 0; text-transform: none; letter-spacing: 0.02em; overflow: hidden;
+    --um-label: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim));
+    --um-head: color-mix(in srgb, var(--aura-color-primary) 55%, var(--aura-color-text-dim));
+  }
+  .um-user, .um-actions { flex-shrink: 0; }
+  .um-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .um-body > .um-sec:last-child { border-bottom: none; }
+  .um-user { display: flex; align-items: center; gap: 10px; padding: 10px; border-bottom: var(--aura-border); }
+  .um-avatar {
+    display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; flex-shrink: 0;
+    border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 12%, transparent);
+    font-size: 1rem; font-weight: 700;
+  }
+  /* The initial once the name is known, the user icon until then. */
+  #user-menu[data-initial="true"] .um-avatar-icon, #user-menu:not([data-initial="true"]) #um-initial { display: none; }
+  .um-avatar-icon { display: inline-flex; }
+  .um-who { display: flex; flex-direction: column; min-width: 0; }
+  .um-who b { font-size: 0.82rem; color: var(--aura-color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .um-dim { color: var(--um-label); font-size: 0.64rem; letter-spacing: 0.08em; text-transform: uppercase; }
+  .um-dim[hidden] { display: none; }
+  .um-sec { padding: 6px 4px; border-bottom: var(--aura-border); display: flex; flex-direction: column; gap: 2px; }
+  .um-sec[hidden] { display: none; }
+  .um-sec-head { padding: 2px 6px 4px; color: var(--um-head); font-size: 0.64rem; letter-spacing: 0.14em; text-transform: uppercase; }
+  .um-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; padding: 0 6px; font-size: 0.74rem; }
+  .um-row[hidden] { display: none; }
+  .um-row > span:first-child { color: var(--um-label); flex-shrink: 0; }
+  .um-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .um-toggle { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 6px; color: var(--aura-color-text); font-size: 0.74rem; cursor: default; }
+  /* The switch is the only control; ::before widens its hit area for fingers. */
+  .um-switch { position: relative; width: 26px; height: 14px; padding: 0; border: 1px solid var(--aura-color-border); background: var(--aura-color-bg); flex-shrink: 0; cursor: pointer; }
+  .um-switch::before { content: ''; position: absolute; inset: -7px -6px; }
+  .um-switch:hover { border-color: var(--aura-color-primary); }
+  .um-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; background: var(--aura-color-text-dim); transition: left 0.12s, background 0.12s; }
+  .um-switch[aria-checked="true"] { border-color: var(--aura-color-primary); }
+  .um-switch[aria-checked="true"]::after { left: 14px; background: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
+  .um-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px; border-top: var(--aura-border); }
+  .um-actions-start { margin-right: auto; }
 </style>
