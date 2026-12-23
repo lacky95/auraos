@@ -164,6 +164,27 @@ export function installLauncherPanel(opts: {
     }
     return apps().filter((a) => activeTag === null || tagsOf(a).includes(activeTag));
   }
+  // While a tag or a search narrows the list: one last tile that clears both
+  // and shows every app again.
+  function showAllTile(): string {
+    if (activeTag === null && search.value.trim() === '') return '';
+    const total = apps().length;
+    return `<div class="lo-tile lo-tile-all">
+        <button type="button" class="lo-app lo-show-all" data-lo-show-all title="Show all apps (clears the tag and the search)">
+          <span class="lo-app-initial">${icon('layout-grid')}</span>
+          <span class="lo-app-text"><span class="lo-app-name">Show all apps</span><span class="lo-app-id">${total} apps · clears the filter</span></span>
+        </button>
+      </div>`;
+  }
+  function showAll(): void {
+    search.value = '';
+    activeTag = null;
+    render();
+    // Keyboard users land on the first app; a tap leaves focus alone.
+    if (lastPointerKind() !== 'touch') grid.querySelector<HTMLElement>('.lo-app')?.focus({ preventScroll: true });
+    grid.scrollTop = 0;
+  }
+
   function renderApps(): CatalogApp[] {
     grid.dataset['view'] = view;
     const shown = shownApps();
@@ -175,7 +196,7 @@ export function installLauncherPanel(opts: {
           <span class="lo-app-text"><span class="lo-app-name">${esc(a.name)}</span><span class="lo-app-id">${esc(a.id)}</span></span>
         </button>
         <button type="button" class="lo-more" aria-label="Actions for ${esc(a.name)}" title="Actions" aria-haspopup="menu">${icon('ellipsis')}</button>
-      </div>`).join('');
+      </div>`).join('') + showAllTile();
     markRunning(grid);
     if (focusId) grid.querySelector<HTMLElement>(`.lo-tile[data-app-id="${CSS.escape(focusId)}"] .lo-app`)?.focus({ preventScroll: true });
     empty.hidden = shown.length > 0;
@@ -204,6 +225,7 @@ export function installLauncherPanel(opts: {
 
   grid.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
+    if (t.closest('[data-lo-show-all]')) { showAll(); return; }
     const tile = t.closest<HTMLElement>('.lo-tile[data-app-id]');
     if (!tile) return;
     const id = tile.dataset['appId']!;

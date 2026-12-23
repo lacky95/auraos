@@ -295,6 +295,9 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
   .lo-grid[data-view="list"] .lo-app { flex-direction: row; gap: 10px; padding: 7px 34px 7px 14px; text-align: left; }
   .lo-grid[data-view="list"] .lo-app-initial { width: 38px; flex-shrink: 0; text-align: center; font-size: 0.85rem; }
   .lo-grid[data-view="list"] .lo-app-text { align-items: flex-start; flex: 1; }
+  /* "Show all apps": the last tile while a tag or search filters the list. */
+  .lo-show-all { border-style: dashed; color: var(--aura-color-text-dim); }
+  .lo-show-all .lo-app-initial { display: inline-flex; }
   /* The running dot sits on the tile's top-left corner, over the button. */
   .lo-tile > .app-run-dot { z-index: 1; }
   /* ⋯ in the tile's top-right corner, just inside its border. */
