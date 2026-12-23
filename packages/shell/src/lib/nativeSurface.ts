@@ -72,6 +72,9 @@ export const OVERLAY_SELECTORS: ReadonlyArray<{ name: string; selector: string }
   { name: 'workspaceMenu',  selector: '#ws-ctx:not([hidden])' },
   { name: 'layoutMenu',     selector: '#layout-menu:not([hidden])' },
   { name: 'userMenu',       selector: '#user-menu:not([hidden])' },
+  { name: 'dockMenu',       selector: '.dock-ctx:not([hidden])' },
+  { name: 'launcherMenu',   selector: '#lo-ctx:not([hidden])' },
+  { name: 'processMenu',    selector: '#pm-ctx:not([hidden])' },
   // Notification dialogues (phase 4): window overlay panel / blocking cover,
   // floating panel / phone sheet / full view, AuraOS desktop decision.
   { name: 'notificationDialog', selector: '.aura-dlg[data-open="true"]' },
