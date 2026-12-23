@@ -159,23 +159,54 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
   const settling = (): boolean => performance.now() < settleUntil;
   const settleFor = (ms: number): void => { settleUntil = Math.max(settleUntil, performance.now() + ms); };
 
+  /**
+   * Scrolls the strip so the active number is in view, with a neighbour on
+   * each side when they fit (the next tap is then one tap away); in a strip
+   * too narrow for that, the active number is centred. Moves only as far as
+   * needed, so a strip the user scrolled stays put while the number shows.
+   */
   function revealActive(smooth: boolean): void {
     if (stripTouching) return;
     const btn = pillsEl.querySelector<HTMLElement>('.ws-pill[data-active="true"]');
-    if (!btn) return;
-    // Keep the neighbours in view too, so the next tap is one tap away.
-    const first = (btn.previousElementSibling as HTMLElement | null) ?? btn;
-    const last = (btn.nextElementSibling as HTMLElement | null) ?? btn;
+    const cw = pillsEl.clientWidth;
+    if (!btn || cw <= 0) return;
     // Client rects are scaled by the body zoom, scrollLeft is not: divide by
-    // the strip's own rect / layout ratio.
+    // the strip's own rect / layout ratio. Content starts inside the border.
     const box = pillsEl.getBoundingClientRect();
     const scale = box.width / (pillsEl.offsetWidth || box.width) || 1;
-    const left = (first.getBoundingClientRect().left - box.left) / scale + pillsEl.scrollLeft;
-    const rightEdge = (last.getBoundingClientRect().right - box.left) / scale + pillsEl.scrollLeft;
-    let target = pillsEl.scrollLeft;
-    if (rightEdge > target + pillsEl.clientWidth) target = rightEdge - pillsEl.clientWidth;
-    if (left < target) target = left;
-    if (Math.abs(target - pillsEl.scrollLeft) > 0.5) pillsEl.scrollTo({ left: target, behavior: smooth ? scrollMotion() : 'auto' });
+    const origin = box.left + pillsEl.clientLeft * scale;
+    const at = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      return { l: (r.left - origin) / scale + pillsEl.scrollLeft, r: (r.right - origin) / scale + pillsEl.scrollLeft };
+    };
+    const a = at(btn);
+    const lo = at((btn.previousElementSibling as HTMLElement | null) ?? btn).l;
+    const hi = at((btn.nextElementSibling as HTMLElement | null) ?? btn).r;
+    const cur = pillsEl.scrollLeft;
+    let target = cur;
+    if (hi - lo > cw) {
+      target = (a.l + a.r) / 2 - cw / 2;
+    } else {
+      if (hi > target + cw) target = hi - cw;
+      if (lo < target) target = lo;
+    }
+    target = Math.max(0, Math.min(target, pillsEl.scrollWidth - cw));
+    if (Math.abs(target - cur) > 0.5) pillsEl.scrollTo({ left: target, behavior: smooth ? scrollMotion() : 'auto' });
+  }
+
+  // One reveal per frame, after the render or fit that asked for it has
+  // finished laying out. Instant wins over smooth when both are asked.
+  let revealQueued: 'smooth' | 'instant' | null = null;
+  function queueReveal(smooth: boolean): void {
+    const mode = smooth ? 'smooth' : 'instant';
+    if (revealQueued) { if (mode === 'instant') revealQueued = 'instant'; return; }
+    revealQueued = mode;
+    requestAnimationFrame(() => {
+      const m = revealQueued;
+      revealQueued = null;
+      revealActive(m === 'smooth');
+      updateStripEdges();
+    });
   }
 
   function updateStripEdges(): void {
@@ -192,10 +223,17 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     e.preventDefault();
     pillsEl.scrollLeft += e.deltaMode === 1 ? delta * 16 : delta;
   }, { passive: false });
+  // The strip's width changes with the bar (the selector's name, the fit
+  // tiers, the dropdown opening): keep the active number in view.
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(() => { if (settling()) { revealActive(false); updateStripEdges(); } }).observe(pillsEl);
+    let lastWidth = -1;
+    new ResizeObserver(() => {
+      if (pillsEl.clientWidth === lastWidth) return;
+      lastWidth = pillsEl.clientWidth;
+      queueReveal(false);
+    }).observe(pillsEl);
   }
-  void document.fonts?.ready.then(() => { if (settling()) revealActive(false); });
+  void document.fonts?.ready.then(() => { if (settling()) queueReveal(false); });
   pillsEl.addEventListener('touchstart', () => { stripTouching = true; }, { passive: true });
   pillsEl.addEventListener('touchend', () => { stripTouching = false; }, { passive: true });
   pillsEl.addEventListener('touchcancel', () => { stripTouching = false; }, { passive: true });
@@ -206,10 +244,11 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
   }
 
   /** The strip lives in the bar; in the mini bar it moves to the top of the list (same element). */
+  let stripMoved = false;                    // placeStrip moved it during this fit (that resets its scroll)
   function placeStrip(inMenu: boolean): void {
     const host = inMenu ? wsMenuStrip : wsNav;
     wsMenuStrip.hidden = !inMenu;
-    if (pillsEl.parentElement !== host) host.appendChild(pillsEl);
+    if (pillsEl.parentElement !== host) { host.appendChild(pillsEl); stripMoved = true; }
   }
 
   // ── Render ─────────────────────────────────────────────────────────────
@@ -226,15 +265,33 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     const idx = s.workspaces.findIndex((w) => w.id === activeId);
     const total = s.workspaces.length;
 
-    const keep = pillsEl.scrollLeft;
-    pillsEl.innerHTML = s.workspaces.map((w, i) => {
-      const n = w.members.length;
-      return `<button type="button" class="ws-pill" data-ws-id="${esc(w.id)}" data-ws-idx="${i}" data-active="${w.id === activeId}" data-empty="${n === 0}"${pendingActiveId === w.id ? ' data-pending="true"' : ''} title="${esc(w.name)} (${plural(n, 'window')})">${i + 1}</button>`;
-    }).join('');
-    pillsEl.scrollLeft = keep;
+    // Same count: update the numbers in place. Rebuilding them would make the
+    // browser re-lay the strip, and writing its scroll back would cancel a
+    // smooth reveal still on its way (the ‹ › scrub commits mid-scroll).
+    const pills = [...pillsEl.children] as HTMLElement[];
+    const intact = pills.length === total
+      && pills.every((b, i) => b.classList.contains('ws-pill') && b.dataset['wsIdx'] === String(i) && b.textContent === String(i + 1));
+    if (intact) {
+      s.workspaces.forEach((w, i) => {
+        const b = pills[i]!;
+        const n = w.members.length;
+        b.dataset['wsId'] = w.id;
+        b.dataset['active'] = String(w.id === activeId);
+        b.dataset['empty'] = String(n === 0);
+        if (pendingActiveId === w.id) b.dataset['pending'] = 'true'; else delete b.dataset['pending'];
+        b.title = `${w.name} (${plural(n, 'window')})`;
+      });
+    } else {
+      const keep = pillsEl.scrollLeft;
+      pillsEl.innerHTML = s.workspaces.map((w, i) => {
+        const n = w.members.length;
+        return `<button type="button" class="ws-pill" data-ws-id="${esc(w.id)}" data-ws-idx="${i}" data-active="${w.id === activeId}" data-empty="${n === 0}"${pendingActiveId === w.id ? ' data-pending="true"' : ''} title="${esc(w.name)} (${plural(n, 'window')})">${i + 1}</button>`;
+      }).join('');
+      if (pillsEl.scrollLeft !== keep) pillsEl.scrollLeft = keep;
+    }
     if (stripActiveId !== activeId) {
       stripActiveId = activeId;
-      requestAnimationFrame(() => revealActive(!settling()));
+      queueReveal(!settling());
     }
     updateStripEdges();
 
@@ -348,7 +405,7 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
       renderWsList();
       // In the mini bar the strip is in here: it could not scroll while hidden.
       settleFor(600);
-      requestAnimationFrame(() => { updateStripEdges(); revealActive(false); });
+      queueReveal(false);
     },
     onClose: () => { cancelEdit(); clearPeek(); },
   });
@@ -816,16 +873,20 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     // back; if it ends where it was, its scroll stays put.
     const host = pillsEl.parentElement;
     const scroll = pillsEl.scrollLeft;
+    stripMoved = false;
     fitTopBar({
       bar, right, render, stripSqueezed, placeStrip,
       selectorWidth: () => selector.offsetWidth,
       done: () => {
-        if (pillsEl.parentElement === host) {
-          pillsEl.scrollLeft = scroll;
-          if (settling()) requestAnimationFrame(() => { revealActive(false); updateStripEdges(); });
-        } else {
-          stripActiveId = '';
-          requestAnimationFrame(() => { updateStripEdges(); revealActive(false); });
+        // Moving the strip resets its scroll: put it back if it ended where it
+        // was, then show the active number again (instant: a smooth reveal in
+        // flight was cut off by the move). An unmoved strip is left alone, so
+        // a reveal on its way keeps going.
+        if (stripMoved) {
+          if (pillsEl.parentElement === host) pillsEl.scrollLeft = scroll;
+          queueReveal(false);
+        } else if (settling()) {
+          queueReveal(false);
         }
         // The notification DialogLayer reads this: 'all' = the numbers are not in the bar.
         bundle.dataset['fold'] = bar.dataset['nums'] === 'off' ? 'all' : 'none';
