@@ -109,6 +109,8 @@ import Icon from '../../ui/Icon.astro';
     for (const ev of ['pointerup', 'pointercancel', 'pointerleave'] as const) btn.addEventListener(ev, cancelPress);
     btn.addEventListener('click', () => { if (swallowClick) { swallowClick = false; return; } toggle(); });
     registerAnchor('keyboard', btn);
+    // The public id (owner, 2026-12-23); 'keyboard' stays as its alias.
+    registerAnchor('shell.keyboard', btn);
     claimEarlyClicks('keyboard', toggle);
     document.dispatchEvent(new CustomEvent('aura:dock.refit'));
   }

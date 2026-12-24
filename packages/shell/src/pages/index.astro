@@ -315,6 +315,10 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   import { isHostNestedSender, onAuraChannel, replyTo, senderAppId, setNativeRuntimeCheck } from '../lib/auraChannelShell.ts';
   import { openExternalTab } from '../lib/externalTab.ts';
   import { afterUserClose } from '../lib/lastWindowDialog.ts';
+  import { registerAnchorById } from '../lib/presentation/anchors.ts';
+
+  // UI anchor (owner, 2026-12-23): the desktop, a public shell.* id (SDK SHELL_ANCHORS).
+  registerAnchorById('shell.desktop', 'desktop-content');
 
   const layoutLog = createLogger('shell:layout');
   const iframeLog = createLogger('shell:iframe');

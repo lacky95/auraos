@@ -179,6 +179,8 @@ import Icon from '../../ui/Icon.astro';
     const live = document.getElementById('dock-notif-live');
     const offs: Array<() => void> = [];
     offs.push(registerAnchor(NOTIFICATIONS_ANCHOR, btn));
+    // The public id (owner, 2026-12-23); 'notifications' stays as its alias.
+    offs.push(registerAnchor('shell.notifications', btn));
 
     const onClick = (e: MouseEvent) => {
       e.stopPropagation();

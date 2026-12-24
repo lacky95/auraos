@@ -905,6 +905,12 @@ import Icon from '../ui/Icon.astro';
   import { getAppsSnapshot } from '../../lib/appsSnapshot.ts';
   import { onStage, markBarReady, mark } from '../../lib/bootTimeline.ts';
   import { claimEarlyClicks } from '../../lib/earlyClicks.ts';
+  import { registerAnchorById } from '../../lib/presentation/anchors.ts';
+
+  // UI anchors (owner, 2026-12-23): the public shell.* ids, next to their
+  // elements (lib/presentation/anchors.ts, SDK SHELL_ANCHORS).
+  registerAnchorById('shell.process-manager', 'pm-toggle');
+  registerAnchorById('shell.process-manager.panel', 'pm-panel');
   const keyDispatcher = getKeyDispatcher();
 
   interface InstanceListItem {

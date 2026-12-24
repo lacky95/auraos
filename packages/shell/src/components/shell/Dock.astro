@@ -386,6 +386,13 @@ const { apps, enabledMap = {} } = Astro.props;
 <script>
   import { markBarReady } from '../../lib/bootTimeline.ts';
   import { getKeyDispatcher } from '../../lib/keyDispatcher.ts';
+  import { registerAnchorById } from '../../lib/presentation/anchors.ts';
+
+  // UI anchors (owner, 2026-12-23): the public shell.* ids, next to their
+  // elements (lib/presentation/anchors.ts, SDK SHELL_ANCHORS).
+  registerAnchorById('shell.dock', 'dock');
+  registerAnchorById('shell.launcher', 'dock-launcher-btn');
+  registerAnchorById('shell.dock.apps', 'dock-items');
   const keyDispatcher = getKeyDispatcher();
 
   // Inline `onclick="window.auraToggleLauncher()"` runs at click time, but it

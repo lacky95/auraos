@@ -208,7 +208,7 @@ import Icon from '../../ui/Icon.astro';
 
 <script>
   import { getNotifications, type NotificationsRuntime } from '../../../lib/notifications/shared.ts';
-  import { getAnchor, NOTIFICATIONS_ANCHOR } from '../../../lib/notifications/anchor.ts';
+  import { getAnchor, registerAnchor, NOTIFICATIONS_ANCHOR } from '../../../lib/notifications/anchor.ts';
   import { isUnseen } from '../../../lib/notifications/store.ts';
   import { senderLabel } from '../../../lib/notifications/format.ts';
   import { createConfirmInline } from './ConfirmInline.ts';
@@ -226,6 +226,8 @@ import Icon from '../../ui/Icon.astro';
 
   function mount(panel: HTMLElement) {
     const d = new Disposer();
+    // The public anchor id (owner, 2026-12-23), visible while the list is open.
+    d.add(registerAnchor('shell.notification-center', panel));
     const list = panel.querySelector<HTMLElement>('.notif-center-list')!;
     const empty = panel.querySelector<HTMLElement>('.notif-center-empty')!;
     const errorEl = panel.querySelector<HTMLElement>('.notif-center-error')!;
