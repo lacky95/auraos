@@ -93,6 +93,14 @@ a:hover { text-shadow: var(--aura-glow-primary); }
  * text lifted towards the text colour, so small uppercase labels stay
  * readable in every theme. */
 :root { --shell-label: color-mix(in srgb, var(--aura-color-text) 30%, var(--aura-color-text-dim)); }
+/* The About and Viewport dialogs label with the UI kit's --text-secondary and
+ * hint with --text-muted (both the dim theme colour): lifted here, scoped to
+ * these two dialogs, so labels read like the panels' and hints stay a step
+ * below them. */
+:is([data-role="viewport-dialog"], [data-role="about-dialog"]) {
+  --text-secondary: var(--shell-label);
+  --text-muted: color-mix(in srgb, var(--aura-color-text) 15%, var(--aura-color-text-dim));
+}
 
 /* ── Shell chrome primitives (top bar, dock, launcher, process manager) ──
  * Shared by the bars and panels so their buttons and menus look alike.
