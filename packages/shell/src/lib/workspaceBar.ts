@@ -29,7 +29,7 @@
  * rectToLocal); hit tests compare client rects with client pointer px.
  */
 import * as workspaceClient from './workspaceClient';
-import { registerDropTarget, WINDOW_DRAG_EVENT } from './windowDrag';
+import { registerDropTarget, retrackWindowDrag, WINDOW_DRAG_EVENT } from './windowDrag';
 import { registerContextMenu, closeContextMenus, isMenuKey, LONG_PRESS_MS } from './contextMenu.ts';
 import { toLocal } from './keyboard/floatGesture.ts';
 import { fitTopBar } from './topBarFit.ts';
@@ -49,6 +49,8 @@ const SCRUB_DELAY_MS = 300;
 const WS_PEEK_MS = 2000;
 const DRAG_START_PX = 5;
 const EDGE_SCROLL_PX = 36;
+/** A window dragged onto the selector opens the workspace list after this. */
+const DRAG_OPEN_DWELL_MS = 350;
 const NAME_MAX = 40;
 
 const FALLBACK_LAYOUTS: LayoutMeta[] = [
@@ -849,21 +851,97 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
       return workspaceClient.addMemberToWorkspace(data as string, src.viewId);
     },
   });
-  // Mini bar: the numbers are in the list, so it opens (full) for the whole
-  // window drag and closes when the drag ends.
+  // While a window is dragged, the bar helps it reach any workspace:
+  //  • near an end of the number strip (in the bar or in the dropdown) the
+  //    strip scrolls, faster the closer the pointer gets; resting on ‹ ›
+  //    scrolls it that way too;
+  //  • resting on the selector opens the full workspace list (the mini bar
+  //    opens it at once, its numbers live there); near the list's top or
+  //    bottom edge the list scrolls;
+  //  • a list opened for the drag closes when the drag ends.
+  // The drop hover follows the scrolling content (retrackWindowDrag).
   let openedForWindowDrag = false;
+  let windowDragging = false;
+  let wx = 0;
+  let wy = 0;
+  let windowRaf = 0;
+  let selectorTimer = 0;
+
+  function openForWindowDrag(): void {
+    if (menus.isOpen(wsMenu)) return;
+    menus.open(wsMenu);
+    wsExpanded = true;
+    syncCompact();
+    menus.placeOpen();
+    openedForWindowDrag = true;
+  }
+  /** One step of edge scrolling for `box` along an axis; true when it moved. */
+  function edgeStep(box: HTMLElement, y: boolean, pos: number, start: number, end: number): boolean {
+    const room = y ? box.scrollHeight - box.clientHeight : box.scrollWidth - box.clientWidth;
+    if (room <= 0) return false;
+    let v = 0;
+    if (pos < start + EDGE_SCROLL_PX) v = -Math.min(1, (start + EDGE_SCROLL_PX - pos) / EDGE_SCROLL_PX);
+    else if (pos > end - EDGE_SCROLL_PX) v = Math.min(1, (pos - end + EDGE_SCROLL_PX) / EDGE_SCROLL_PX);
+    if (!v) return false;
+    const before = y ? box.scrollTop : box.scrollLeft;
+    if (y) box.scrollTop += v * 12; else box.scrollLeft += v * 12;
+    return (y ? box.scrollTop : box.scrollLeft) !== before;
+  }
+  function windowDragTick(): void {
+    if (!windowDragging) return;
+    let moved = false;
+    if (pillsEl.clientWidth > 0) {
+      // A band around the strip: a little above and below, and past its ends,
+      // so a pointer that overshoots the last number keeps scrolling.
+      const r = pillsEl.getBoundingClientRect();
+      if (wy >= r.top - 8 && wy <= r.bottom + 8 && wx >= r.left - 48 && wx <= r.right + 48) {
+        moved = edgeStep(pillsEl, false, wx, r.left, r.right);
+      }
+    }
+    const arrow = document.elementFromPoint(wx, wy)?.closest<HTMLButtonElement>('[data-ws-action="prev"], [data-ws-action="next"]');
+    if (arrow && bar.contains(arrow) && !arrow.closest('.ws-row')) {
+      const before = pillsEl.scrollLeft;
+      pillsEl.scrollLeft += arrow.dataset['wsAction'] === 'prev' ? -8 : 8;
+      moved = moved || pillsEl.scrollLeft !== before;
+    }
+    if (menus.isOpen(wsMenu) && listEl.clientHeight > 0) {
+      const r = listEl.getBoundingClientRect();
+      if (wx >= r.left && wx <= r.right && wy >= r.top - 24 && wy <= r.bottom + 24) {
+        moved = edgeStep(listEl, true, wy, r.top, r.bottom) || moved;
+      }
+    }
+    if (moved) { updateStripEdges(); retrackWindowDrag(); }
+    windowRaf = requestAnimationFrame(windowDragTick);
+  }
+  function onWindowDragMove(e: PointerEvent): void {
+    wx = e.clientX;
+    wy = e.clientY;
+    const overSelector = !!document.elementFromPoint(wx, wy)?.closest('#ws-collapse-btn');
+    if (overSelector && !menus.isOpen(wsMenu)) {
+      if (!selectorTimer) selectorTimer = window.setTimeout(() => { selectorTimer = 0; if (windowDragging) openForWindowDrag(); }, DRAG_OPEN_DWELL_MS);
+    } else if (selectorTimer) {
+      clearTimeout(selectorTimer);
+      selectorTimer = 0;
+    }
+  }
   window.addEventListener(WINDOW_DRAG_EVENT, (e) => {
     const active = (e as CustomEvent<{ active: boolean }>).detail?.active === true;
     if (active) {
-      if (bar.dataset['nums'] !== 'off' || menus.isOpen(wsMenu)) return;
-      menus.open(wsMenu);
-      wsExpanded = true;
-      syncCompact();
-      menus.placeOpen();
-      openedForWindowDrag = true;
-    } else if (openedForWindowDrag) {
-      openedForWindowDrag = false;
-      menus.closeAll();
+      windowDragging = true;
+      window.addEventListener('pointermove', onWindowDragMove, { capture: true, passive: true });
+      cancelAnimationFrame(windowRaf);
+      windowRaf = requestAnimationFrame(windowDragTick);
+      if (bar.dataset['nums'] === 'off') openForWindowDrag();
+    } else {
+      windowDragging = false;
+      window.removeEventListener('pointermove', onWindowDragMove, { capture: true });
+      cancelAnimationFrame(windowRaf);
+      clearTimeout(selectorTimer);
+      selectorTimer = 0;
+      if (openedForWindowDrag) {
+        openedForWindowDrag = false;
+        menus.closeAll();
+      }
     }
   });
 
