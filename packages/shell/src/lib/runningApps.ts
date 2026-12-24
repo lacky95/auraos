@@ -10,10 +10,18 @@ import { osEvents } from './osEvents.ts';
 type Listener = (running: ReadonlySet<string>) => void;
 
 export interface RunningInstance { instanceId: string; state: string }
+/**
+ * What an app's dot shows: `loading` while an instance starts or resumes,
+ * `running` with an open activity (window), `background` when it runs (or
+ * is paused) without one.
+ */
+export type RunState = 'loading' | 'running' | 'background';
+const LOADING_STATES = new Set(['creating', 'created', 'starting', 'started', 'resuming']);
 
 const listeners = new Set<Listener>();
 let running: ReadonlySet<string> = new Set();
 let instancesByApp: ReadonlyMap<string, readonly RunningInstance[]> = new Map();
+let stateByApp: ReadonlyMap<string, RunState> = new Map();
 let timer = 0;
 let started = false;
 
@@ -22,6 +30,7 @@ async function refresh(): Promise<void> {
     const apps = await getAppsSnapshot();
     const next = new Set<string>();
     const byApp = new Map<string, RunningInstance[]>();
+    const states = new Map<string, RunState>();
     for (const a of apps) {
       const id = a.manifest?.id;
       if (!id) continue;
@@ -29,10 +38,16 @@ async function refresh(): Promise<void> {
         .map((i) => i as { instanceId?: string; state?: string; inPool?: boolean })
         .filter((i) => !i.inPool && typeof i.instanceId === 'string')
         .map((i) => ({ instanceId: i.instanceId!, state: i.state ?? '' }));
-      if (live.length) { next.add(id); byApp.set(id, live); }
+      if (!live.length) continue;
+      next.add(id);
+      byApp.set(id, live);
+      const liveIds = new Set(live.map((i) => i.instanceId));
+      const hasActivity = (a.activities ?? []).some((x) => liveIds.has((x as { parentInstanceId?: string }).parentInstanceId ?? ''));
+      states.set(id, live.some((i) => LOADING_STATES.has(i.state)) ? 'loading' : hasActivity ? 'running' : 'background');
     }
     running = next;
     instancesByApp = byApp;
+    stateByApp = states;
     for (const fn of listeners) fn(running);
   } catch { /* the next event retries */ }
 }
@@ -60,10 +75,19 @@ export function runningInstances(appId: string): readonly RunningInstance[] {
   return instancesByApp.get(appId) ?? [];
 }
 
-/** Sets `data-running` on every `[data-app-id]` tile under `root`. */
+/** The app's dot state, or null when it doesn't run. */
+export function runState(appId: string): RunState | null {
+  return stateByApp.get(appId) ?? null;
+}
+
+/** Sets `data-running` and `data-run-state` on every `[data-app-id]` tile under `root`. */
 export function markRunning(root: ParentNode, set: ReadonlySet<string> = running): void {
   for (const el of root.querySelectorAll<HTMLElement>('[data-app-id]')) {
-    const on = set.has(el.dataset['appId'] ?? '');
+    const id = el.dataset['appId'] ?? '';
+    const on = set.has(id);
     if ((el.dataset['running'] === 'true') !== on) el.dataset['running'] = String(on);
+    const state = on ? stateByApp.get(id) ?? 'running' : null;
+    if (state) { if (el.dataset['runState'] !== state) el.dataset['runState'] = state; }
+    else if (el.dataset['runState']) delete el.dataset['runState'];
   }
 }

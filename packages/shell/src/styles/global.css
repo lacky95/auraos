@@ -159,15 +159,21 @@ a:hover { text-shadow: var(--aura-glow-primary); }
   color: var(--aura-color-danger); background: color-mix(in srgb, var(--aura-color-danger) 12%, transparent);
 }
 
-/* An app with a running instance: the process manager button's dot, on the
- * icon's top-left corner. Set data-running="true" on the tile. */
+/* An app with a running instance: a dot on the icon's top-left corner
+ * (runningApps.markRunning sets data-running and data-run-state on the tile).
+ *   running    solid, static: it has an open activity (window)
+ *   loading    soft blink: an instance starts or resumes
+ *   background a ring: it runs (or is paused) without an activity */
 [data-running="true"] > .app-run-dot { display: block; }
 .app-run-dot {
   display: none; position: absolute; top: 4px; left: 4px; width: 6px; height: 6px; border-radius: 50%;
   background: var(--aura-color-primary); box-shadow: var(--aura-glow-primary); pointer-events: none;
-  animation: app-run-pulse 1.6s ease-in-out infinite;
 }
-@keyframes app-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+[data-run-state="loading"] > .app-run-dot { animation: app-run-pulse 1.6s ease-in-out infinite; }
+[data-run-state="background"] > .app-run-dot {
+  background: transparent; box-shadow: inset 0 0 0 1.5px var(--aura-color-primary);
+}
+@keyframes app-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .app-run-dot { animation: none; } }
 
 /* Less motion, when asked: the bars, panels and their menus stop animating
