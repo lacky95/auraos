@@ -23,6 +23,7 @@ export const SHELL_ANCHORS = [
   { id: 'shell.clock', description: 'The clock in the status bar.' },
   { id: 'shell.zoom', description: 'The page zoom level in the status bar, which resets the zoom (wide screens only).' },
   { id: 'shell.settings', description: 'The Viewport settings button in the status bar (wide screens only).' },
+  { id: 'shell.user-menu', description: 'The user menu button in the top bar.' },
   { id: 'shell.dock', description: 'The Dock at the bottom of the screen.' },
   { id: 'shell.launcher', description: 'The launcher button in the Dock.' },
   { id: 'shell.dock.apps', description: 'The running apps in the Dock.' },

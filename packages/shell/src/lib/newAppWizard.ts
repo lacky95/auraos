@@ -374,20 +374,14 @@ export function initAppWizard(): void {
   const cancelAnswer = (): WizardResult => (w.created ? { created: w.created } : 'cancelled');
   function requestCancel(): void { if (!holdCancel()) dialog!.answer(cancelAnswer()); }
 
-  // Before the controller's own listeners (it wires them on the first ask):
-  // the same target and phase, so these run first and may hold the key.
-  window.addEventListener('keydown', (ev) => {
-    if (!e.dlg.open || !dialog?.shown() || !ev.isTrusted || ev.isComposing) return;
-    if ((ev.key === 'Escape' || ev.key === 'Esc') && holdCancel()) { ev.preventDefault(); ev.stopImmediatePropagation(); }
-  }, { capture: true });
-  e.dlg.addEventListener('cancel', (ev) => {
-    if (holdCancel()) { ev.preventDefault(); ev.stopImmediatePropagation(); }
-  });
-
   dialog = createShellDialog<WizardQuestion, WizardResult>({
     id: 'app-wizard',
     dialog: () => e.dlg,
     keyboardHost: true,
+    // Esc (also from the on-screen keyboard), the browser's close request and
+    // a foreign close: held while a create runs or the discard question comes
+    // up or goes (the controller's hook, shellDialog.ts mayCancel).
+    mayCancel: () => !holdCancel(),
     present: (q) => {
       const src = catalogApp(q.sourceAppId);
       Object.assign(w, { q, step: 0, seen: 0, idTouched: false, iconTouched: false, dirty: false, scope: 'user', phase: 'edit', created: '' });

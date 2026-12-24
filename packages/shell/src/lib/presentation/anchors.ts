@@ -296,6 +296,7 @@ export const SHELL_ANCHOR_IDS = [
   'shell.clock',
   'shell.zoom',
   'shell.settings',
+  'shell.user-menu',
   'shell.dock',
   'shell.launcher',
   'shell.dock.apps',
