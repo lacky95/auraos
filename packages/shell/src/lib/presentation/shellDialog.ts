@@ -20,6 +20,9 @@
  *     focused control (a held Enter answers nothing), Esc and the browser's
  *     close request as the dialog's cancel answer;
  *   - the `closedByUs` pattern: any close that is not ours is the cancel too;
+ *   - `mayCancel` (owner, 2026-12-24): asked before any of those cancels, so
+ *     a dialog can hold its question (a wizard's "discard?") without its own
+ *     key and close listeners;
  *   - focus restore on close.
  * Optional:
  *   - `guards`: the KBD-GUARD timing of lib/approvals/dialogClient.ts (no
@@ -182,6 +185,13 @@ export interface ShellDialogOptions<Q, A> {
   initialFocus?: () => HTMLElement | null;
   /** Esc, the browser's close request and a close it does on its own. Read when it happens. */
   cancel: () => A;
+  /**
+   * Asked before Esc, the browser's close request or a close the dialog did
+   * on its own answers `cancel()` (owner, 2026-12-24): false keeps the
+   * question, and a close is undone. A failing hook keeps it too. Default:
+   * always may.
+   */
+  mayCancel?: () => boolean | Promise<boolean>;
   /** Without the dialog in this document. Default: `cancel()`. */
   absent?: () => A;
   /** Enter in a text field. */
@@ -230,9 +240,9 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     if (!dlg.hasAttribute('aria-modal')) dlg.setAttribute('aria-modal', 'true');
     if (o.keyboardHost) dlg.setAttribute('data-aura-keyboard-host', '');
     const surface = register({ id: o.id, cls, element: () => dlg, modal: true, exclusive: true, ownerOnly: cls === 'security' });
-    const closer = watchClose(dlg, () => { if (current && isShown && !dlg.open) answer(o.cancel()); });
+    const closer = watchClose(dlg, () => { if (current && isShown && !dlg.open) requestCancel(); });
     // The browser's close request (Android back, a CloseWatcher) is Esc: the cancel, never during the keyboard guard.
-    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); if (current && !guards?.keys()) answer(o.cancel()); });
+    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); if (current && !guards?.keys()) requestCancel(); });
     if (o.guards) {
       guards = createGuards(dlg, o.guards);
       // The pointer guard: a click or tap on a button does nothing; during the keyboard guard neither does a keyboard-made one.
@@ -257,7 +267,7 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
   /** What one key does in the dialog: true when it acted (the key's default is then cancelled). */
   function dialogKey(dlg: HTMLDialogElement, key: string, m: { shift?: boolean; repeat?: boolean; alt?: boolean; ctrl?: boolean; meta?: boolean }, at: HTMLElement | null): boolean {
     const inside = !!at && dlg.contains(at);
-    if (key === 'Escape' || key === 'Esc') { answer(o.cancel()); return true; }
+    if (key === 'Escape' || key === 'Esc') { requestCancel(); return true; }
     if (key === 'Tab') { cycleFocus(controlsOf(dlg), inside ? at : null, !!m.shift); return true; }
     if (ARROW_STEP[key] && stepAnswer(o.answers(), at, key)) return true;
     if (key === 'Enter' && at && inside && at.tagName !== 'TEXTAREA' && !m.alt && !m.ctrl && !m.meta) {
@@ -335,6 +345,19 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     if (isShown && lockActive()) { hide(); return; }
     if (!isShown && current) show();
     else if (!current) pump();
+  }
+
+  /** Esc, the close request or a foreign close: the cancel answer, unless `mayCancel` keeps the question. */
+  function requestCancel(): void {
+    const asked = current;
+    if (!asked) return;
+    if (!o.mayCancel) { answer(o.cancel()); return; }
+    void Promise.resolve().then(() => o.mayCancel!()).catch(() => false).then((may) => {
+      if (current !== asked) return;
+      if (may) { answer(o.cancel()); return; }
+      const w = wired;
+      if (w && isShown && !w.dlg.open) w.dlg.showModal();
+    });
   }
 
   function answer(a: A): void {

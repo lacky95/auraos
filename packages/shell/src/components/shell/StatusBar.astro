@@ -248,6 +248,7 @@ let initialTimeZone: string = '';
 <AboutDialog client:idle={{ timeout: 3000 }} />
 
 <script>
+  import { registerAnchorById } from '../../lib/presentation/anchors.ts';
   import { markBarReady } from '../../lib/bootTimeline.ts';
   import { requestOpen } from '../../lib/openRequest.ts';
   import { claimEarlyClicks } from '../../lib/earlyClicks.ts';
@@ -267,6 +268,15 @@ let initialTimeZone: string = '';
   import { loadUserMenuInfo, type UserMenuInfo } from '../../lib/userMenu.ts';
 
   const keyDispatcher = getKeyDispatcher();
+
+  // UI anchors (owner, 2026-12-23): the public shell.* ids, next to their
+  // elements (lib/presentation/anchors.ts, SDK SHELL_ANCHORS).
+  registerAnchorById('shell.statusbar', 'statusbar');
+  registerAnchorById('shell.about', 'os-about-btn');
+  registerAnchorById('shell.workspace-bar', 'ws-bundle');
+  registerAnchorById('shell.clock', 'clock');
+  registerAnchorById('shell.zoom', 'zoom-level');
+  registerAnchorById('shell.settings', 'settings-btn');
 
   // When the user turns OFF "auto-reload on source change" in the Viewport
   // dialog, a shell change reveals a "reload pending" chip instead of

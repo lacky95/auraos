@@ -412,6 +412,12 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
   import { installLauncherPanel } from '../../lib/launcherPanel.ts';
   import { refreshCatalog } from '../../lib/appCatalog.ts';
   import { iconSet } from '../../lib/iconTemplate.ts';
+  import { registerAnchorById } from '../../lib/presentation/anchors.ts';
+
+  // UI anchors (owner, 2026-12-23): the public shell.* ids, next to their
+  // elements (lib/presentation/anchors.ts, SDK SHELL_ANCHORS).
+  registerAnchorById('shell.launcher.panel', 'lo-panel');
+  registerAnchorById('shell.launcher.search', 'lo-search');
   const keyDispatcher = getKeyDispatcher();
 
   const panel  = document.getElementById('lo-panel') as HTMLElement;

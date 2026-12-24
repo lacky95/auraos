@@ -185,6 +185,47 @@ test('generic: one question at a time, in order; a close the browser does on its
   assert.equal(generic.pending(), 0);
 });
 
+test('mayCancel (owner, 2026-12-24): false holds the question on Esc, the close request and a foreign close; true lets the cancel through', async () => {
+  doc.body.insertAdjacentHTML('beforeend', '<dialog id="held"><button id="h-no" type="button">NO</button><button id="h-yes" type="button">YES</button></dialog>');
+  const hdlg = $<HTMLDialogElement>('held');
+  let may: boolean | Promise<boolean> = false;
+  let asked = 0;
+  const held = createShellDialog<string, string>({
+    id: 'held',
+    dialog: () => hdlg,
+    present: () => {},
+    answers: () => [$('h-no'), $('h-yes')],
+    cancel: () => 'cancel',
+    mayCancel: () => { asked++; return may; },
+  });
+  let settled = false;
+  const a = held.ask('wizard').then((v) => { settled = true; return v; });
+  assert.equal(key('Escape'), true, 'Esc is still taken');
+  await sleep(5);
+  assert.equal(asked, 1);
+  assert.equal(settled, false, 'kept on Esc');
+  assert.equal(hdlg.open, true);
+  hdlg.dispatchEvent(new dom.Event('cancel', { cancelable: true }) as unknown as Event);
+  await sleep(5);
+  assert.equal(asked, 2);
+  assert.equal(settled, false, 'kept on the close request');
+  hdlg.close();
+  await until(() => asked === 3, 'asked on a foreign close');
+  await until(() => hdlg.open, 'a foreign close is undone');
+  assert.equal(settled, false);
+  may = Promise.resolve(true);
+  key('Escape');
+  assert.equal(await a, 'cancel', 'a later yes lets the cancel through');
+  assert.equal(hdlg.open, false);
+  const b = held.ask('again');
+  may = Promise.reject(new Error('boom'));
+  key('Escape');
+  await sleep(5);
+  assert.equal(hdlg.open, true, 'a failing hook keeps the question');
+  held.answer('yes');
+  assert.equal(await b, 'yes');
+});
+
 test('generic: waits behind the owner dialog (security) and shows when it closes', async () => {
   const owner = $<HTMLDialogElement>('aura-owner-password');
   owner.showModal();

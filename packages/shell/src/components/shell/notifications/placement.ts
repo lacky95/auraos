@@ -13,7 +13,7 @@
  *
  * Every watcher returns a disposer.
  */
-import { NOTIFICATIONS_ANCHOR, watchAnchor } from '../../../lib/notifications/anchor.ts';
+import { NOTIFICATIONS_ANCHOR, observeLayout, watchAnchor } from '../../../lib/notifications/anchor.ts';
 
 export const PHONE_MAX_WIDTH = 640;
 
@@ -57,41 +57,27 @@ export function computePlacement(anchor: Element | null): Placement {
 /** Calls `cb` now and whenever size, zoom, keyboard or the anchor change. */
 export function watchPlacement(cb: (p: Placement) => void): () => void {
   let anchor: Element | null = null;
-  let raf = 0;
   let last = '';
   const run = () => {
-    raf = 0;
     const p = computePlacement(anchor);
     const key = `${p.phone}|${p.right}|${p.keyboard}`;
     if (key === last) return;
     last = key;
     cb(p);
   };
-  const schedule = () => { if (!raf) raf = requestAnimationFrame(run); };
-  const ro = new ResizeObserver(schedule);
-  ro.observe(document.body);
+  // The triggers (size, zoom, keyboard) are the shell's one layout watcher
+  // (lib/presentation/anchors.ts observeLayout), shared with the anchors.
+  const layout = observeLayout(run);
   const offAnchor = watchAnchor<Element>(NOTIFICATIONS_ANCHOR, (el) => {
-    if (anchor) ro.unobserve(anchor);
+    if (anchor) layout.unobserve(anchor);
     anchor = el;
-    if (el) ro.observe(el);
-    schedule();
+    if (el) layout.observe(el, false);
+    layout.schedule();
   });
-  // Zoom changes rewrite body's inline style (transform / width).
-  const mo = new MutationObserver(schedule);
-  mo.observe(document.body, { attributes: true, attributeFilter: ['style', 'data-autohide-bars'] });
-  window.addEventListener('resize', schedule);
-  const vv = window.visualViewport;
-  vv?.addEventListener('resize', schedule);
-  vv?.addEventListener('scroll', schedule);
   run();
   return () => {
-    if (raf) cancelAnimationFrame(raf);
-    ro.disconnect();
-    mo.disconnect();
+    layout.dispose();
     offAnchor();
-    window.removeEventListener('resize', schedule);
-    vv?.removeEventListener('resize', schedule);
-    vv?.removeEventListener('scroll', schedule);
   };
 }
 

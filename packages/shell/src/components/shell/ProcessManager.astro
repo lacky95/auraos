@@ -948,6 +948,12 @@ import Icon from '../ui/Icon.astro';
   import { registerContextMenu, closeContextMenus, onLongPress, heldRecently, isMenuKey } from '../../lib/contextMenu.ts';
   import { showMenuAt, showMenuAtElement, menuItems, handleMenuKey } from '../../lib/pmContextMenu.ts';
   import '../../lib/pointerKind.ts';
+  import { registerAnchorById } from '../../lib/presentation/anchors.ts';
+
+  // UI anchors (owner, 2026-12-23): the public shell.* ids, next to their
+  // elements (lib/presentation/anchors.ts, SDK SHELL_ANCHORS).
+  registerAnchorById('shell.process-manager', 'pm-toggle');
+  registerAnchorById('shell.process-manager.panel', 'pm-panel');
   const keyDispatcher = getKeyDispatcher();
 
   interface InstanceListItem {

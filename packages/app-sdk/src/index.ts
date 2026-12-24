@@ -38,6 +38,9 @@ export type {
 } from './flight.js';
 // Interface Registry — `osClient.interfaces`. Discovery + runtime registration.
 export { InterfacesApi } from './interfaces.js';
+// Shell anchor ids: the public names of places in the shell UI (owner, 2026-12-23).
+export { SHELL_ANCHORS, isShellAnchorId } from './anchors.js';
+export type { ShellAnchor, ShellAnchorId } from './anchors.js';
 export { appHostHandoffUrl, appHostUrl, appHostUrlFromRequest } from './hosts.js';
 // The one App Host name rule, for pages that must tell this desktop's apps apart from websites.
 export { parseAppHost } from './hostRules.js';
