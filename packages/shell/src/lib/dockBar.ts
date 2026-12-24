@@ -24,6 +24,7 @@ import { fitDock, type DockLayout } from './dockFit.ts';
 import { closeContextMenus, heldRecently, isMenuKey, onLongPress, registerContextMenu } from './contextMenu.ts';
 import { lastPointerKind } from './pointerKind.ts';
 import { markRunning, runningInstances, watchRunningApps } from './runningApps.ts';
+import './runDotHint.ts';
 import { processStateLabel, runProcessAction } from './processActions.ts';
 import { localViewport, rectToLocal, toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';

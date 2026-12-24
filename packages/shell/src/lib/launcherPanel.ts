@@ -22,6 +22,7 @@ import { isPinned, onDockPins, setPinned } from './dockPins.ts';
 import { fuzzyScore } from './fuzzyMatch.ts';
 import { closeContextMenus, heldRecently, isMenuKey, onLongPress, registerContextMenu } from './contextMenu.ts';
 import { markRunning, runningInstances, watchRunningApps } from './runningApps.ts';
+import './runDotHint.ts';
 import { processStateLabel, runProcessAction, type ProcessAction } from './processActions.ts';
 import { toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';

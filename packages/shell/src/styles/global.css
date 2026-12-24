@@ -167,12 +167,24 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 [data-running="true"] > .app-run-dot { display: block; }
 .app-run-dot {
   display: none; position: absolute; top: 4px; left: 4px; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--aura-color-primary); box-shadow: var(--aura-glow-primary); pointer-events: none;
+  background: var(--aura-color-primary); box-shadow: var(--aura-glow-primary);
 }
+/* A tap or click on the dot shows its state (lib/runDotHint.ts): the hit area
+ * is a square from the tile's corner to a bit past the dot (about 18px). */
+.app-run-dot { pointer-events: auto; cursor: help; }
+.app-run-dot::before { content: ''; position: absolute; inset: -4px -8px -8px -4px; }
 [data-run-state="loading"] > .app-run-dot { animation: app-run-pulse 1.6s ease-in-out infinite; }
 [data-run-state="background"] > .app-run-dot {
   background: transparent; box-shadow: inset 0 0 0 1px var(--aura-color-primary);
 }
+.run-dot-hint {
+  position: fixed; z-index: 1230; pointer-events: none; padding: 3px 8px; max-width: min(320px, calc(100% - 16px));
+  background: var(--aura-color-surface-2); border: 1px solid var(--aura-color-primary);
+  box-shadow: var(--aura-glow-subtle), 0 4px 12px rgba(0, 0, 0, 0.45);
+  color: var(--aura-color-text); font-family: var(--aura-font-mono); font-size: var(--aura-font-size-xs);
+  letter-spacing: 0.04em; line-height: 1.35; animation: tb-menu-in 0.12s ease-out;
+}
+.run-dot-hint[hidden] { display: none; }
 @keyframes app-run-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .app-run-dot { animation: none; } }
 
