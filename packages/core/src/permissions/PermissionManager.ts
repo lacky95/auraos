@@ -52,6 +52,9 @@ export const ENFORCED_PERMISSIONS: readonly string[] = [
   // Flights, floating windows above every workspace (owner, 2026-12-23; was the unenforced
   // `system.overlay`). Privileged: declaring it only requests it, the owner grants it (GrantStore).
   'shell.flight',
+  // App overlays over the desktop (owner, 2026-12-23: the Shell Overlay API). Privileged like
+  // shell.flight: declaring it only requests it, the owner grants it (GrantStore).
+  'shell.overlays',
 ];
 const ENFORCED = new Set<string>(ENFORCED_PERMISSIONS);
 

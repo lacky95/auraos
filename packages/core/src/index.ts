@@ -107,3 +107,5 @@ export { renderIdentityFiles, identityFilesSubpath, isNonRootIdentity } from './
 export * from './homes/importReport.js';
 export * from './homes/importMarkers.js';
 export * from './homes/plan.js';
+// The Shell Overlay API contract (owner, 2026-12-23): schema, types and limits, data only.
+export * from './presentation/overlays.js';

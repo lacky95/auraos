@@ -60,8 +60,22 @@ export const APP_FRAME_ALLOW = [
   'autoplay',
 ].join('; ');
 
-/** Every frame in the shell that shows an app. */
-export const APP_FRAME_SELECTOR = '.app-slot iframe, #focus-frame, #flight-layer iframe.flight-frame, #flight-staging iframe';
+/**
+ * The sandbox of an app overlay's frame (owner, 2026-12-23: the Shell Overlay
+ * API): an app frame's, minus `allow-modals` (no alert or confirm over the
+ * desktop) and `allow-popups` (links open through the shell). It asks for no
+ * browser feature (`OVERLAY_FRAME_ALLOW`).
+ */
+export const OVERLAY_FRAME_SANDBOX = APP_FRAME_SANDBOX.split(' ').filter((f) => f !== 'allow-modals' && f !== 'allow-popups').join(' ');
+export const OVERLAY_FRAME_ALLOW = '';
+
+/** Every frame in the shell that shows an app. App overlay frames are app frames too (attribution stays frame-based). */
+export const APP_FRAME_SELECTOR = '.app-slot iframe, #focus-frame, #flight-layer iframe.flight-frame, #flight-staging iframe, #overlay-layer iframe.overlay-frame';
+
+/** An app overlay's frame (lib/presentation/overlays/layer.ts): it may send only `aura.overlay.*` (auraChannelShell.ts). */
+export function isOverlayFrame(frame: Element): boolean {
+  return frame.classList.contains('overlay-frame') && !!frame.closest('#overlay-layer');
+}
 
 const HANDOFF_ROUTE = '/api/app-hosts/handoff';
 
@@ -170,6 +184,10 @@ export async function resolveAppFrame(target: AppFrameTarget, deps: ResolveAppFr
 // ── the iframe ───────────────────────────────────────────────────────────────
 
 const loadSeq = new WeakMap<HTMLIFrameElement, number>();
+/** A frame's own sandbox and feature policy, when not an app window's (an overlay frame's). */
+const frameOpts = new WeakMap<HTMLIFrameElement, AppFrameOptions>();
+
+export interface AppFrameOptions { sandbox: string; allow: string }
 const readyHooked = new WeakSet<HTMLIFrameElement>();
 
 /** Whether a frame shows (or is opening) an app: `setAppFrameUrl` pointed it at an App Host. */
@@ -246,8 +264,9 @@ function navigateHostFrame(frame: HTMLIFrameElement, url: string, appId: string)
   delete frame.dataset['auraFrameReady'];
   delete frame.dataset['auraSystemApp'];
   // The sandbox must be in place before the frame ever gets a src.
-  frame.setAttribute('sandbox', APP_FRAME_SANDBOX);
-  frame.setAttribute('allow', APP_FRAME_ALLOW);
+  const opts = frameOpts.get(frame);
+  frame.setAttribute('sandbox', opts?.sandbox ?? APP_FRAME_SANDBOX);
+  frame.setAttribute('allow', opts?.allow ?? APP_FRAME_ALLOW);
   clearFrameNotice(frame);
   if (!readyHooked.has(frame)) {
     readyHooked.add(frame);
@@ -274,7 +293,8 @@ function navigateHostFrame(frame: HTMLIFrameElement, url: string, appId: string)
 }
 
 /** Point a frame at a view's logical URL: its App Host, through a fresh handoff. */
-export function setAppFrameUrl(frame: HTMLIFrameElement, url: string, appId: string): void {
+export function setAppFrameUrl(frame: HTMLIFrameElement, url: string, appId: string, opts?: AppFrameOptions): void {
+  if (opts) frameOpts.set(frame, opts);
   if (isHostFrame(frame) && frame.dataset['auraFrameUrl'] === url && frame.getAttribute('src')) return;
   navigateHostFrame(frame, url, appId);
 }

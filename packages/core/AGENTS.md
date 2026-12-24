@@ -29,7 +29,7 @@ resource: context users homes
 communication: interfaces app-hosts content
 system-management: nexus patches updater contract capabilities
 platform-services: notifications
-presentation-contracts: theme layout keymap
+presentation-contracts: theme layout keymap presentation
 ```
 
 | Sector | Responsibility | Not here |
@@ -41,7 +41,7 @@ presentation-contracts: theme layout keymap
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers; `IntentResolver` stays in `app-manager` for now | sockets, HTTP and WS, which are server-layer transport |
 | **System Management** (`nexus`, `patches`, `updater`, `contract`, `capabilities`) | install and remove, sources and registries, app contract checks, patch series, the self-updater, the capability (tool) registry, the `tools[]` allowlist rules (`capabilities/tool-allowlist.ts`, a leaf: no imports) and provisioning; `AppRegistry.ts`, `appBuild.ts`, `BaseImage.ts` and `tool-provision.ts` sit in `app-manager` (they move in the Phase 8 decomposition) | grants (Identity & Security) |
 | **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
-| **Presentation contracts** (`theme`, `layout`, `keymap`) | themes and icons, layout strategies and keymaps shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
+| **Presentation contracts** (`theme`, `layout`, `keymap`, `presentation`) | themes, icons, layouts, keymaps, overlays (Web Shell, SDK, Settings); **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
 
 ## Dependency direction
 

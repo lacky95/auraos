@@ -106,6 +106,11 @@ const MEMBER_USES_APP = ['app.use:<installationId>'] as const;
  */
 const HOST_OPERATOR_ONLY = (note: string) => rule(OWNER, 'system', { credentials: ['operator-ticket'], guard: 'rule', ...why(note) });
 
+const OVERLAY_ACCESS = rule(APP_PERMISSION, 'app', {
+  permissions: ['shell.overlays'], guard: 'rule',
+  ...why('An app instance holding shell.overlays (requested and granted by the owner) on its own overlays, or the owner\'s desktop that draws them (owner, 2026-12-23).'),
+});
+
 const STORAGE_ACCESS = why(
   'Only app <id> (and the owner), and only while the app declares storage.read / storage.write. The value is the caller\'s user\'s (D46), from the verified principal.');
 
@@ -128,6 +133,9 @@ const groups: RouteAccessManifest['groups'] = {
   nexus:         rule(OWNER, 'system'),
   notifications: rule(APP_PERMISSION, 'notification', { permissions: ['system.notifications'] }),
   os:            rule(OWNER, 'system'),
+  // App overlays (owner, 2026-12-23: the Shell Overlay API): an app holding shell.overlays (requested and owner-granted),
+  // or the owner's desktop that draws them. Every mode (D36): the permission is new and has no auto-grant path.
+  overlays:      rule(APP_PERMISSION, 'app', { permissions: ['shell.overlays'], guard: 'rule' }),
   proxy:         rule(OWNER, 'proxy-upstream'),
   scopes:        rule(OWNER, 'system'),
   // The owner's System Terminal, for apps the owner granted (D25, D29).
@@ -780,6 +788,16 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/notifications/[id]/[action]': { methods: { POST: notificationUserOp } },
   '/api/notifications/history': { methods: { DELETE: notificationUserOp } },
   '/api/notifications/stream': { methods: { GET: notificationRead } },
+
+  // App overlays (owner, 2026-12-23; lib/overlays/service.ts). The owner of an overlay is the verified instance;
+  // the handlers answer another app's overlay with 404. The desktop (the owner) reads what it draws, dismisses
+  // any overlay and reports interactions; an app never reports interactions with its own overlay.
+  '/api/overlays': { methods: on(['GET', 'POST', 'DELETE'], OVERLAY_ACCESS) },
+  '/api/overlays/[id]': { methods: on(['GET', 'PATCH', 'DELETE'], OVERLAY_ACCESS) },
+  '/api/overlays/[id]/interact': {
+    methods: { POST: rule(OWNER, 'system', { guard: 'rule', ...why('The desktop that draws the overlay reports what the user did; the app only reads it.') }) },
+  },
+  '/api/overlays/stream': { methods: { GET: OVERLAY_ACCESS } },
 
   // Interfaces: identity is self-asserted today (see lib/access/identify.ts).
   '/api/interfaces': {

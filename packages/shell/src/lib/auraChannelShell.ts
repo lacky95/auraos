@@ -24,6 +24,7 @@ import {
   frameAppId,
   frameExpectedOrigin,
   isAppHostOriginOf,
+  isOverlayFrame,
   isSystemHostFrame,
 } from './appFrame.ts';
 
@@ -38,6 +39,8 @@ export interface ChannelFrame<W = unknown, E = HTMLIFrameElement> {
   appId: string | null;
   /** A frame of the app's `system` installation (appFrame `isSystemHostFrame`). */
   system: boolean;
+  /** An app overlay's frame (appFrame `isOverlayFrame`): it sends only OVERLAY_FRAME_ONLY. */
+  overlay?: boolean;
   element: E;
 }
 
@@ -114,6 +117,16 @@ const APP_WINDOW_ONLY: ReadonlySet<string> = new Set([
   'aura.terminal.share.request', 'aura.approval.request', 'aura.user.confirm.request',
 ]);
 
+/**
+ * App overlay messages (owner, 2026-12-23: the Shell Overlay API): only an
+ * overlay's own frame itself sends them, and an overlay frame sends nothing
+ * else (no approval, no system action, no keys): the overlay is named from
+ * the frame, never from the payload.
+ */
+export const OVERLAY_FRAME_ONLY: ReadonlySet<string> = new Set([
+  'aura.overlay.resize', 'aura.overlay.close', 'aura.overlay.action',
+]);
+
 /** Whether a verified sender may deliver this message to the shell. */
 export function authorizeShellMessage<E>(
   type: unknown,
@@ -123,6 +136,12 @@ export function authorizeShellMessage<E>(
 ): boolean {
   if (!isAuraChannelType(type)) return false;
   const frame = sender.frame;
+
+  // An overlay frame and its messages go together, from the frame's document itself.
+  if (frame?.overlay || OVERLAY_FRAME_ONLY.has(type)) {
+    return !!frame?.overlay && sender.direct && !!frame.appId && OVERLAY_FRAME_ONLY.has(type)
+      && isAuraChannelRouteAllowed(type, sender.endpoint, 'shell');
+  }
 
   // `source: 'host'` is forgeable by any frame, so it proves nothing. The
   // handlers bind each hint to the sender's own window.
@@ -239,6 +258,7 @@ function knownFrames(): ChannelFrame[] {
     origin: frameExpectedOrigin(element),
     appId: frameAppId(element),
     system: isSystemHostFrame(element),
+    overlay: isOverlayFrame(element),
     element,
   }));
 }

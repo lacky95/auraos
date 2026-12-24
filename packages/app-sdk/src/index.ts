@@ -41,6 +41,12 @@ export { InterfacesApi } from './interfaces.js';
 // Shell anchor ids: the public names of places in the shell UI (owner, 2026-12-23).
 export { SHELL_ANCHORS, isShellAnchorId } from './anchors.js';
 export type { ShellAnchor, ShellAnchorId } from './anchors.js';
+// App overlays (owner, 2026-12-23: the Shell Overlay API): `osClient.shell.overlays`.
+export { ShellApi, OverlaysApi, OverlaysError, OVERLAY_FRAME_NAME_PREFIX } from './overlays.js';
+export type {
+  Overlay, OverlaySpec, OverlayPatch, OverlayType, OverlayPlacement, OverlayOffset, OverlayPosition, OverlayContent,
+  OverlayInteraction, OverlayRemoveReason, OverlayEvent, OverlayWaitResult, OverlayFrameHandle,
+} from './overlays.js';
 export { appHostHandoffUrl, appHostUrl, appHostUrlFromRequest } from './hosts.js';
 // The one App Host name rule, for pages that must tell this desktop's apps apart from websites.
 export { parseAppHost } from './hostRules.js';

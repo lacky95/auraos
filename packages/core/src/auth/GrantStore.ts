@@ -79,6 +79,9 @@ export const PRIVILEGED_PERMISSIONS = [
   // `system.overlay`, declared but never checked; apps that declared it at the
   // rename keep it through the boot migration (AppManager `migrateFlightGrants`).
   'shell.flight',
+  // App overlays over the desktop (owner, 2026-12-23: the Shell Overlay API,
+  // shell lib/overlays/service.ts). No migration: the permission is new.
+  'shell.overlays',
 ] as const;
 /**
  * Deprecated permission names → their current name. Accepted by grant /
@@ -100,6 +103,8 @@ export const TERMINAL_EMBED_PERMISSION = 'terminal.embed';
 export const TERMINAL_SESSIONS_LIST_PERMISSION = 'terminal.sessions.list';
 /** Opening a flight (owner, 2026-12-23): requested in the manifest AND granted by the owner. */
 export const FLIGHT_PERMISSION = 'shell.flight';
+/** Drawing overlays through the shell (owner, 2026-12-23): requested in the manifest AND granted by the owner. Same name as presentation/overlays.ts OVERLAYS_PERMISSION. */
+export const OVERLAYS_GRANT_PERMISSION = 'shell.overlays';
 export type PrivilegedPermission = typeof PRIVILEGED_PERMISSIONS[number];
 /** What GrantStore accepts. Deliberately not "any permission": no generic bypass. */
 export const GRANTABLE_PERMISSIONS: readonly string[] = [...PRIVILEGED_PERMISSIONS];

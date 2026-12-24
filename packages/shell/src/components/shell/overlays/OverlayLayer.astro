@@ -1,0 +1,164 @@
+---
+/**
+ * App overlays (owner, 2026-12-23: the Shell Overlay API): the layer every
+ * app overlay is drawn in (lib/presentation/overlays/layer.ts). Layer
+ * `appOverlay` (--aura-z-app-overlay, 1300): above the Dock, the launcher,
+ * flights and pop-ups, below the system modals (1900), the lock screen (2000)
+ * and the top layer where the owner dialog lives. The layer itself never takes
+ * pointer events; only an overlay's box (and a blocking spotlight) does.
+ * Deliberately not the owner dialog's or the system modal's look: every box
+ * carries the shell-drawn chip with the app's name.
+ */
+---
+<div id="overlay-layer" aria-label="App overlays"></div>
+
+<script>
+  import { initOverlayLayer } from '../../../lib/presentation/overlays/layer.ts';
+  import { setAppFrameUrl, logicalFrameUrl, OVERLAY_FRAME_SANDBOX, OVERLAY_FRAME_ALLOW } from '../../../lib/appFrame.ts';
+  import { onAuraChannel } from '../../../lib/auraChannelShell.ts';
+  import { osEvents } from '../../../lib/osEvents.ts';
+  import { toLocal, localViewport } from '../../../lib/keyboard/floatGesture.ts';
+  import { renderMarkdown } from '../notifications/MarkdownField.ts';
+  import { openExternalTab } from '../../../lib/externalTab.ts';
+  import { isForceHideShortcut } from '../../../lib/notifications/dialogs.ts';
+
+  const root = document.getElementById('overlay-layer');
+  if (root) {
+    initOverlayLayer(root, {
+      events: osEvents,
+      channel: (types, fn) => onAuraChannel(types as Parameters<typeof onAuraChannel>[0], fn as Parameters<typeof onAuraChannel>[1]),
+      toLocal,
+      viewport: localViewport,
+      renderMarkdown,
+      openExternal: (href) => openExternalTab(href),
+      isForceHide: isForceHideShortcut,
+      loadFrame: (frame, o) => {
+        if (o.spec.content?.mode !== 'frame') return;
+        setAppFrameUrl(frame, logicalFrameUrl({ appId: o.appId, instanceId: o.instanceId, path: o.spec.content.path }), o.appId,
+          { sandbox: OVERLAY_FRAME_SANDBOX, allow: OVERLAY_FRAME_ALLOW });
+      },
+    });
+  }
+</script>
+
+<style is:global>
+  #overlay-layer {
+    position: fixed;
+    inset: 0;
+    z-index: var(--aura-z-app-overlay, 1300);
+    pointer-events: none;
+    contain: layout paint;
+  }
+  .aura-ovl[hidden], .aura-ovl [hidden] { display: none; }
+  .aura-ovl.is-paused { visibility: hidden; }
+
+  .aura-ovl-ring {
+    position: absolute;
+    pointer-events: none;
+    border: 2px solid var(--aura-color-primary);
+    border-radius: 8px;
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--aura-color-primary) 25%, transparent), var(--aura-glow-primary, none);
+    animation: aura-ovl-pulse 1.6s ease-in-out infinite;
+  }
+  .aura-ovl-spot { position: absolute; inset: 0; pointer-events: none; }
+  .aura-ovl-spot path { fill: rgba(0, 0, 0, 0.55); pointer-events: none; }
+  .aura-ovl-spot[data-block="1"] path { pointer-events: visiblePainted; }
+
+  .aura-ovl-arrow {
+    position: absolute;
+    width: 28px;
+    height: 28px;
+    pointer-events: none;
+    background: var(--aura-color-primary);
+    clip-path: polygon(50% 0, 100% 55%, 68% 55%, 68% 100%, 32% 100%, 32% 55%, 0 55%);
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
+  }
+  /* The arrow points at the target: its tip faces the side the target is on. */
+  .aura-ovl-arrow[data-side="bottom"] { transform: rotate(180deg); }
+  .aura-ovl-arrow[data-side="left"]   { transform: rotate(-90deg); }
+  .aura-ovl-arrow[data-side="right"]  { transform: rotate(90deg); }
+
+  .aura-ovl-box {
+    position: absolute;
+    pointer-events: auto;
+    max-width: min(420px, calc(100% - 16px));
+    min-width: 160px;
+    background: var(--aura-color-surface, var(--aura-color-bg));
+    color: var(--aura-color-text);
+    border: 1px solid var(--aura-border);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .aura-ovl[data-type="banner"] .aura-ovl-box { max-width: none; }
+  .aura-ovl-box:has(.overlay-frame) { max-width: calc(100% - 16px); }
+  .aura-ovl-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 4px 4px 8px;
+    border-bottom: 1px dashed var(--aura-border);
+    color: var(--aura-color-text-dim);
+    font-size: 11px;
+    user-select: none;
+  }
+  .aura-ovl-box.is-chip-only .aura-ovl-head { border-bottom: 0; }
+  .aura-ovl-glyph {
+    min-width: 18px;
+    height: 16px;
+    padding: 0 3px;
+    border-radius: 4px;
+    line-height: 16px;
+    text-align: center;
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--aura-color-bg);
+    background: var(--aura-color-text-dim);
+  }
+  .aura-ovl-app { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .aura-ovl-close {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 20px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--aura-color-text-dim);
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .aura-ovl-close:hover, .aura-ovl-close:focus-visible { background: var(--aura-border); color: var(--aura-color-text); outline: none; }
+  .aura-ovl-body { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+  .aura-ovl-step { font-size: 10px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--aura-color-text-dim); }
+  .aura-ovl-title { font-weight: 600; }
+  .aura-ovl-md p { margin: 0 0 6px; }
+  .aura-ovl-md p:last-child { margin-bottom: 0; }
+  .aura-ovl-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .aura-ovl-html { max-height: 60vh; overflow: auto; }
+  .overlay-frame { display: block; border: 0; background: transparent; max-width: 100%; }
+
+  /* The caret on the box side that faces its target. */
+  .aura-ovl-box[data-side]::before {
+    content: '';
+    position: absolute;
+    width: 10px;
+    height: 10px;
+    background: inherit;
+    border: inherit;
+    transform: rotate(45deg);
+  }
+  .aura-ovl-box[data-side="top"]::before    { top: -6px;    left: calc(var(--aura-ovl-caret, 20px) - 5px); border-right: 0; border-bottom: 0; }
+  .aura-ovl-box[data-side="bottom"]::before { bottom: -6px; left: calc(var(--aura-ovl-caret, 20px) - 5px); border-left: 0; border-top: 0; }
+  .aura-ovl-box[data-side="left"]::before   { left: -6px;   top: calc(var(--aura-ovl-caret, 20px) - 5px); border-right: 0; border-top: 0; }
+  .aura-ovl-box[data-side="right"]::before  { right: -6px;  top: calc(var(--aura-ovl-caret, 20px) - 5px); border-left: 0; border-bottom: 0; }
+
+  @keyframes aura-ovl-pulse {
+    0%, 100% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--aura-color-primary) 25%, transparent); }
+    50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--aura-color-primary) 10%, transparent); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .aura-ovl-ring { animation: none; }
+  }
+</style>

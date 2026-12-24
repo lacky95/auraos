@@ -102,6 +102,20 @@ export const BUILTIN_PERMISSIONS = [
    * name for one release (`LEGACY_MANIFEST_PERMISSIONS`, owner 2026-12-23).
    */
   'shell.flight',
+  /**
+   * Draw overlays over the desktop through the shell (the Shell Overlay API,
+   * owner 2026-12-23): highlights, spotlights, arrows, popovers, banners and
+   * custom boxes, attached to the public shell anchors or a rect, with
+   * native, sanitized HTML or sandboxed frame content
+   * (`osClient.shell.overlays`, `/api/overlays`). The shell draws them,
+   * attributed to the app, below every security, system and lock surface.
+   * Privileged: declaring it only requests it; it takes effect once the owner
+   * grants it (`aura grant notif-perms <app> shell.overlays`). ENFORCED.
+   * It grants no flight, DOM, introspection or interaction right; the later
+   * `shell.anchors.read`, `shell.introspection.read` and `shell.interaction`
+   * are reserved names, not permissions yet.
+   */
+  'shell.overlays',
   'system.theme.broadcast',
   'ipc.broadcast',
   /**

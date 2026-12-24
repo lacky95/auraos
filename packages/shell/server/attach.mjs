@@ -431,6 +431,9 @@ export async function attachSio(httpServer) {
     // Admin grant / revoke of a privileged permission — {subjectKind,
     // subjectId, permission, change}, no secrets (core auth GrantStore).
     'permissions:changed',
+    // App overlays (owner, 2026-12-23: lib/overlays/service.ts): content-free changes, the desktop
+    // refetches GET /api/overlays; interactions carry only what the owning app reads anyway.
+    'overlay:changed', 'overlay:interacted',
   ];
 
   // The handshake decides (enforce only): /os-events for the desktop's owner,

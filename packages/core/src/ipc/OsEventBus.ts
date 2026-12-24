@@ -211,6 +211,15 @@ export interface OsEvents {
   /** The user used a component (button without action, input, options) — still active. Phase 3. */
   'notification:interacted': NotificationBusEvent;
   /**
+   * App overlays (the Shell Overlay API, owner 2026-12-23; shell
+   * lib/overlays/service.ts). `overlay:changed` is content-free: the desktop
+   * refetches GET /api/overlays. `overlay:interacted` carries what the user
+   * did, which the owning app reads from its SSE stream. Relayed on the shell
+   * Socket.IO channel (the desktop) only, never on the app firehose.
+   */
+  'overlay:changed': { id: string; appId: string; instanceId: string; change: 'created' | 'updated' | 'removed'; reason?: string };
+  'overlay:interacted': { id: string; appId: string; instanceId: string; interaction: { kind: string; at: number; [k: string]: unknown } };
+  /**
    * An admin granted or revoked a privileged permission (core auth
    * `GrantStore`). No secrets; takes effect on the very next check. Relayed on
    * the shell Socket.IO channel (Settings refreshes live).

@@ -15,6 +15,7 @@ import NotificationDialogs from '../components/shell/notifications/NotificationD
 import LockScreenNotifications from '../components/shell/notifications/LockScreenNotifications.astro';
 import KeyboardOverlay from '../components/shell/keyboard/KeyboardOverlay.astro';
 import FlightLayer from '../components/shell/flight/FlightLayer.astro';
+import OverlayLayer from '../components/shell/overlays/OverlayLayer.astro';
 import ClientSession from '../components/shell/ClientSession.astro';
 import DeveloperModeBadge from '../components/shell/DeveloperModeBadge.astro';
 import AccessModeWarning from '../components/shell/AccessModeWarning.astro';
@@ -561,6 +562,8 @@ const activeThemeId   = activeTheme.id;
   <FlightLayer />
   <!-- Virtual keyboard: one shell-owned keyboard for every activity (z 1065). -->
   <KeyboardOverlay />
+  <!-- App overlays (owner, 2026-12-23: the Shell Overlay API), z 1300: below the system modals, the lock screen and the owner dialog. -->
+  <OverlayLayer />
   <!-- D3, D60: the permanent Developer mode indicator (z 1870, no pointer events; below the
        system modals and the lock screen, and the trusted dialogs are in the top layer). -->
   <DeveloperModeBadge />
