@@ -21,6 +21,18 @@
   }
 }
 
+/* Shell dialogs (lib/presentation/shellDialog.ts marks them): centred, because
+ * the reset's `margin: 0` would pin a native <dialog> to the top left. Each
+ * dialog's own `#id` rules still win (owner, 2026-12-23). */
+dialog[data-aura-shell-dialog] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+}
+
 /* Only the document root needs `padding: 0` — Astro/Vite occasionally
  * adds margin/padding through user-agent stylesheets we want to zero. */
 html, body {

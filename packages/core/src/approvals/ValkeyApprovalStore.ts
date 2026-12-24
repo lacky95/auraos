@@ -154,8 +154,8 @@ export class ValkeyApprovalStore implements ApprovalStore {
     return out.sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  approve(id: string, by: ApprovalDecider): Promise<ApprovalResult> {
-    return this.apply(id, { type: 'approve', by });
+  approve(id: string, by: ApprovalDecider, feedback?: string): Promise<ApprovalResult> {
+    return this.apply(id, { type: 'approve', by, ...(feedback !== undefined ? { feedback } : {}) });
   }
 
   deny(id: string, by: ApprovalDecider, feedback?: string): Promise<ApprovalResult> {

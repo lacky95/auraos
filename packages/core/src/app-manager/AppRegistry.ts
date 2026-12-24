@@ -1,7 +1,7 @@
 import { readFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import chokidar from 'chokidar';
-import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
+import { AppManifestSchema, LEGACY_MANIFEST_PERMISSIONS, legacyManifestPermissions, type AppManifest } from '../types/manifest.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
@@ -58,6 +58,23 @@ export class AppRegistry {
       if (now !== null && now !== this.signatures.get(m.id)) out.push(m.id);
     }
     return out;
+  }
+
+  /** Old permission names already warned about, per app and scope (the watcher reloads often). */
+  private readonly warnedLegacy = new Set<string>();
+
+  /**
+   * A renamed permission still declared (owner, 2026-12-23: `system.overlay`
+   * is `shell.flight`): the schema already reads it as the current name; this
+   * only tells the developer, once per app and scope.
+   */
+  private warnLegacyPermissions(raw: unknown, appId: string, scope: string): void {
+    for (const old of legacyManifestPermissions(raw)) {
+      const k = `${scope}|${appId}|${old}`;
+      if (this.warnedLegacy.has(k)) continue;
+      this.warnedLegacy.add(k);
+      console.warn(`[AppRegistry] ${appId} (scope=${scope}) declares the deprecated permission '${old}': read as '${LEGACY_MANIFEST_PERMISSIONS[old]}'; rename it in app.manifest.json (the old name is accepted for one release)`);
+    }
   }
 
   private guarded(m: ScopedManifest): ScopedManifest {
@@ -118,6 +135,7 @@ export class AppRegistry {
     try {
       const raw = JSON.parse(readFileSync(manifestPath, 'utf-8'));
       const base = AppManifestSchema.parse(raw);
+      this.warnLegacyPermissions(raw, base.id, scope.id);
       const candidate = this.guarded({
         ...base,
         scopeId: scope.id,

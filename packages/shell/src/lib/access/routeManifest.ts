@@ -618,6 +618,34 @@ const routes: RouteAccessManifest['routes'] = {
     },
   },
 
+  // Flights (owner, 2026-12-23): a window becomes a flight, or a flight opens, only for an app holding
+  // shell.flight (requested AND granted by the owner), whoever asks: the app itself or the owner's
+  // take-off button. Every mode, like AppManager's own check. The other transitions act on a flight that exists.
+  '/api/instances/[instanceId]/activities': {
+    variants: [{
+      id: 'flight',
+      methods: ['POST'],
+      match: { on: 'body', field: 'presentation', equals: 'flight', read: true },
+      rule: rule(INSTANCE, 'instance', {
+        targetPermissions: ['shell.flight'],
+        guard: 'target-permissions',
+        ...why('The instance itself or the owner, and the app holds shell.flight (the owner\'s grant; was the unenforced system.overlay).'),
+      }),
+    }],
+  },
+  '/api/activities/[activityId]/flight/[action]': {
+    variants: [{
+      id: 'takeoff',
+      methods: ['POST'],
+      match: { on: 'param', name: 'action', equals: 'takeoff' },
+      rule: rule(INSTANCE, 'activity', {
+        targetPermissions: ['shell.flight'],
+        guard: 'target-permissions',
+        ...why('The window\'s own instance or the owner, and the window\'s app holds shell.flight (the owner\'s grant).'),
+      }),
+    }],
+  },
+
   // D112: closing a window may be done for an app under an interface grant (never a protected app's: decide.ts).
   '/api/activities/[activityId]/close': {
     methods: { POST: rule(INSTANCE, 'activity', { ...DELEGABLE, ...why(

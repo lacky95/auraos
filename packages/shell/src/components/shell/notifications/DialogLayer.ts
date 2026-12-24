@@ -11,7 +11,10 @@
  *   - markers: `data-ntf-pending` on the minimized-strip chip
  *     (`[data-aura-strip] [data-action="restore"][data-view-id]`) and on the
  *     workspace pill (`.ws-pill[data-ws-id]`), re-applied after re-renders;
- *   - lock screen: `watchLock`.
+ *   - lock screen: `watchLock`;
+ *   - each window or floating dialogue is a surface of class `app` in the
+ *     presentation arbiter while mounted (lib/presentation/arbiter.ts, owner
+ *     2026-12-23); system modals register themselves (SystemModal.ts).
  * Exposes `window.__auraDialogs` ({ answer, autoPlacement, isOpen }) for the
  * list and the pop-ups. One disposer for everything.
  */
@@ -28,6 +31,8 @@ import { Disposer, PHONE_MAX_WIDTH, isLocked, watchLock } from './placement.ts';
 import { getDrafts } from '../../../lib/notifications/drafts.ts';
 import { getMaximizeMemory } from '../../../lib/notifications/maximize.ts';
 import { CollapseMemory, badgeAction, badgeHint, type StorageLike as CollapseStorage } from '../../../lib/notifications/activityLinks.ts';
+import { register } from '../../../lib/presentation/arbiter.ts';
+import type { MountedDialog } from '../../../lib/notifications/dialogs.ts';
 
 /** Draft garbage collection: on start (once the store is loaded) and every 30 min. */
 const DRAFT_GC_INTERVAL_MS = 30 * 60_000;
@@ -48,6 +53,19 @@ declare global {
     auraViewDetail?: (instanceId: string, activityId?: string) => ViewDetail | null;
     auraRevealInstance?: (instanceId: string, activityId?: string) => unknown;
   }
+}
+
+/** A mounted window or floating dialogue as an arbiter surface (class `app`) until it is disposed. */
+function presented(n: Notification, m: MountedDialog | null): MountedDialog | null {
+  if (!m) return m;
+  const surface = register({
+    id: `notification-dialog:${n.id}`, cls: 'app', label: 'notificationDialog',
+    element: () => document.querySelector(`section.aura-dlg[data-id="${CSS.escape(n.id)}"]:not([data-exit="true"])`),
+  });
+  surface.setActive(true);
+  const dispose = m.dispose.bind(m);
+  m.dispose = (opts) => { surface.unregister(); dispose(opts); };
+  return m;
 }
 
 function slotOf(viewId: string): HTMLElement | null {
@@ -162,17 +180,17 @@ export function mountDialogLayer(): () => void {
       if (p.kind === 'window') {
         const slot = slotOf(p.viewId);
         if (!slot) return null;
-        return mountWindowDialog(slot, n, {
+        return presented(n, mountWindowDialog(slot, n, {
           ...common, blocking: p.blocking, takeFocus: opts.takeFocus, onLater: opts.onLater,
           ...(opts.collapsed ? { collapsed: true } : {}), ...(opts.onAnswer ? { onAnswer: opts.onAnswer } : {}),
           ...(opts.onCollapseChange ? { onCollapseChange: opts.onCollapseChange } : {}),
-        });
+        }));
       }
-      return mountFloatingDialog(n, {
+      return presented(n, mountFloatingDialog(n, {
         ...common, layout: p.layout, takeFocus: opts.takeFocus, onLater: opts.onLater,
         ...(p.blockViewId ? { blockSlot: slotOf(p.blockViewId) } : {}),
         ...(p.centred ? { centred: true } : {}),
-      });
+      }));
     },
     forceHide: async (id) => {
       if (!rt) return false;

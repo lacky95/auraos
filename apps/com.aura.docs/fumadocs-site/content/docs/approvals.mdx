@@ -62,6 +62,10 @@ Outcomes are distinguishable: `approved`, `denied` (with the owner's feedback, i
 
 ### The CLI
 
+- **Say what and why.** Every command that can ask for an approval takes
+  `--purpose "<what and why>"`. The dialog shows it as the requester's note, under a
+  label saying AuraOS did not check it, never as AuraOS's own text (one line, at most
+  300 characters). Agents should always give one.
 - In a terminal, the CLI shows the request, waits, and says once when it is put on hold.
   **Ctrl-C withdraws** the request.
 - **Without a terminal (an agent)**, a request on hold ends the command with **exit code

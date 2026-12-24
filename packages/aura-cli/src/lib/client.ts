@@ -1,6 +1,6 @@
 import type { AuraErrorBody } from '@aura/core';
 import { shellUrl } from './shell-url.js';
-import { APPROVAL_HEADER, askOwner, needsApprovalOf } from './approval.js';
+import { APPROVAL_HEADER, askOwner, needsApprovalOf, purposeHeaders } from './approval.js';
 import { shellFetch } from './identity.js';
 
 export { shellUrl };
@@ -123,7 +123,8 @@ async function request<T>(
   body?: unknown,
 ): Promise<T> {
   const send = async (approvalId?: string): Promise<Response> => {
-    const headers: Record<string, string> = {};
+    // The caller's `--purpose`, for a route that asks the owner (approval.ts).
+    const headers: Record<string, string> = { ...purposeHeaders() };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (approvalId) headers[APPROVAL_HEADER] = approvalId;
     try {

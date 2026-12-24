@@ -269,7 +269,7 @@ test('the button follows the 1 s pointer guard; then the keyboard opens INSIDE t
   await deny();
 });
 
-test('virtual keys count as keyboard input: none for 3 s (no typing, Enter, Space, Esc); afterwards they type into the focused field only', async () => {
+test('virtual keys count as keyboard input: for 3 s no deciding key (Enter, Esc), typing works at once (owner, 2026-12-23), into the focused field only', async () => {
   framePosts.splice(0);
   decisions.splice(0);
   const v = approval({ level: 'fresh', freshVia: 'password' });
@@ -278,11 +278,12 @@ test('virtual keys count as keyboard input: none for 3 s (no typing, Enter, Spac
   tap(toggle);
   await settle();
   assert.equal(dlg.hasAttribute('data-guarded'), true, 'inside the keyboard guard');
-  assert.deepEqual(await vtype('ab'), [false, false], 'dropped at the tap');
-  assert.equal(current.value, '');
-  for (const k of ['{enter}', '{space}', '{escape}', '{tab}']) assert.equal(await vkey(k), false, `${k} dropped`);
+  assert.deepEqual(await vtype('ab'), [true, true], 'typed at once');
+  assert.equal(current.value, 'ab');
+  for (const k of ['{enter}', '{escape}']) assert.equal(await vkey(k), false, `${k} dropped`);
   assert.equal(dlg.open, true, 'nothing answered the request');
   assert.equal(decisions.length, 0);
+  current.value = '';
   await guardsOver(at);
   assert.deepEqual(await vtype('s3cr3t'), [true, true, true, true, true, true]);
   assert.equal(current.value, 's3cr3t', 'typed into the password field');
@@ -373,9 +374,11 @@ test('a guarded password dialog (no gesture): the same guards for virtual keys',
   tap(toggle);
   await settle();
   assert.equal(await vkey('{escape}'), false);
+  assert.equal(await vkey('{enter}'), false);
   await vtype('x');
-  assert.equal(current.value, '');
+  assert.equal(current.value, 'x', 'typing works at once (owner, 2026-12-23)');
   assert.equal(dlg.open, true);
+  current.value = '';
   await guardsOver(at);
   await vtype('old');
   assert.equal(current.value, 'old');

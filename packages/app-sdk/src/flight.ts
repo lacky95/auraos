@@ -19,8 +19,12 @@
  * Perch / Close + up to two of your own buttons via `setActions`). The user
  * can't swipe it away — only close the flight.
  *
- * Requirements: `"permissions": ["system.overlay"]` in app.manifest.json and
- * `activityMode: "multi"`. Optional manifest block:
+ * Requirements: `"permissions": ["shell.flight"]` in app.manifest.json, the
+ * owner's grant of it (`aura grant notif-perms <app> shell.flight`; declaring
+ * it only requests it, and without the grant opening a flight answers 403),
+ * and `activityMode: "multi"`. `shell.flight` was called `system.overlay`
+ * before 2026-12-23; the old name is still read for one release. Optional
+ * manifest block:
  *
  *   "flight": { "maxPerApp": 1, "defaultSize": { "w": 320, "h": 200 }, "minSize": { "w": 240, "h": 120 } }
  *
@@ -365,7 +369,7 @@ export class FlightHandle {
 export class FlightApi {
   constructor(private readonly client: OsClient) {}
 
-  /** Open a new flight of this app. Needs `system.overlay`. */
+  /** Open a new flight of this app. Needs `shell.flight`, granted by the owner. */
   async open(opts: FlightOpenOptions = {}): Promise<FlightHandle> {
     const instanceId = opts.instanceId ?? ownInstanceId();
     if (!instanceId) throw new OsError(0, 'no-instance-id', 'flight: cannot tell this app\'s instance id — pass opts.instanceId');
@@ -410,7 +414,8 @@ export class FlightApi {
 
   /**
    * Turn this page's own window into a flight (it leaves its workspace and
-   * floats). Needs `system.overlay`. Returns null without an activity context.
+   * floats). Needs `shell.flight`, granted by the owner. Returns null without
+   * an activity context.
    */
   async takeOff(rect?: FlightRect): Promise<FlightHandle | null> {
     const id = this.client.activity.getActivityId();

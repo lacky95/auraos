@@ -32,7 +32,7 @@ const catalog: CatalogApp[] = sortCatalog(mgr.getManifests()
   .filter((e): e is CatalogApp => e !== null));
 const shownCount = catalog.filter((a) => a.enabled).length;
 // Icons the script builds tiles and menus with (lib/iconTemplate.ts).
-const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2'];
+const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2', 'copy'];
 ---
 <aside id="lo-panel" class="lo-panel" aria-hidden="true">
   <!-- Mirror of the process manager header (it sits on the other edge):

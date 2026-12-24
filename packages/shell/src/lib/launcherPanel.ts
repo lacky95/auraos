@@ -1,7 +1,8 @@
 /**
  * The launcher panel's content: tag strip, grid / list of app tiles, the
  * per-app context menu (Open, Open in workspace ›, Start new instance,
- * Pin / Unpin, Edit tags ›, App details ›) and the tag context menu (Show,
+ * Pin / Unpin, Clone app… (lib/newAppWizard.ts), Edit tags ›,
+ * App details ›) and the tag context menu (Show,
  * Rename… with merge confirmation, Move, Delete…). LauncherOverlay.astro owns
  * opening and closing, the search box's keys, the SDK commands and the
  * keyboard inset; this module renders and handles what is inside.
@@ -24,6 +25,7 @@ import { toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';
 import { scrollMotion } from './motion.ts';
 import { lastPointerKind } from './pointerKind.ts';
+import { openAppWizard } from './newAppWizard.ts';
 
 type View = 'grid' | 'list';
 const VIEW_KEY = 'aura.launcher.view';
@@ -354,6 +356,7 @@ export function installLauncherPanel(opts: {
         item('ws', 'layout-grid', 'Open in workspace', chev()),
         item('new', 'copy-plus', 'Start new instance', multi ? '' : note('single'), !multi),
         item('pin', pinned ? 'pin-off' : 'pin', pinned ? 'Unpin from dock' : 'Pin to dock'),
+        item('clone', 'copy', 'Clone app…'),
         item('tags', 'tag', 'Edit tags', chev()),
         item('details', 'info', 'App details', chev()),
       ].join('');
@@ -484,6 +487,7 @@ export function installLauncherPanel(opts: {
     else if (act === 'tags' || act === 'details') go(act);
     else if (act === 'ws-pick') { const ws = b.dataset['wsId']; closeCtx(); if (ws) launch(id, { workspaceId: ws }); }
     else if (act === 'new') { closeCtx(); launch(id, { newInstance: true }); }
+    else if (act === 'clone') { closeCtx(true); void openAppWizard({ mode: 'clone', sourceAppId: id }); }
     else if (act === 'pin') { setPinned(id, !isPinned(id)); renderCtx(); ctx.querySelector<HTMLElement>('[data-ctx="pin"]')?.focus({ preventScroll: true }); }
     else if (act === 'tag-toggle') {
       const tag = b.dataset['tag']!;

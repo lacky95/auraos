@@ -41,6 +41,9 @@ const apps = new Map([
   ['com.example.embedder', { permissions: ['terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input', 'terminal.agent.transcript.read'], scope: 'user' }],
   // Phase 3: an app that declares an OS-wide KV write.
   ['com.example.themer', { permissions: ['system.kv.os.theme.write'], scope: 'user' }],
+  // shell.flight (owner 2026-12-23): requested (the registry holds the normalized name), granted or not.
+  ['com.example.flyer', { permissions: ['shell.flight'], scope: 'user' }],
+  ['com.example.flyer2', { permissions: ['shell.flight'], scope: 'user' }],
 ]);
 const inst = (appId, n = 1) => ({ kind: 'instance', appId, instanceId: `${appId}-${n}`, verification: 'verified' });
 const ANON = { kind: 'anonymous', verification: 'unverified' };
@@ -421,6 +424,48 @@ test('rename: stored desktopModal grants migrate to systemModal (subject, scope,
   assert.ok(PRIVILEGED_PERMISSIONS.includes('notifications.systemModal') && !PRIVILEGED_PERMISSIONS.includes('notifications.desktopModal'));
   assert.ok(ENFORCED_PERMISSIONS.includes('notifications.systemModal') && ENFORCED_PERMISSIONS.includes('notifications.desktopModal'));
   await grants.revoke(subject, 'notifications.systemModal');
+});
+
+test('shell.flight (owner 2026-12-23): stored system.overlay grants migrate, the grant is needed besides the request, the one-time grant is idempotent', async () => {
+  const subject = { kind: 'app', id: 'com.example.flyer' };
+  const key = 'grant:app:com.example.flyer';
+  const old = { subject, permission: 'system.overlay', scope: { kind: 'os' }, appScope: 'user', installationId: 'inst-1', grantedAt: 4321, grantedBy: { kind: 'system' } };
+  await redis.multi().hset(key, 'os|system.overlay', JSON.stringify(old)).sadd('grant:idx', key).exec();
+  assert.deepEqual(await grants.migrateLegacy(), [{ subject, from: 'system.overlay', to: 'shell.flight' }]);
+  assert.deepEqual(await grants.migrateLegacy(), [], 'idempotent');
+  assert.equal(await redis.hget(key, 'os|system.overlay'), null, 'old field gone');
+  const rec = await grants.get(subject, 'shell.flight');
+  assert.deepEqual([rec.permission, rec.appScope, rec.installationId, rec.grantedAt], ['shell.flight', 'user', 'inst-1', 4321]);
+  assert.equal((await grants.get(subject, 'system.overlay')).permission, 'shell.flight', 'get() takes the old name too');
+  // Requested AND granted; requesting alone is not enough; a grant without the request neither.
+  assert.equal((await authz.authorize(inst('com.example.flyer'), 'shell.flight')).allow, true);
+  const asks = await authz.authorize(inst('com.example.flyer2'), 'shell.flight');
+  assert.deepEqual([asks.allow, asks.missing], [false, 'grant']);
+  assert.match(asks.reason, /aura grant notif-perms com\.example\.flyer2 shell\.flight/);
+  assert.equal((await authz.authorize(inst('com.example.basic'), 'shell.flight')).missing, 'declaration');
+  assert.equal((await authz.authorize(inst('com.example.basic'), 'system.overlay')).allow, true, 'the old name is no permission of its own any more (MVP auto-grant opens nothing)');
+  await grants.revoke(subject, 'system.overlay');
+  assert.equal(await grants.get(subject, 'shell.flight'), null, 'revoke with the old name acts on the new one');
+
+  // The boot migration's one-time grant: once per marker, pinned, an owner's later revoke stays.
+  const apps = [
+    { appId: 'com.example.flyer', appScope: 'user', installationId: 'inst-1' },
+    { appId: 'com.example.flyer2', appScope: 'user', installationId: 'inst-1' },
+  ];
+  await grants.grant({ kind: 'app', id: 'com.example.flyer2' }, 'shell.flight', { by: { kind: 'system' }, appScope: 'user', installationId: 'inst-1' });
+  const kept = (await grants.get({ kind: 'app', id: 'com.example.flyer2' }, 'shell.flight')).grantedAt;
+  const first = await grants.grantOnce('test-flight', 'shell.flight', apps);
+  assert.equal(first.ran, true);
+  assert.deepEqual(first.granted.map((g) => g.appId), ['com.example.flyer'], 'an existing grant is left as it is');
+  assert.equal((await grants.get({ kind: 'app', id: 'com.example.flyer2' }, 'shell.flight')).grantedAt, kept);
+  const pinned = await grants.get(subject, 'shell.flight');
+  assert.deepEqual([pinned.appScope, pinned.installationId, pinned.grantedBy.kind], ['user', 'inst-1', 'system']);
+  assert.equal((await authz.authorize(inst('com.example.flyer'), 'shell.flight')).allow, true);
+  await grants.revoke(subject, 'shell.flight');
+  assert.deepEqual(await grants.grantOnce('test-flight', 'shell.flight', apps), { ran: false, granted: [] }, 'idempotent: ran once');
+  assert.equal(await grants.get(subject, 'shell.flight'), null, 'the owner\'s revoke after the migration stays');
+  await grants.revoke({ kind: 'app', id: 'com.example.flyer2' }, 'shell.flight');
+  await redis.hdel('grant:migrations', 'test-flight');
 });
 
 test('terminal.embed, terminal.sessions.list and terminal.screen.read: requested AND owner-granted, per app, revocable', async () => {

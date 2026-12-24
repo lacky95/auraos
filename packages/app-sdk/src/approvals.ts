@@ -53,7 +53,7 @@ export interface ApprovalResult {
   outcome: ApprovalOutcome;
   /** The grant; present once an approval exists (also when it was refused). */
   approvalId?: string;
-  /** D102: the owner's optional words with a denial, to adapt your plan. Grants nothing. */
+  /** D102: the owner's optional words with a denial, to adapt your plan, or with an approval (owner, 2026-12-23). Grants nothing. */
   feedback?: string;
   /** D102, `on_hold`: until when the owner may still decide (ms since the epoch). */
   heldUntil?: number;
@@ -196,10 +196,13 @@ export class ApprovalsApi {
     return new Promise((resolve) => {
       const onMessage = (ev: MessageEvent) => {
         if (!isFromShell(ev)) return;
-        const d = ev.data as { type?: unknown; requestId?: unknown; ok?: unknown; error?: unknown; approvalId?: unknown } | null;
+        const d = ev.data as { type?: unknown; requestId?: unknown; ok?: unknown; error?: unknown; approvalId?: unknown; feedback?: unknown } | null;
         if (!d || d.type !== 'aura.approval.result' || d.requestId !== rid) return;
         window.removeEventListener('message', onMessage);
-        if (d.ok === true && d.approvalId === approvalId) { resolve({ approved: true, outcome: 'approved', approvalId }); return; }
+        if (d.ok === true && d.approvalId === approvalId) {
+          resolve({ approved: true, outcome: 'approved', approvalId, ...(typeof d.feedback === 'string' && d.feedback ? { feedback: d.feedback } : {}) });
+          return;
+        }
         const e = d.error;
         resolve(NO(e === 'denied' || e === 'expired' || e === 'cancelled' ? e : 'unavailable', approvalId, d as { feedback?: unknown }));
       };

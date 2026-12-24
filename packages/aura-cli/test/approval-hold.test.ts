@@ -170,6 +170,16 @@ test('askOwner: an approved resumed request needs no waiting; a held one exits 7
   }
 });
 
+test('askOwner: an approval with the owner\'s feedback prints it and goes on (owner, 2026-12-23)', async () => {
+  const lines: string[] = [];
+  const ok = await askOwner({ needsApproval: true, approvalId: ID, display: DISPLAY, state: 'pending' }, {
+    print: (l) => lines.push(l),
+    wait: async () => ({ outcome: 'approved', view: { state: 'approved', feedback: 'Only for this release.' } }),
+  });
+  assert.deepEqual(ok, { approvalId: ID });
+  assert.ok(lines.includes('Approved, with the owner\'s note: Only for this release.'));
+});
+
 test('withdraw: POST …/cancel with the process identity', async () => {
   const seen = await fakeShell(() => [200, { ok: true, state: 'cancelled' }]);
   assert.equal(await withdrawApproval(ID), true);

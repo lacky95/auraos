@@ -6,10 +6,12 @@
  * `aura.terminal.share.request`. The app named here comes from its frame,
  * never from the message, and the grant is recorded by /api/terminal/share
  * for this page's owner session. A native modal `<dialog>` sits in the
- * browser's top layer, above every app frame.
+ * browser's top layer, above every app frame. The behaviour, keyboard and
+ * lock included, is lib/terminalShareDialog.ts; it is a generic shell dialog
+ * (lib/presentation/shellDialog.ts), which also centres it.
  */
 ---
-<dialog id="aura-terminal-share" aria-labelledby="aura-terminal-share-title">
+<dialog id="aura-terminal-share" role="dialog" aria-modal="true" aria-labelledby="aura-terminal-share-title">
   <form id="aura-terminal-share-form">
     <div id="aura-terminal-share-title">SHOW TERMINAL SESSION</div>
     <p><strong id="aura-terminal-share-app"></strong> asks to show Terminal session <code id="aura-terminal-share-session"></code>.</p>
@@ -22,69 +24,8 @@
 </dialog>
 
 <script>
-  import { onAuraChannel, replyTo, type AuraChannelEvent } from '../../lib/auraChannelShell.ts';
-
-  const dlg = document.getElementById('aura-terminal-share') as HTMLDialogElement | null;
-  const form = document.getElementById('aura-terminal-share-form') as HTMLFormElement | null;
-  const appEl = document.getElementById('aura-terminal-share-app');
-  const sessEl = document.getElementById('aura-terminal-share-session');
-  const cancel = document.getElementById('aura-terminal-share-cancel');
-
-  let pending: { ev: AuraChannelEvent; appId: string; sessionId: string } | null = null;
-  let checking = false;
-
-  async function share(body: Record<string, unknown>): Promise<{ ok: boolean; body: Record<string, unknown> }> {
-    try {
-      const r = await fetch('/api/terminal/share', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-      });
-      return { ok: r.ok, body: await r.json().catch(() => ({})) as Record<string, unknown> };
-    } catch {
-      return { ok: false, body: {} };
-    }
-  }
-
-  function answer(ev: AuraChannelEvent, ok: boolean, reason?: string): void {
-    replyTo(ev, {
-      type: 'aura.terminal.share.result', requestId: ev.data['requestId'], sessionId: ev.data['sessionId'], ok,
-      ...(reason ? { reason } : {}),
-    });
-  }
-
-  function finish(ok: boolean, reason?: string): void {
-    const p = pending;
-    pending = null;
-    if (dlg?.open) dlg.close();
-    if (p) answer(p.ev, ok, reason);
-  }
-
-  if (dlg && form && appEl && sessEl && cancel) {
-    onAuraChannel('aura.terminal.share.request', async (ev) => {
-      const appId = ev.sender.frame?.appId ?? null;
-      const sessionId = ev.data['sessionId'];
-      if (!appId || typeof sessionId !== 'string') { answer(ev, false, 'invalid'); return; }
-      if (pending || checking) { answer(ev, false, 'busy'); return; }
-      // Only an app the owner already granted terminal.embed, for a live session, gets as far as asking.
-      checking = true;
-      const check = await share({ appId, sessionId, check: true });
-      checking = false;
-      if (!check.ok || check.body['eligible'] !== true) { answer(ev, false, 'not-eligible'); return; }
-      pending = { ev, appId, sessionId };
-      appEl.textContent = appId;
-      sessEl.textContent = sessionId;
-      dlg.showModal();
-      document.getElementById('aura-terminal-share-allow')?.focus();
-    });
-    cancel.addEventListener('click', () => finish(false, 'declined'));
-    dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(false, 'declined'); });
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const p = pending;
-      if (!p) return;
-      const r = await share({ appId: p.appId, sessionId: p.sessionId });
-      finish(r.ok, r.ok ? undefined : String(r.body['error'] ?? 'failed'));
-    });
-  }
+  import { initTerminalShareDialog } from '../../lib/terminalShareDialog.ts';
+  initTerminalShareDialog();
 </script>
 
 <style is:global>

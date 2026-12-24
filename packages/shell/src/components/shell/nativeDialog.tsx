@@ -11,6 +11,9 @@
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
+import { register } from '../../lib/presentation/arbiter';
+import { layerVar } from '../../lib/presentation/layers';
+import { trapTab } from '../../lib/presentation/shellDialog';
 
 export type BtnTone = 'exec' | 'outline' | 'ghost' | 'abort';
 export const BTN_SHAPE =
@@ -69,9 +72,15 @@ export function CheckBox({ checked, onChange, children, className = '', disabled
 }
 
 /**
- * The dialog frame. Renders nothing while closed. z-[1055] (backdrop too): above
- * a focused activity, the launcher / process-manager panels and the Dock; below
- * the on-screen keyboard, notifications and the lock screen.
+ * The dialog frame. Renders nothing while closed. Layer `shellDialog` (1055,
+ * lib/presentation/layers.ts; backdrop too): above a focused activity, the
+ * launcher / process-manager panels and the Dock; below the on-screen
+ * keyboard, notifications and the lock screen.
+ *
+ * A shell dialog of class `system` in the presentation arbiter while open
+ * (owner, 2026-12-23): native surfaces hide under it, and it does not take
+ * the focus from an open owner dialog. Tab stays inside it (the shared trap
+ * of lib/presentation/shellDialog.ts).
  */
 export function NativeDialog({ open, onClose, title, icon, className = '', children, footer, role = 'viewport-dialog', panelRef, extra }: {
   open: boolean;
@@ -100,24 +109,32 @@ export function NativeDialog({ open, onClose, title, icon, className = '', child
   React.useEffect(() => {
     if (!open) return;
     const before = document.activeElement as HTMLElement | null;
-    ref.current?.focus();
+    const surface = register({ id: `native-dialog:${role}`, cls: 'system', element: () => ref.current, modal: true, label: 'dialog' });
+    surface.setActive(true);
+    if (surface.mayTakeFocus()) ref.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) { e.stopPropagation(); closeRef.current(); }
     };
+    // Tab cycles through the panel's shown controls only (a closed dropdown's list has no box).
+    const onTab = (e: KeyboardEvent) => { if (ref.current) trapTab(ref.current, e, (el) => el.getClientRects().length > 0); };
+    const panel = ref.current;
     document.addEventListener('keydown', onKey);
+    panel?.addEventListener('keydown', onTab);
     return () => {
       document.removeEventListener('keydown', onKey);
-      before?.focus?.();
+      panel?.removeEventListener('keydown', onTab);
+      surface.unregister();
+      if (surface.mayTakeFocus()) before?.focus?.();
     };
-  }, [open, ref]);
+  }, [open, ref, role]);
 
   if (!open || typeof document === 'undefined') return <></>;
 
   return createPortal(
     <>
       <div
-        className="fixed inset-0 z-[1055]"
-        style={{ background: 'rgba(7, 5, 15, 0.88)' }}
+        className="fixed inset-0"
+        style={{ background: 'rgba(7, 5, 15, 0.88)', zIndex: layerVar('shellDialog') }}
         onClick={onClose}
         data-role={`${role}-backdrop`}
       />
@@ -131,8 +148,8 @@ export function NativeDialog({ open, onClose, title, icon, className = '', child
         aria-labelledby={titleId}
         tabIndex={-1}
         data-role={role}
-        className={`fixed left-1/2 top-1/2 z-[1055] -translate-x-1/2 -translate-y-1/2 w-full flex flex-col max-h-[90%] border border-[var(--border)] bg-[var(--surface-raised)] shadow-[var(--glow-green)] outline-none ${className}`}
-        style={{ clipPath: 'var(--clip-corner-md)' }}
+        className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-full flex flex-col max-h-[90%] border border-[var(--border)] bg-[var(--surface-raised)] shadow-[var(--glow-green)] outline-none ${className}`}
+        style={{ clipPath: 'var(--clip-corner-md)', zIndex: layerVar('shellDialog') }}
       >
         <div className="shrink-0 flex items-center border-b border-[var(--border)] px-4 py-3">
           <h2 id={titleId} className="flex items-center gap-2 text-[var(--color-green)] text-sm font-bold tracking-widest uppercase m-0">

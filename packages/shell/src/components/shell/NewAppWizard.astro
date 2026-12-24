@@ -1,0 +1,325 @@
+---
+/**
+ * The launcher's app wizard: "Clone app…" in an app's menu. A native modal
+ * `<dialog>` in the browser's top layer with one panel per step (Start,
+ * Identity, Install, Review), a step rail, a live tile and dock preview and
+ * the equivalent `aura dev` command. The behaviour, keyboard and create flow
+ * are lib/newAppWizard.ts; it is a generic shell dialog
+ * (lib/presentation/shellDialog.ts).
+ */
+import Icon from '../ui/Icon.astro';
+import { DESC_MAX, NAME_MAX } from '../../lib/newAppWizardModel';
+
+// Icons the script builds the rail, cards and notes with (lib/iconTemplate.ts).
+const ICONS = ['check', 'x', 'user', 'globe'];
+---
+<dialog id="new-app-wizard" class="lw" aria-labelledby="lw-title">
+  <div class="lw-head" data-lw-head>
+    <h2 id="lw-title" class="lw-title"><Icon name="copy" /> <span data-lw-title>CLONE APP</span></h2>
+    <span class="lw-spacer"></span>
+    <span class="lw-progress" data-lw-progress></span>
+    <button type="button" class="lw-x" data-lw-close aria-label="Close" title="Close (Esc)"><Icon name="x" /></button>
+  </div>
+  <div class="lw-split" data-lw-split>
+    <nav class="lw-rail" data-lw-rail aria-label="Steps"></nav>
+    <div class="lw-pane" data-lw-pane>
+      <section class="lw-page" data-lw-page="start" tabindex="-1" aria-label="Start">
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Start from</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-clone-src" data-lw-clone-src></div>
+        <label class="lw-check">
+          <input id="lw-with-data" class="lw-check-input" type="checkbox" />
+          <span class="lw-check-box" aria-hidden="true"><Icon name="check" /></span>
+          <span class="lw-check-text">Copy data <i>the source's app data, as it is now</i></span>
+        </label>
+      </section>
+      <section class="lw-page" data-lw-page="identity" tabindex="-1" aria-label="Identity">
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Identity</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-identity">
+          <div class="lw-fields">
+            <label class="lw-field"><span class="lw-k">Display name</span><input id="lw-name" class="lw-input" type="text" maxlength={NAME_MAX} autocomplete="off" spellcheck="false" placeholder="Name" /></label>
+            <label class="lw-field"><span class="lw-k">Package name <i>reverse-domain</i></span><span class="lw-input-wrap"><input id="lw-id" class="lw-input" type="text" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Auto from name" /><span class="lw-state" data-lw-id-state></span></span></label>
+            <label class="lw-field lw-icon-field"><span class="lw-k">Launch icon <i>1-3 chars</i></span><input id="lw-icon" class="lw-input" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="Auto" /></label>
+            <label class="lw-field"><span class="lw-k">Short description <i data-lw-desc-count></i></span><textarea id="lw-desc" class="lw-input lw-textarea" rows="3" maxlength={DESC_MAX} placeholder="What it does"></textarea></label>
+          </div>
+          <div class="lw-preview" aria-hidden="true">
+            <span class="lw-k">Preview</span>
+            <div class="lw-prev-tile"><span class="lo-app-initial" data-lw-prev-glyph></span><span class="lo-app-name" data-lw-prev-name></span><span class="lo-app-id" data-lw-prev-id></span></div>
+            <div class="lw-prev-dock"><span class="lw-prev-dglyph" data-lw-prev-dglyph></span><span class="lw-prev-dname" data-lw-prev-dname></span></div>
+          </div>
+        </div>
+      </section>
+      <section class="lw-page" data-lw-page="install" tabindex="-1" aria-label="Install">
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Scope</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-cards lw-cards-2" data-lw-scope role="radiogroup" aria-label="Scope"></div>
+      </section>
+      <section class="lw-page" data-lw-page="review" tabindex="-1" aria-label="Review">
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Summary</h3><span class="lw-sec-rule"></span></div>
+        <dl class="lw-review" data-lw-review></dl>
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Same from a Terminal</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-cli"><code class="lw-cli-code" data-lw-cli></code><button type="button" class="lw-icon-btn" data-lw-cli-copy title="Copy command" aria-label="Copy command"><Icon name="copy" /></button></div>
+        <label class="lw-check" data-lw-open-row>
+          <input id="lw-open-after" class="lw-check-input" type="checkbox" checked />
+          <span class="lw-check-box" aria-hidden="true"><Icon name="check" /></span>
+          <span class="lw-check-text">Open after creating</span>
+        </label>
+      </section>
+      <section class="lw-page lw-done" data-lw-done tabindex="-1" hidden></section>
+      <p class="lw-status" data-lw-status tabindex="-1" role="status" hidden><span class="lw-spin" aria-hidden="true"><Icon name="loader-circle" /></span><span data-lw-status-text></span></p>
+      <p class="lw-error" data-lw-error role="alert"></p>
+    </div>
+  </div>
+  <div class="lw-confirm" data-lw-confirm role="alertdialog" aria-labelledby="lw-confirm-text" hidden>
+    <p id="lw-confirm-text" class="lw-confirm-text" data-lw-confirm-text></p>
+    <div class="lw-confirm-actions">
+      <button type="button" class="lw-btn" data-tone="outline" data-lw-keep>Keep editing</button>
+      <button type="button" class="lw-btn" data-tone="abort" data-lw-discard>Discard</button>
+    </div>
+  </div>
+  <div class="lw-foot" data-lw-foot>
+    <span class="lw-keys">Enter next · Esc close</span>
+    <button type="button" class="lw-btn" data-tone="ghost" data-lw-cancel>Cancel</button>
+    <button type="button" class="lw-btn" data-tone="outline" data-lw-back>Back</button>
+    <button type="button" class="lw-btn" data-tone="exec" data-lw-next>Next</button>
+    <button type="button" class="lw-btn" data-tone="exec" data-lw-create hidden>Create app</button>
+    <button type="button" class="lw-btn" data-tone="exec" data-lw-finish hidden>Done</button>
+  </div>
+  <template id="lw-icons">{ICONS.map((n) => <span data-icon={n}><Icon name={n} /></span>)}</template>
+</dialog>
+
+<script>
+  import { initAppWizard } from '../../lib/newAppWizard.ts';
+  initAppWizard();
+</script>
+
+<style is:global>
+  /* Global: the rail, cards, summary and notes are built at runtime
+     (lib/newAppWizard.ts) and never carry Astro's scope attribute. Every
+     selector is lw-* prefixed or under #new-app-wizard. The tile preview
+     reuses the launcher's .lo-app-* parts (LauncherOverlay.astro). */
+  #new-app-wizard {
+    width: min(46rem, calc(100vw - 24px));
+    height: min(640px, calc(100dvh - 24px));
+    max-height: calc(100dvh - 24px);
+    box-sizing: border-box;
+    padding: 0;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: var(--aura-color-surface-2);
+    color: var(--aura-color-text);
+    border: var(--aura-border);
+    box-shadow: var(--aura-glow-primary);
+    font-family: var(--aura-font-mono);
+    font-size: 0.75rem;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  #new-app-wizard[open] { display: flex; }
+  #new-app-wizard:focus { outline: none; }
+  #new-app-wizard :is(input, textarea) { -webkit-user-select: text; user-select: text; }
+  #new-app-wizard::backdrop { background: color-mix(in srgb, var(--aura-color-bg) 85%, transparent); }
+  #new-app-wizard [hidden] { display: none !important; }
+
+  .lw-head { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: var(--aura-border); }
+  .lw-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--aura-color-primary); font-size: 0.875rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+  .lw-spacer { flex: 1; }
+  .lw-progress { font-size: 0.6rem; letter-spacing: 0.14em; color: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim)); }
+  .lw-x {
+    display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0;
+    background: transparent; border: 1px solid transparent; color: var(--aura-color-text-dim); font-size: 0.9rem; cursor: pointer;
+  }
+  .lw-x:focus-visible, html:not([data-pointer="touch"]) .lw-x:hover { color: var(--aura-color-danger); border-color: var(--aura-color-danger); outline: none; }
+
+  .lw-split { display: flex; flex: 1; min-height: 0; }
+  .lw-rail { display: flex; flex-direction: column; gap: 2px; width: 12rem; flex-shrink: 0; padding: 10px 8px; border-right: var(--aura-border); overflow-y: auto; }
+  .lw-step {
+    display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 10px; align-items: center; width: 100%; padding: 8px;
+    background: transparent; border: 1px solid transparent; border-left: 2px solid transparent;
+    color: var(--aura-color-text); font: inherit; text-align: left; cursor: pointer;
+  }
+  .lw-step:disabled { cursor: default; opacity: 0.45; }
+  .lw-step:not(:disabled):focus-visible, html:not([data-pointer="touch"]) .lw-step:not(:disabled):hover { background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent); outline: none; }
+  .lw-step:focus-visible { border-color: var(--aura-color-primary); }
+  .lw-step[data-state="current"] { border-left-color: var(--aura-color-primary); background: var(--aura-color-surface); opacity: 1; }
+  .lw-step-n {
+    display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; box-sizing: border-box;
+    border: 1px solid color-mix(in srgb, var(--aura-color-text-dim) 45%, var(--aura-color-border));
+    font-size: 0.7rem; color: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim));
+  }
+  .lw-step[data-state="current"] .lw-step-n { background: var(--aura-color-primary); border-color: var(--aura-color-primary); color: var(--aura-color-bg); font-weight: 700; }
+  .lw-step[data-state="done"] .lw-step-n { border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  .lw-step-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .lw-step-title { font-size: 0.7rem; letter-spacing: 0.1em; text-transform: uppercase; }
+  .lw-step[data-state="current"] .lw-step-title { color: var(--aura-color-primary); }
+  .lw-step-note { font-size: 0.6rem; color: color-mix(in srgb, var(--aura-color-text) 55%, var(--aura-color-text-dim)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .lw-pane { flex: 1; min-width: 0; padding: 12px 16px 16px; overflow-y: auto; overscroll-behavior: contain; }
+  .lw-page:focus { outline: none; }
+  .lw-page > * + * { margin-top: 10px; }
+  .lw-page > .lw-sec:not(:first-child) { margin-top: 18px; }
+  .lw-sec { display: flex; align-items: center; gap: 8px; }
+  .lw-sec-bar { height: 14px; width: 3px; flex-shrink: 0; background: var(--aura-color-primary); }
+  .lw-sec-rule { height: 1px; flex: 1; background: var(--aura-color-border); }
+  .lw-sec h3, .lw-sec h4 { margin: 0; font-size: 0.7rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--aura-color-text); white-space: nowrap; }
+  .lw-count { font-size: 0.6rem; letter-spacing: 0.08em; color: var(--aura-color-primary); white-space: nowrap; }
+
+  .lw-cards { display: grid; gap: 6px; }
+  .lw-cards-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lw-cards-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lw-card {
+    display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto 1fr; column-gap: 8px; row-gap: 3px; align-items: start;
+    padding: 9px 10px; text-align: left; background: transparent;
+    border: 1px solid color-mix(in srgb, var(--aura-color-text-dim) 45%, var(--aura-color-border));
+    color: var(--aura-color-text); font: inherit; cursor: pointer;
+  }
+  .lw-card > svg { grid-row: span 2; font-size: 1rem; margin-top: 1px; color: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim)); }
+  .lw-card-name { font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; }
+  .lw-card-desc { font-size: 0.6rem; line-height: 1.4; color: color-mix(in srgb, var(--aura-color-text) 55%, var(--aura-color-text-dim)); }
+  .lw-card:focus-visible, html:not([data-pointer="touch"]) .lw-card:hover { border-color: var(--aura-color-primary); outline: none; }
+  .lw-card:focus-visible { box-shadow: inset 0 0 0 1px var(--aura-color-primary); }
+  .lw-card[aria-checked="true"] { border-color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent); box-shadow: inset 3px 0 0 var(--aura-color-primary); }
+  .lw-card[aria-checked="true"] > svg, .lw-card[aria-checked="true"] .lw-card-name { color: var(--aura-color-primary); }
+
+  .lw-clone-src {
+    display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 8px; align-items: center; padding: 10px 12px;
+    border: 1px solid var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent);
+  }
+  .lw-clone-src .lo-app-initial { font-size: 1.2rem; }
+  .lw-clone-text { display: flex; flex-direction: column; gap: 2px; font-size: 0.72rem; min-width: 0; overflow-wrap: anywhere; }
+  .lw-clone-text span { font-size: 0.6rem; color: color-mix(in srgb, var(--aura-color-text) 55%, var(--aura-color-text-dim)); }
+  .lw-clone-src .lw-hint { grid-column: 1 / -1; }
+
+  .lw-field { display: flex; flex-direction: column; gap: 4px; }
+  .lw-k { font-size: 0.6rem; letter-spacing: 0.12em; text-transform: uppercase; color: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim)); }
+  .lw-k i { font-style: normal; text-transform: none; letter-spacing: 0.02em; opacity: 0.8; }
+  .lw-input {
+    box-sizing: border-box; width: 100%; min-width: 0; padding: 7px 10px; background: transparent;
+    border: 1px solid color-mix(in srgb, var(--aura-color-text-dim) 45%, var(--aura-color-border)); color: var(--aura-color-text);
+    font-family: var(--aura-font-mono); font-size: 0.72rem; letter-spacing: 0.05em; outline: none; border-radius: 0;
+  }
+  .lw-input::placeholder { color: var(--aura-color-text-dim); opacity: 1; }
+  .lw-input:focus { border-color: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
+  .lw-input[aria-invalid="true"] { border-color: var(--aura-color-danger); }
+  .lw-hint { margin: 0; font-size: 0.6rem; line-height: 1.45; color: color-mix(in srgb, var(--aura-color-text) 50%, var(--aura-color-text-dim)); }
+  .lw-hint code { overflow-wrap: anywhere; }
+  .lw-input-wrap { position: relative; display: flex; }
+  .lw-input-wrap .lw-input { flex: 1; padding-right: 30px; }
+  .lw-state { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: inline-flex; font-size: 0.85rem; }
+  .lw-state[data-ok="true"] { color: var(--aura-color-success); }
+  .lw-state[data-ok="false"] { color: var(--aura-color-danger); }
+  .lw-identity { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 16px; align-items: start; }
+  .lw-fields { display: flex; flex-direction: column; gap: 10px; }
+  .lw-icon-field { width: 10rem; }
+  .lw-icon-field .lw-input { text-transform: uppercase; text-align: center; letter-spacing: 0.08em; }
+  .lw-textarea { resize: vertical; min-height: 4.2em; line-height: 1.45; }
+
+  .lw-preview { display: flex; flex-direction: column; gap: 8px; }
+  .lw-prev-tile { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 14px 8px 12px; border: var(--aura-border); text-align: center; min-width: 0; }
+  .lw-prev-tile .lo-app-name, .lw-prev-tile .lo-app-id { max-width: 100%; }
+  .lw-prev-dock {
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; box-sizing: border-box; height: 44px; align-self: flex-start;
+    padding: 4px 14px; min-width: 56px; max-width: 100%;
+    border: 1px solid color-mix(in srgb, var(--aura-color-primary) 35%, var(--aura-color-border)); box-shadow: inset 0 -2px 0 var(--aura-color-primary);
+    font-size: var(--aura-font-size-xs);
+  }
+  .lw-prev-dglyph { font-size: 0.7rem; letter-spacing: 0.04em; color: var(--aura-color-primary); font-weight: 500; }
+  .lw-prev-dname { text-transform: uppercase; letter-spacing: 0.05em; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .lw-check { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; font-size: 0.65rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--aura-color-text-dim); }
+  .lw-check-text i { font-style: normal; text-transform: none; letter-spacing: 0.02em; opacity: 0.8; margin-left: 4px; }
+  /* The real checkbox stays in the tab order and the accessibility tree; the box beside it draws it. */
+  .lw-check-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+  .lw-check-box {
+    display: inline-flex; width: 16px; height: 16px; flex-shrink: 0; align-items: center; justify-content: center; box-sizing: border-box;
+    border: 1px solid var(--aura-color-primary); background: var(--aura-color-surface); color: transparent; font-size: 0.7rem;
+  }
+  .lw-check-input:checked + .lw-check-box { background: var(--aura-color-primary); color: var(--aura-color-bg); }
+  .lw-check-input:focus-visible + .lw-check-box { outline: 2px solid var(--aura-color-primary); outline-offset: 2px; }
+
+  .lw-review { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; margin: 0; font-size: 0.72rem; }
+  .lw-review dt { color: color-mix(in srgb, var(--aura-color-text) 55%, var(--aura-color-text-dim)); font-size: 0.6rem; letter-spacing: 0.1em; text-transform: uppercase; padding-top: 2px; }
+  .lw-review dd { margin: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: 4px; white-space: pre-line; }
+  .lw-review i { color: var(--aura-color-text-dim); }
+  .lw-glyph { display: inline-block; margin-right: 8px; padding: 0 5px; border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary); font-size: 0.65rem; }
+  .lw-chip { padding: 0 5px; border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary); font-size: 0.58rem; letter-spacing: 0.08em; text-transform: uppercase; }
+  .lw-cli { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; background: var(--aura-color-bg); border: var(--aura-border); }
+  .lw-cli-code { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.66rem; line-height: 1.5; color: var(--aura-color-success); -webkit-user-select: text; user-select: text; }
+  .lw-icon-btn {
+    display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0; padding: 0; cursor: pointer;
+    border: var(--aura-border); background: var(--aura-color-surface); color: var(--aura-color-text-dim); font-size: 14px;
+  }
+  .lw-icon-btn:focus-visible, html:not([data-pointer="touch"]) .lw-icon-btn:hover { border-color: var(--aura-color-primary); color: var(--aura-color-primary); outline: none; }
+  .lw-icon-btn[data-copied="ok"] { color: var(--aura-color-success); border-color: var(--aura-color-success); }
+  .lw-icon-btn[data-copied="fail"] { color: var(--aura-color-danger); border-color: var(--aura-color-danger); }
+
+  .lw-status { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 0.7rem; color: var(--aura-color-primary); }
+  .lw-status:focus { outline: none; }
+  .lw-spin { display: inline-flex; animation: lw-spin 0.8s linear infinite; }
+  @keyframes lw-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .lw-spin { animation: none; } }
+  #new-app-wizard[data-busy] .lw-split { opacity: 0.85; }
+  .lw-error { margin: 12px 0 0; padding: 6px 8px; border-left: 2px solid var(--aura-color-danger); font-size: 0.66rem; line-height: 1.45; color: var(--aura-color-danger); overflow-wrap: anywhere; }
+  .lw-error:empty { display: none; }
+  .lw-done-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 0.8rem; color: var(--aura-color-success); }
+  .lw-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 0.66rem; line-height: 1.45; color: var(--aura-color-text); overflow-wrap: anywhere; }
+
+  /* The discard question: inside the dialog, above the footer. */
+  .lw-confirm {
+    flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 16px;
+    border-top: 1px solid var(--aura-color-warning); background: color-mix(in srgb, var(--aura-color-warning) 10%, transparent);
+  }
+  .lw-confirm-text { flex: 1 1 14rem; margin: 0; font-size: 0.7rem; line-height: 1.45; color: var(--aura-color-text); }
+  .lw-confirm-actions { display: flex; gap: 8px; margin-left: auto; }
+
+  .lw-foot { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: var(--aura-border); }
+  .lw-foot[inert], .lw-head[inert] { opacity: 0.5; }
+  .lw-keys { margin-right: auto; font-size: 0.58rem; letter-spacing: 0.1em; color: color-mix(in srgb, var(--aura-color-text) 45%, var(--aura-color-text-dim)); text-transform: uppercase; }
+  .lw-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 12px; box-sizing: border-box;
+    cursor: pointer; border: 1px solid; font-family: var(--aura-font-mono); font-weight: 500; text-transform: uppercase;
+    font-size: 0.65rem; letter-spacing: 0.1em; white-space: nowrap; outline: none; transition: background-color 0.15s, color 0.15s, border-color 0.15s;
+  }
+  .lw-btn:disabled { opacity: 0.45; cursor: default; }
+  .lw-btn:focus-visible { box-shadow: 0 0 0 1px var(--aura-color-bg), 0 0 0 2px var(--aura-color-primary); }
+  .lw-btn[data-tone="exec"] { background: transparent; border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  .lw-btn[data-tone="outline"] { background: var(--aura-color-surface); border-color: color-mix(in srgb, var(--aura-color-text-dim) 45%, var(--aura-color-border)); color: var(--aura-color-text-dim); }
+  .lw-btn[data-tone="ghost"] { background: transparent; border-color: transparent; color: var(--aura-color-text-dim); }
+  .lw-btn[data-tone="abort"] { background: transparent; border-color: var(--aura-color-danger); color: var(--aura-color-danger); }
+  html:not([data-pointer="touch"]) .lw-btn[data-tone="exec"]:not(:disabled):hover, .lw-btn[data-tone="exec"]:focus-visible { background: var(--aura-color-primary); color: var(--aura-color-bg); }
+  html:not([data-pointer="touch"]) .lw-btn[data-tone="outline"]:not(:disabled):hover { border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  html:not([data-pointer="touch"]) .lw-btn[data-tone="ghost"]:not(:disabled):hover { color: var(--aura-color-primary); border-color: var(--aura-color-border); }
+  html:not([data-pointer="touch"]) .lw-btn[data-tone="abort"]:not(:disabled):hover, .lw-btn[data-tone="abort"]:focus-visible { background: var(--aura-color-danger); color: var(--aura-color-bg); }
+
+  /* Touch: targets a finger can hit. */
+  @media (pointer: coarse) {
+    .lw-btn { height: 40px; padding: 0 16px; }
+    .lw-x, .lw-icon-btn { width: 40px; height: 40px; }
+    .lw-check { min-height: 40px; }
+    .lw-check-box { width: 22px; height: 22px; }
+    .lw-input { padding: 10px 12px; font-size: 16px; }   /* 16px: iOS doesn't zoom into the field */
+    .lw-card { padding: 12px; }
+    .lw-tool { min-height: 40px; }
+  }
+
+  /* Phones and narrow windows: a full-screen sheet, the rail as a row of steps. */
+  @media (max-width: 640px) {
+    #new-app-wizard { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; border: none; box-shadow: none; }
+    .lw-split { flex-direction: column; }
+    .lw-rail { flex-direction: row; width: auto; border-right: none; border-bottom: var(--aura-border); overflow-x: auto; overflow-y: hidden; padding: 6px; scrollbar-width: none; flex-shrink: 0; }
+    .lw-rail::-webkit-scrollbar { display: none; }
+    .lw-step { width: auto; flex-shrink: 0; grid-template-columns: 22px auto; border-left: 1px solid transparent; border-bottom: 2px solid transparent; }
+    .lw-step[data-state="current"] { border-left-color: transparent; border-bottom-color: var(--aura-color-primary); }
+    .lw-step-note { display: none; }
+    .lw-cards-3 { grid-template-columns: minmax(0, 1fr); }
+    .lw-identity { grid-template-columns: minmax(0, 1fr); }
+    .lw-preview { flex-direction: row; align-items: stretch; flex-wrap: wrap; }
+    .lw-preview > .lw-k { flex-basis: 100%; }
+    .lw-prev-tile { flex: 1; }
+    .lw-prev-dock { align-self: stretch; height: auto; }
+    .lw-keys { display: none; }
+    .lw-foot { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); }
+    .lw-foot .lw-btn { flex: 1 1 0; }
+  }
+  @media (max-width: 420px) { .lw-cards-2 { grid-template-columns: minmax(0, 1fr); } }
+</style>
