@@ -328,7 +328,7 @@ export function AboutDialog(): React.JSX.Element {
               style={{
                 marginTop: '4px',
                 fontSize: '0.62rem',
-                color: 'var(--shell-label)',
+                color: 'var(--text-secondary)',
                 letterSpacing: '0.04em',
               }}
             >
