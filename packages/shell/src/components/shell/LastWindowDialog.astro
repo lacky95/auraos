@@ -50,7 +50,21 @@
   #aura-last-window-text { margin: 8px 0; line-height: 1.5; }
   #aura-last-window-app { overflow-wrap: anywhere; }
   .aura-last-window-remember { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; cursor: pointer; }
-  .aura-last-window-remember input { accent-color: var(--aura-color-primary); margin: 0; }
+  /* The native input stays (keyboard, focus, .checked for lib/lastWindowDialog.ts)
+     but is drawn like the shell's other checkboxes (nativeDialog.tsx CheckBox):
+     a 16px square, the accent fill and a drawn check when on. */
+  .aura-last-window-remember input {
+    -webkit-appearance: none; appearance: none; flex-shrink: 0; position: relative;
+    width: 16px; height: 16px; margin: 0; cursor: pointer;
+    background: var(--aura-color-surface); border: 1px solid var(--aura-color-border);
+    transition: background 0.1s, border-color 0.1s;
+  }
+  .aura-last-window-remember:hover input { border-color: var(--aura-color-primary); }
+  .aura-last-window-remember input:checked { background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
+  .aura-last-window-remember input:checked::after {
+    content: ''; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px;
+    border: solid var(--aura-color-bg); border-width: 0 2px 2px 0; transform: rotate(45deg);
+  }
   .aura-last-window-hint { margin-top: 6px; opacity: 0.7; font-size: 0.7rem; }
   .aura-last-window-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
   .aura-last-window-actions button {
