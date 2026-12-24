@@ -46,14 +46,14 @@ export const POST: APIRoute = async (ctx) => {
       try { process.kill(s.pid, 'SIGKILL'); report.killed.push(s.pid); }
       catch (err) { report.errors.push(`kill ${s.pid}: ${(err as Error).message}`); }
     }
-    // Tracked instance whose own pid is now dead → null the port so the proxy
+    // Tracked instance its runtime no longer runs → null the port so the proxy
     // stops routing to a now-vacant port. (The instance entry stays — we can't
-    // reset the AppManager singleton from here.)
+    // reset the AppManager singleton from here.) Liveness is the runtime's
+    // (isInstanceRunning, ARI isRunning), never a pid probe: a runtime need not
+    // report a pid, and a container's is a host pid invisible here. Null (a
+    // start still in flight, or unknown) is left alone.
     for (const inst of tracked) {
-      let alive = true;
-      try { if (inst.pid) process.kill(inst.pid, 0); else alive = false; }
-      catch { alive = false; }
-      if (!alive) {
+      if (mgr.isInstanceRunning(inst.instanceId) === false) {
         inst.port = null;
         inst.state = 'error';
         inst.error = 'reaped by /api/admin/reap-orphans';
