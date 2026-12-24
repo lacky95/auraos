@@ -371,7 +371,7 @@ export function installLauncherPanel(opts: {
         item('ws', 'layout-grid', 'Open in workspace', chev()),
         item('new', 'copy-plus', 'Start new instance', multi ? '' : note('single'), !multi),
         // Only while it runs: stop or kill its instances.
-        runningInstances(app.id).length ? item('process', 'activity', 'Process', note(String(runningInstances(app.id).length)) + chev()) : '',
+        runningInstances(app.id).length ? item('process', 'activity', 'Process', `<span class="lo-ctx-trail">${note(String(runningInstances(app.id).length))}${chev()}</span>`) : '',
         item('pin', pinned ? 'pin-off' : 'pin', pinned ? 'Unpin from dock' : 'Pin to dock'),
         item('clone', 'copy', 'Clone app…'),
         item('tags', 'tag', 'Edit tags', chev()),
