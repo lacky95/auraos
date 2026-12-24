@@ -19,6 +19,7 @@ import { Btn, CheckBox, NativeDialog } from './nativeDialog';
 interface AboutData {
   name: string;
   tagline: string;
+  motto?: string;
   version: string;
   git: {
     commit: string | null;
@@ -320,6 +321,17 @@ export function AboutDialog(): React.JSX.Element {
               }}
             >
               {data?.tagline ?? 'COMPLEX SYSTEMS. CLEAR FOUNDATIONS.'}
+            </div>
+            {/* The motto's second step (Settings > About shows all three). */}
+            <div
+              style={{
+                marginTop: '4px',
+                fontSize: '0.62rem',
+                color: 'var(--shell-label)',
+                letterSpacing: '0.04em',
+              }}
+            >
+              {data?.motto ?? 'Simple by default. Extensible by design.'}
             </div>
             <div style={{ marginTop: '10px', fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
               {data ? `v${data.version}` : error ? 'unavailable' : '…'}
