@@ -48,7 +48,7 @@ import { RuntimeRegistry, type ResolvedRuntime, type RuntimeModule } from '../ru
 import {
   RESPAWN_FREEZE_MS, readRespawnRecord, respawnEntries, writeRespawnRecord, type RespawnEntry,
 } from '../runtimes/respawn.js';
-import { moduleFeatures, operationResult, type RuntimeFeature, type RuntimeOperationResult, type RuntimeBuild, type RuntimeDiagnostics, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeSessionInfo, type RuntimeToolsStatus } from '../runtimes/ari.js';
+import { moduleFeatures, operationResult, type RuntimeFeature, type RuntimeOperationResult, type RuntimeBuild, type RuntimeDiagnostics, type RuntimeEndpoint, type RuntimeEndpoints, type RuntimeOrphanProcess, type RuntimeSessionInfo, type RuntimeToolsStatus } from '../runtimes/ari.js';
 import { BUILTIN_RUNTIMES } from '../runtimes/builtins/index.js';
 import { RUNTIME_AUDIT_ACTIONS, RuntimeSettingsStore, runtimeSettingsRevision } from '../runtimes/settingsStore.js';
 import { migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport } from '../runtimes/migrateLegacy.js';
@@ -244,6 +244,19 @@ export class AppManager {
   // see a stale in-memory tools[] right after a `cap grant`.
   public registry: AppRegistry;
   private ports: PortAllocator;
+  /**
+   * The port each instance holds in `ports` (taken at spawn, reserved at
+   * adoption), so the kernel gives back exactly what it took: never the
+   * number a runtime reports (`endpoint()`), which need not be one of ours.
+   */
+  private readonly allocatedPorts = new Map<string, number>();
+  /**
+   * Instances whose start completed in this life: `spawn()` resolved, or the
+   * runtime adopted them (`adoption.adopt`). Liveness (the reconciler, the
+   * warm pool) is asked of the runtime only for these: before it, an instance
+   * is still starting and `isRunning` may truthfully say no. Never a pid.
+   */
+  private readonly spawnCompleted = new Set<string>();
   private fsm: LifecycleStateMachine;
   /**
    * The runtimes by id (ARI §9.1, stream R). A spawn resolves its runtime
@@ -937,6 +950,24 @@ export class AppManager {
    */
   private instanceAlive(inst: AppInstance): boolean {
     return this.runnerOf(inst.instanceId).isRunning(inst.instanceId);
+  }
+
+  /**
+   * Whether an instance is running, through its runtime (`isRunning`), once
+   * its start completed; null while it is still starting or unknown (nothing
+   * to decide on yet). Never a pid probe: a pid, when a runtime reports one at
+   * all, lives in that runtime's process space.
+   */
+  isInstanceRunning(instanceId: string): boolean | null {
+    const inst = this.instances.get(instanceId);
+    if (!inst?.sandbox || !this.spawnCompleted.has(instanceId)) return null;
+    try { return this.instanceAlive(inst); } catch { return null; }
+  }
+
+  /** Where an instance is dialed, from its runtime's `endpoint()` (the ARI authority); null when unknown or not reachable. */
+  private endpointOf(instanceId: string): RuntimeEndpoint | null {
+    if (!this.instances.get(instanceId)?.sandbox) return null;
+    try { return this.moduleOf(instanceId).endpoint(instanceId); } catch { return null; }
   }
 
   /**
@@ -1995,10 +2026,12 @@ export class AppManager {
         };
         this.instances.set(o.instanceId, inst);
         // Its port stays its own: the allocator starts empty with this shell.
+        // A runtime that reports none (the port is informational) holds none of ours.
         if (o.port) {
-          const sharer = [...this.instances.values()].find((i) => i.instanceId !== o.instanceId && i.port === o.port);
-          if (sharer) console.warn(`[AppManager] adopted ${o.instanceId} on port ${o.port}, which ${sharer.instanceId} holds too (a restart of either gives it its own port)`);
+          const sharer = [...this.allocatedPorts].find(([id, p]) => id !== o.instanceId && p === o.port)?.[0];
+          if (sharer) console.warn(`[AppManager] adopted ${o.instanceId} on port ${o.port}, which ${sharer} holds too (a restart of either gives it its own port)`);
           this.ports.reserve(o.port);
+          this.allocatedPorts.set(o.instanceId, o.port);
         }
         // The FSM must agree with the record: left at its default
         // ('installed'), every lifecycle call on an adopted instance failed —
@@ -2019,6 +2052,9 @@ export class AppManager {
         const manifest = this.registry.getById(o.appId);
         if (manifest) {
           inst.pid = module.adoption.adopt(o.instanceId).pid;
+          this.spawnCompleted.add(o.instanceId);
+          // Where it is dialed is its runtime's endpoint (the survivor's port is informational).
+          inst.port = module.endpoint(o.instanceId)?.port ?? inst.port;
           // Wire the crash handler so a dying adopted instance is detected
           // (`adopt` starts the runtime's exit watch that fires this).
           // Without it the instance would stick in `resumed` forever and be
@@ -2039,7 +2075,7 @@ export class AppManager {
           this.tokenlessSurvivors.add(o.instanceId);
           continue;
         }
-        console.log(`[AppManager] adopted orphan ${runtime} instance ${o.instanceId} (appId=${o.appId}, port=${o.port})`);
+        console.log(`[AppManager] adopted orphan ${runtime} instance ${o.instanceId} (appId=${o.appId}${inst.port != null ? `, port=${inst.port}` : ''})`);
         // The lifecycle checks a fresh start makes, again (F0a): the status
         // `aura get inst -o wide` shows. In the background: never holds boot.
         if (manifest) void this.measureAdopted(o.instanceId);
@@ -2945,9 +2981,14 @@ export class AppManager {
     }
     this.upsertInstance(instanceId, appId, { sandbox: runtime.runtime, runtimeSource: runtime.source, runtimeSettingsRev: runtimeSettingsRevision(runtime.settings) });
     this.transition(instanceId, appId, 'creating', null);
+    // A new life: liveness is asked again only once this start completes.
+    this.spawnCompleted.delete(instanceId);
     // Honor manifest.serverPort when present (currently used by
     // com.aura.registry to pin :4090 so RegistryConfig URLs stay stable).
+    // The port the runtime may listen on (SpawnSpec.port); the instance is
+    // dialed where its runtime's endpoint() says (`dialPort` below).
     const port = await this.ports.allocate(instanceId, manifest.serverPort);
+    this.allocatedPorts.set(instanceId, port);
     // A pool member belongs to nobody until it is claimed.
     const owner = opts.inPool ? undefined : opts.preview?.owner ?? opts.userId ?? this.instances.get(instanceId)?.owner ?? DEFAULT_OWNER_ID;
 
@@ -3008,13 +3049,18 @@ export class AppManager {
         ...(opts.preview ? { preview: opts.preview.workspace } : {}),
       } }, runtime.capabilities);
       const pid = await runner.spawn(spec.instanceId, spec.appId, spec.port, spec.manifest, runnerContextOf(spec));
+      this.spawnCompleted.add(instanceId);
       const lifecycle = runner.lifecycleStatus(instanceId) ?? undefined;
+      // `port` on the record is where the instance is dialed: its runtime's
+      // endpoint (the allocated port for the built-ins, which listen on it).
+      const endpoint = runtime.module.endpoint(instanceId);
+      const dialPort = endpoint?.port ?? null;
       this.upsertInstance(instanceId, appId, {
-        pid, port, startedAt: new Date(), inPool: opts.inPool, owner, lifecycle,
+        pid, port: dialPort, startedAt: new Date(), inPool: opts.inPool, owner, lifecycle,
         ...(opts.preview ? { preview: { workspace: opts.preview.workspace, startedAt: new Date().toISOString() } } : {}),
       });
       if (opts.inPool) this.savePoolIds();
-      this.transition(instanceId, appId, 'created', port);
+      this.transition(instanceId, appId, 'created', dialPort);
 
       // Re-attach the instance's declared cross-app mounts. Binds are reaped on
       // stop and a fresh container does NOT inherit ones made under its mount
@@ -3029,14 +3075,14 @@ export class AppManager {
       });
 
       await this.runnerOf(instanceId).callLifecycle(instanceId, 'onCreate');
-      this.transition(instanceId, appId, 'starting', port);
+      this.transition(instanceId, appId, 'starting', dialPort);
 
       await this.runnerOf(instanceId).callLifecycle(instanceId, 'onStart');
-      this.transition(instanceId, appId, 'started', port);
+      this.transition(instanceId, appId, 'started', dialPort);
 
       await this.runnerOf(instanceId).callLifecycle(instanceId, 'onResume');
-      this.transition(instanceId, appId, 'resuming', port);
-      this.transition(instanceId, appId, 'resumed', port);
+      this.transition(instanceId, appId, 'resuming', dialPort);
+      this.transition(instanceId, appId, 'resumed', dialPort);
 
       const spawned = this.instances.get(instanceId);
       // Called unconditionally: InterfaceRegistry applies the warm-pool rule
@@ -3058,9 +3104,10 @@ export class AppManager {
         // npm dep pulled in via the page's <script> rather than a static vendor
         // file). Fire-and-forget; never blocks the spawn.
         const warmups = ['/'];
-        const host = this.runnerOf(instanceId).getHost(instanceId) ?? '127.0.0.1';
-        for (const path of warmups) {
-          fetch(`http://${host}:${port}${path}`, { signal: AbortSignal.timeout(5000), headers: this.ownRelayHeaders(appId, instanceId, 'GET', path) })
+        // Where its runtime says it is reached (endpoint()); none: nothing to warm.
+        const at = this.endpointOf(instanceId);
+        for (const path of at ? warmups : []) {
+          fetch(`http://${at!.host}:${at!.port}${path}`, { signal: AbortSignal.timeout(5000), headers: this.ownRelayHeaders(appId, instanceId, 'GET', path) })
             .then((r) => r.body?.cancel()).catch(() => undefined);
         }
       }
@@ -3074,7 +3121,8 @@ export class AppManager {
       if (nonRoot || (err as { code?: unknown })?.code === 'root-execution-not-approved') {
         this.appStarts.set(appId, { at: new Date().toISOString(), ok: false, error: String(err).slice(0, 500) });
       }
-      this.releasePort(port, instanceId);
+      this.spawnCompleted.delete(instanceId);
+      this.releasePort(instanceId);
       this.transition(instanceId, appId, 'error', null, String(err));
       throw err;
     }
@@ -3127,11 +3175,14 @@ export class AppManager {
   private claimFromPool(appId: string, userId: string | undefined, want: SpawnIdentity | null): AppInstance | null {
     for (const inst of this.instances.values()) {
       if (inst.appId !== appId || !inst.inPool) continue;
-      if (inst.state !== 'resumed' || inst.pid == null) continue;
-      // Same liveness rule as the reconciler: a container's pid is a HOST pid,
-      // invisible from inside aura-shell, so `process.kill(pid, 0)` always
-      // failed and no container app (Terminal) ever got its warm-pool member
-      // — every launch spawned a fresh container instead.
+      // A member whose start completed (spawned or adopted in this life), never
+      // judged by a pid: a runtime need not report one (ARI), and a container's
+      // is a HOST pid anyway.
+      if (inst.state !== 'resumed' || !this.spawnCompleted.has(inst.instanceId)) continue;
+      // Same liveness rule as the reconciler: through the runtime (isRunning).
+      // A container's pid is a HOST pid, invisible from inside aura-shell, so
+      // `process.kill(pid, 0)` always failed and no container app (Terminal)
+      // ever got its warm-pool member.
       if (!this.instanceAlive(inst)) {
         // Reconciler will tidy this up on its next tick; just skip for now.
         continue;
@@ -3316,7 +3367,7 @@ export class AppManager {
     if (!inst?.sandbox || !this.runnerOf(instanceId).isRunning(instanceId)) return;
     const reason = opts.reason ?? 'user';
     const appId = inst.appId;
-    const port = this.runnerOf(instanceId).getPort(instanceId);
+    const port = this.endpointOf(instanceId)?.port ?? null;
 
     // Deregister content providers (so /api/data/<authority> stops resolving)
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
@@ -3346,7 +3397,8 @@ export class AppManager {
     await this.runnerOf(instanceId).kill(instanceId, reason === 'restart'
       ? { keep: { services: keepServicesOf(this.registry.getById(appId)) } }
       : {});
-    if (port) this.releasePort(port, instanceId);
+    this.releasePort(instanceId);
+    this.spawnCompleted.delete(instanceId);
     this.transition(instanceId, appId, 'destroyed', null);
 
     // Clear instance after destroy
@@ -3409,7 +3461,6 @@ export class AppManager {
       return;
     }
     const appId = inst.appId;
-    const port = this.runnerOf(instanceId).getPort(instanceId);
     this.providers.unregisterInstance(inst, this.registry.getById(appId));
     this.interfaces.unregisterInstance(inst);
     this.purgeActivitiesOfInstance(instanceId);
@@ -3421,7 +3472,8 @@ export class AppManager {
     this.portExpose.removeAll(instanceId);
     this.sidecarParking.unpark(instanceId); // a kill keeps nothing
     const killed = this.runnerOf(instanceId).forceKill(instanceId);
-    if (port) this.releasePort(port, instanceId);
+    this.releasePort(instanceId);
+    this.spawnCompleted.delete(instanceId);
     if (killed) {
       this.fsm.set(instanceId, 'destroyed');
       OsEventBus.emit('app:stateChanged', { instanceId, appId, state: 'destroyed', port: null });
@@ -3441,7 +3493,7 @@ export class AppManager {
     if (this.fsm.get(instanceId) !== 'resumed') return;
     const inst = this.instances.get(instanceId);
     if (!inst) return;
-    const port = this.runnerOf(instanceId).getPort(instanceId);
+    const port = this.endpointOf(instanceId)?.port ?? null;
     this.transition(instanceId, inst.appId, 'pausing', port);
     await this.runnerOf(instanceId).callLifecycle(instanceId, 'onPause').catch(() => undefined);
     this.transition(instanceId, inst.appId, 'paused', port);
@@ -3452,7 +3504,7 @@ export class AppManager {
     if (state !== 'paused' && state !== 'stopped') return;
     const inst = this.instances.get(instanceId);
     if (!inst) return;
-    const port = this.runnerOf(instanceId).getPort(instanceId);
+    const port = this.endpointOf(instanceId)?.port ?? null;
     this.transition(instanceId, inst.appId, 'resuming', port);
     await this.runnerOf(instanceId).callLifecycle(instanceId, 'onResume').catch(() => undefined);
     this.transition(instanceId, inst.appId, 'resumed', port);
@@ -3537,13 +3589,11 @@ export class AppManager {
     return Object.fromEntries(services.map((s) => [s.name, sidecarContainerName(instanceId, s.name)]));
   }
 
+  /** Where the shell dials an instance: its runtime's `endpoint()` (ARI), as `{ host, port }`; null when unknown. */
   getUpstreamUrl(instanceId: string): { host: string; port: number } | null {
     if (!this.instances.get(instanceId)?.sandbox) return null;
-    const runner = this.runnerOf(instanceId);
-    const host   = runner.getHost(instanceId);
-    const port   = runner.getPort(instanceId);
-    if (host == null || port == null) return null;
-    return { host, port };
+    const e = this.moduleOf(instanceId).endpoint(instanceId);
+    return e ? { host: e.host, port: e.port } : null;
   }
 
   /**
@@ -4398,28 +4448,28 @@ export class AppManager {
     //    succeeds, syncSidecars and reconcileSurvivors reap nothing.
     if (this.adoptionPending) await this.retryAdoption();
     await this.reapIdlePreviews().catch((err: unknown) => console.warn(`[AppManager] preview reaper failed: ${(err as Error).message}`));
-    // 1) Tracked-instance liveness: any pid we believe is alive but isn't
+    // 1) Tracked-instance liveness: any instance we believe is alive but isn't
     //    must be flagged error, port released, view dropped.
     //
-    //    SKIP instances with pid==null: that's the steady state during
-    //    'creating'/'starting' (before spawn() returns and patches the pid in).
-    //    Treating "no pid yet" as "process is dead" would kill every instance
-    //    in mid-spawn — exactly the regression we hit on first deploy.
+    //    Only instances whose start completed (`spawnCompleted`: spawn()
+    //    resolved, or adopted): before that, 'creating'/'starting' is the
+    //    steady state, and treating "not running yet" as "dead" would kill
+    //    every instance in mid-spawn (the regression of the first deploy).
+    //    Never a pid: a runtime need not report one (ARI).
     for (const inst of Array.from(this.instances.values())) {
-      const pid = inst.pid;
-      if (pid != null) {
+      if (this.spawnCompleted.has(inst.instanceId)) {
         // Through the runtime's capability (instanceAlive): a container's pid
         // is a HOST pid, invisible from inside aura-shell, so `process.kill`
         // would false-positive "dead" and force-kill a healthy instance.
         const alive = this.instanceAlive(inst);
         if (!alive && inst.state !== 'error' && inst.state !== 'destroyed' && inst.state !== 'destroying') {
-          console.warn(`[AppManager] reconcile: ${inst.instanceId} pid=${pid} is gone — marking error`);
-          const releasedPort = inst.port;
+          console.warn(`[AppManager] reconcile: ${inst.instanceId}${inst.pid != null ? ` pid=${inst.pid}` : ''} is gone — marking error`);
           inst.state = 'error';
           inst.port  = null;
           inst.error = 'reconciled: backing process disappeared';
           this.fsm.set(inst.instanceId, 'error');
-          if (releasedPort) this.releasePort(releasedPort, inst.instanceId);
+          this.spawnCompleted.delete(inst.instanceId);
+          this.releasePort(inst.instanceId);
           this.providers.unregisterInstance(inst, this.registry.getById(inst.appId));
           this.interfaces.unregisterInstance(inst);
           this.purgeActivitiesOfInstance(inst.instanceId);
@@ -4440,6 +4490,7 @@ export class AppManager {
         // never passed a normal teardown path.
         this.interfaces.unregisterInstance(inst);
         this.releaseHostSlot(inst.appId, inst.instanceId);
+        this.spawnCompleted.delete(inst.instanceId);
         this.instances.delete(inst.instanceId);
         this.instanceHomes.delete(inst.instanceId);
         this.fsm.delete(inst.instanceId);
@@ -4477,21 +4528,22 @@ export class AppManager {
       killProcessGroup(orphan.pid, 'SIGKILL');
     }
 
-    // 3) Identity drift on tracked ports: a live pid + correct lookup is not
-    //    enough — verify the bound socket actually answers as our app.
+    // 3) Identity drift on tracked endpoints: a live instance + correct lookup
+    //    is not enough — verify the endpoint actually answers as our app.
     for (const inst of Array.from(this.instances.values())) {
-      if (inst.port == null || inst.state !== 'resumed') continue;
+      if (inst.state !== 'resumed') continue;
       try {
         const manifest = this.registry.getById(inst.appId);
         if (!manifest) continue; // app uninstalled mid-run; skip
-        // Probe where the instance actually lives. Container apps each have
-        // their own network namespace, so their port numbers overlap freely
-        // with PRoot apps (which share the shell's): `localhost:<port>` of a
+        // Probe where the instance actually lives: its runtime's endpoint()
+        // (ARI), never a port of the record. Container apps each have their
+        // own network namespace, so their port numbers overlap freely with
+        // PRoot apps (which share the shell's): `localhost:<port>` of a
         // container instance can be a PRoot app, and this check used to
         // force-kill the healthy container for it.
-        const host = this.runnerOf(inst.instanceId).getHost(inst.instanceId);
-        if (!host) continue; // runner doesn't track it (yet); step 1 handles dead ones
-        const res = await fetch(`http://${host}:${inst.port}${lifecyclePath('health')}`, {
+        const at = this.endpointOf(inst.instanceId);
+        if (!at) continue; // runtime doesn't track it (yet); step 1 handles dead ones
+        const res = await fetch(`http://${at.host}:${at.port}${lifecyclePath('health')}`, {
           signal: AbortSignal.timeout(1000),
           headers: this.ownRelayHeaders(inst.appId, inst.instanceId, 'GET', lifecyclePath('health')),
         });
@@ -4508,12 +4560,12 @@ export class AppManager {
         const seenApp  = declaredHeaderApp  ?? bodyApp;
         const seenInst = declaredHeaderInst ?? bodyInst;
         if (seenApp && seenApp !== inst.appId) {
-          console.error(`[AppManager] reconcile: port ${inst.port} now answers for ${seenApp}, expected ${inst.appId}. Force-killing ${inst.instanceId}.`);
+          console.error(`[AppManager] reconcile: ${at.host}:${at.port} now answers for ${seenApp}, expected ${inst.appId}. Force-killing ${inst.instanceId}.`);
           this.forceKill(inst.instanceId);
           continue;
         }
         if (seenInst && seenInst !== inst.instanceId) {
-          console.error(`[AppManager] reconcile: port ${inst.port} now answers for instance ${seenInst}, expected ${inst.instanceId}. Force-killing.`);
+          console.error(`[AppManager] reconcile: ${at.host}:${at.port} now answers for instance ${seenInst}, expected ${inst.instanceId}. Force-killing.`);
           this.forceKill(inst.instanceId);
         }
       } catch { /* health probe failed entirely — covered by liveness check next tick */ }
@@ -4641,19 +4693,23 @@ export class AppManager {
   }
 
   /**
-   * Give a port back to the allocator, unless another tracked instance still
-   * holds it: survivors adopted from older builds can share one (reserved once,
-   * at adoption), and freeing it with the first of them let a new spawn take a
-   * port that is still in use.
+   * Give the port an instance holds in the allocator back (`allocatedPorts`:
+   * what the kernel took, never a number a runtime reports), unless another
+   * instance still holds it: survivors adopted from older builds can share one
+   * (reserved once, at adoption), and freeing it with the first of them let a
+   * new spawn take a port that is still in use.
    */
-  private releasePort(port: number, instanceId: string): void {
-    for (const i of this.instances.values()) if (i.instanceId !== instanceId && i.port === port) return;
+  private releasePort(instanceId: string): void {
+    const port = this.allocatedPorts.get(instanceId);
+    if (port === undefined) return;
+    this.allocatedPorts.delete(instanceId);
+    for (const p of this.allocatedPorts.values()) if (p === port) return;
     this.ports.release(port);
   }
 
   private handleUnexpectedExit(instanceId: string, appId: string, code: number | null): void {
-    const port = this.runnerOf(instanceId).getPort(instanceId);
-    if (port) this.releasePort(port, instanceId);
+    this.releasePort(instanceId);
+    this.spawnCompleted.delete(instanceId);
     const inst = this.instances.get(instanceId);
     if (inst) {
       this.providers.unregisterInstance(inst, this.registry.getById(appId));

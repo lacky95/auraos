@@ -40,6 +40,8 @@ function fakeManager() {
     fsm: { transition() {}, get: () => 'resumed' },
     sidecarParking: { unpark: () => false },
     ports: { allocate: async () => nextPort++, release() {} },
+    allocatedPorts: new Map(),
+    spawnCompleted: new Set(),
     tokens: { mint: (id, _s, owner) => ({ token: `t-${id}`, nonce: `n-${id}`, owner }) },
     sourceModeOf: () => ({ mode: 'closed' }),
     mounts: { reapply: async () => ({}) },
@@ -51,7 +53,11 @@ function fakeManager() {
     // Stream R: the resolved runtime (registry.ts); the preview path does not choose it.
     resolveRuntime: async () => ({
       runtime: 'container', source: 'manifest', installationId: null, capabilities: { hostFilesystem: true }, settings: {},
-      module: { runner: { spawn: async (id, appId, port, m, ctx) => { spawned.push({ id, ctx }); return 1000 + spawned.length; }, lifecycleStatus: () => null } },
+      module: {
+        runner: { spawn: async (id, appId, port, m, ctx) => { spawned.push({ id, ctx, port }); return 1000 + spawned.length; }, lifecycleStatus: () => null },
+        // Where an instance is dialed (ARI endpoint()): the record's port comes from here.
+        endpoint: (id) => { const s = spawned.findLast((x) => x.id === id); return s ? { host: '127.0.0.1', port: s.port } : null; },
+      },
     }),
     // The Phase 5 spawn seams: the resolver is asked (a preview gets its own App Home, never the installed app's).
     homes: { resolve: async (req) => { homeAsks.push(req); return { kind: 'app-global', hostPath: `/h/${req.preview ? 'preview' : 'app'}`, volumeSubpath: 'h', logicalPath: '/home/aura', uid: 0, gid: 0, mode: 0o700 }; } },

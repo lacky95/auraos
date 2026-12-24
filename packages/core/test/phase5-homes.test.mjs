@@ -506,6 +506,8 @@ function poolSelf(members, dataDir = mkdtempSync(join(tmpdir(), 'pool-'))) {
   const self = {
     instances: new Map(members.map((m) => [m.instanceId, { inPool: true, state: 'resumed', ...m }])),
     poolHomes: new Map(), instanceHomes: new Map(), recycling: new Set(), stopped: [], dataDir,
+    // Every member's start completed; liveness through the runtime (instanceAlive), never a pid.
+    spawnCompleted: { has: (id) => self.instances.has(id) },
     instanceAlive: () => true,
     savePoolIds() {},
     noteRespawn() {},

@@ -25,6 +25,8 @@ function fake(manifests, instances = []) {
     calls, intents, starts: [],
     registry: { getById: (id) => byId.get(id) },
     instances: new Map(instances.map((i) => [i.instanceId, { inPool: false, state: 'resumed', sandbox: 'proot', pid: process.pid, ...i }])),
+    // Every fixture's start completed (spawn() resolved): liveness is asked of its runtime, never of a pid.
+    spawnCompleted: { has: (id) => f.instances.has(id) },
     activities: new Map(),
     nextActivityNum: new Map(),
     isEnabled: () => true,

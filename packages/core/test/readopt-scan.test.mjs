@@ -104,6 +104,8 @@ function fakeManager(records, { pooled = [], running = [] } = {}) {
     nextInstanceNum: new Map(),
     fsm: { set: () => {} },
     ports: new PortAllocator(4001, 4010),
+    allocatedPorts: new Map(),
+    spawnCompleted: new Set(),
     tokens: { register: (id, nonce) => calls.tokens.push([id, nonce]) },
     registry: { getById: (appId) => (appId === 'io.ex.gone' ? undefined : { id: appId }) },
     providers: { registerInstance: (i) => calls.providers.push(i.instanceId) },
@@ -123,6 +125,8 @@ function fakeManager(records, { pooled = [], running = [] } = {}) {
     isRunning: (id) => running.includes(id),
     registerAdopted: (o) => calls.registered.push(o.instanceId),
     onExit: (id) => calls.exits.push(id),
+    getHost: () => null,
+    getPort: () => null,
   });
   fake.runtimes = { list: () => [module] };
   return { fake, calls, adopt: () => AppManager.prototype.adoptOrphans.call(fake) };
@@ -242,19 +246,20 @@ test('M6: boot tries the scan once and leaves retries to the reconciler; the run
 
 test('a port two survivors share is given back only when the last of them goes', () => {
   const released = [];
+  // What the kernel took in its allocator (never the port a runtime reports).
   const fake = {
-    instances: new Map([
-      ['com.aura.console', { instanceId: 'com.aura.console', port: 4004 }],
-      ['com.aura.counter-4', { instanceId: 'com.aura.counter-4', port: 4004 }],
-    ]),
+    allocatedPorts: new Map([['com.aura.console', 4004], ['com.aura.counter-4', 4004]]),
     ports: { release: (p) => released.push(p) },
   };
-  const release = (id) => AppManager.prototype.releasePort.call(fake, 4004, id);
+  const release = (id) => AppManager.prototype.releasePort.call(fake, id);
   release('com.aura.console');
   assert.deepEqual(released, [], 'Counter still holds 4004');
-  fake.instances.delete('com.aura.console');
+  release('com.aura.console');
+  assert.deepEqual(released, [], 'a second release of the same instance gives nothing back');
   release('com.aura.counter-4');
   assert.deepEqual(released, [4004]);
+  release('io.ex.never-allocated');
+  assert.deepEqual(released, [4004], 'an instance that holds none of ours releases nothing');
 });
 
 test('a pending adoption is retried once for concurrent callers, then survivors are reconciled', async () => {
@@ -289,6 +294,7 @@ test('a spawn while the survivors are unknown retries the adoption before it tak
 test('adopting a survivor on a port another instance holds says so (and keeps both)', async () => {
   const { fake, adopt } = fakeManager([rec('io.ex.board', 'io.ex.board', { port: 4002 })]);
   fake.instances.set('com.aura.webviewer', { instanceId: 'com.aura.webviewer', appId: 'com.aura.webviewer', state: 'resumed', port: 4002 });
+  fake.allocatedPorts.set('com.aura.webviewer', 4002);
   const warned = [];
   const warn = console.warn; console.warn = (m) => warned.push(String(m));
   try { assert.equal(await adopt(), true); } finally { console.warn = warn; }
