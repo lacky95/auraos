@@ -243,7 +243,7 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
   }
   .dock-item[data-kind="pinned"] {
     border-color: color-mix(in srgb, var(--aura-color-primary) 35%, var(--aura-color-border));
-    box-shadow: inset 0 -2px 0 var(--aura-color-primary);
+    box-shadow: inset 0 -1px 0 var(--aura-color-primary);
   }
   .dock-item[data-kind="recent"] {
     border-style: dashed;
@@ -252,7 +252,7 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
   .dock-item[data-kind="recent"] .app-initial { opacity: 0.75; }
   /* Hover for mouse and pen only: a finger's tap leaves no hover look. */
   html:not([data-pointer="touch"]) .dock-item:hover { box-shadow: var(--aura-glow-primary); color: var(--aura-color-primary); }
-  html:not([data-pointer="touch"]) .dock-item[data-kind="pinned"]:hover { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
+  html:not([data-pointer="touch"]) .dock-item[data-kind="pinned"]:hover { box-shadow: inset 0 -1px 0 var(--aura-color-primary), var(--aura-glow-primary); }
   html:not([data-pointer="touch"]) .dock-item[data-kind="recent"]:hover { border-style: solid; }
   html:not([data-pointer="touch"]) .dock-item[data-kind="recent"]:hover .app-initial { opacity: 1; }
   .dock-item .app-initial {
@@ -281,7 +281,7 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
 
   /* ── Drag to reorder: the slot stays as a dashed gap, a lifted copy follows
      the pointer and settles into the slot on drop. ── */
-  .dock-item[data-armed="true"] { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); transform: scale(1.04); }
+  .dock-item[data-armed="true"] { box-shadow: inset 0 -1px 0 var(--aura-color-primary), var(--aura-glow-primary); transform: scale(1.04); }
   .dock-item[data-dragging="true"], .dmm-app[data-dragging="true"] {
     border: 1px dashed var(--aura-color-primary);
     background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent);
@@ -291,7 +291,7 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
   .dock-ghost {
     position: fixed; z-index: 1300; margin: 0; pointer-events: none;
     background: var(--aura-color-surface); border: 1px solid var(--aura-color-primary); color: var(--aura-color-primary);
-    box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary), 0 10px 24px rgba(0, 0, 0, 0.45);
+    box-shadow: inset 0 -1px 0 var(--aura-color-primary), var(--aura-glow-primary), 0 10px 24px rgba(0, 0, 0, 0.45);
     transform: scale(1.08) rotate(-2deg); transform-origin: 50% 100%; opacity: 0.95;
   }
   .dock-ghost-drop { transition: left 0.14s ease-out, top 0.14s ease-out, transform 0.14s ease-out; transform: none; }
@@ -310,7 +310,7 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
   .dock-ctx .dock-ctx-kill { color: var(--aura-color-danger); }
   /* An app's menu over the drop-up: above it. */
   .dock-sub-ctx { z-index: 1215; }
-  .dmm-app[data-armed="true"] { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
+  .dmm-app[data-armed="true"] { box-shadow: inset 0 -1px 0 var(--aura-color-primary), var(--aura-glow-primary); }
   .dmm-app[data-ctx-open="true"] { outline: 1px solid var(--aura-color-primary); outline-offset: -1px; }
 
   /* +N drop-up in the launcher's tile design: a header strip per section,
@@ -339,8 +339,8 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
   .dmm-grid { display: grid; grid-template-columns: repeat(var(--dmm-cols, 3), 124px); gap: 6px; padding: 10px 12px 12px; position: relative; }
   .dmm-grid[data-cols="1"] { --dmm-cols: 1; }
   .dmm-grid[data-cols="2"] { --dmm-cols: 2; }
-  .dmm-app { position: relative; padding: 14px 8px 12px; box-shadow: inset 0 -2px 0 var(--aura-color-primary); }
-  .dmm-app:focus-visible, html:not([data-pointer="touch"]) .dmm-app:hover { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
+  .dmm-app { position: relative; padding: 14px 8px 12px; box-shadow: inset 0 -1px 0 var(--aura-color-primary); }
+  .dmm-app:focus-visible, html:not([data-pointer="touch"]) .dmm-app:hover { box-shadow: inset 0 -1px 0 var(--aura-color-primary), var(--aura-glow-primary); }
   .dmm-app .lo-app-initial { font-size: 1.1rem; }
   .dmm-app[data-kind="recent"] { box-shadow: none; border-style: dashed; }
   .dmm-app[data-kind="recent"] .lo-app-initial { opacity: 0.75; }
