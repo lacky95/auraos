@@ -32,7 +32,7 @@ const catalog: CatalogApp[] = sortCatalog(mgr.getManifests()
   .filter((e): e is CatalogApp => e !== null));
 const shownCount = catalog.filter((a) => a.enabled).length;
 // Icons the script builds tiles and menus with (lib/iconTemplate.ts).
-const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2', 'copy', 'plus'];
+const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2', 'activity', 'square', 'octagon-x', 'copy', 'plus'];
 ---
 <aside id="lo-panel" class="lo-panel" aria-hidden="true">
   <!-- Mirror of the process manager header (it sits on the other edge):
@@ -391,6 +391,10 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
   }
   .lo-ctx-hint[hidden] { display: none; }
   .lo-ctx-item.lo-ctx-danger { color: var(--aura-color-danger); }
+  /* Process submenu: one head row per instance (its id and state). */
+  .lo-ctx-proc { display: flex; align-items: center; gap: 6px; padding: 6px 9px 2px; min-width: 0; }
+  .lo-ctx-proc + .lo-ctx-item { margin-top: 0; }
+  .lo-ctx-proc-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--shell-label); font-size: 0.6rem; letter-spacing: 0.04em; }
   .lo-ctx-item.lo-ctx-danger:hover, .lo-ctx-item.lo-ctx-danger:focus-visible { background: color-mix(in srgb, var(--aura-color-danger) 12%, transparent); }
   .lo-ctx-newtag { display: flex; gap: 4px; }
   .lo-ctx-input {

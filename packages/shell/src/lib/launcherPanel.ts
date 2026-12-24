@@ -21,7 +21,8 @@ import {
 import { isPinned, onDockPins, setPinned } from './dockPins.ts';
 import { fuzzyScore } from './fuzzyMatch.ts';
 import { closeContextMenus, heldRecently, isMenuKey, onLongPress, registerContextMenu } from './contextMenu.ts';
-import { markRunning, watchRunningApps } from './runningApps.ts';
+import { markRunning, runningInstances, watchRunningApps } from './runningApps.ts';
+import { processStateLabel, runProcessAction, type ProcessAction } from './processActions.ts';
 import { toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';
 import { scrollMotion } from './motion.ts';
@@ -294,7 +295,7 @@ export function installLauncherPanel(opts: {
   });
 
   // ── Context menu (app or tag) ──────────────────────────────────────
-  type CtxView = 'main' | 'ws' | 'tags' | 'details' | 'tag' | 'tag-rename' | 'tag-merge' | 'tag-delete';
+  type CtxView = 'main' | 'ws' | 'process' | 'tags' | 'details' | 'tag' | 'tag-rename' | 'tag-merge' | 'tag-delete';
   let ctxApp = '';
   let ctxView: CtxView = 'main';
   let ctxTag = '';
@@ -368,6 +369,8 @@ export function installLauncherPanel(opts: {
         item('open', 'play', 'Open'),
         item('ws', 'layout-grid', 'Open in workspace', chev()),
         item('new', 'copy-plus', 'Start new instance', multi ? '' : note('single'), !multi),
+        // Only while it runs: stop or kill its instances.
+        runningInstances(app.id).length ? item('process', 'activity', 'Process', note(String(runningInstances(app.id).length)) + chev()) : '',
         item('pin', pinned ? 'pin-off' : 'pin', pinned ? 'Unpin from dock' : 'Pin to dock'),
         item('clone', 'copy', 'Clone app…'),
         item('tags', 'tag', 'Edit tags', chev()),
@@ -380,6 +383,17 @@ export function installLauncherPanel(opts: {
           `<button type="button" class="lo-ctx-ws" role="menuitem" data-ctx="ws-pick" data-ws-id="${esc(w.id)}" data-active="${w.active}" title="Launch in ${esc(w.name)}"><span class="lo-ctx-ws-slot">${i + 1}</span><span class="lo-ctx-ws-name">${esc(w.name)}</span><span class="lo-ctx-mark">${w.active ? icon('check') : ''}</span></button>`,
         ).join('')
         : '<p class="lo-ctx-q">No workspaces.</p>';
+    } else if (ctxView === 'process') {
+      head = backRow('back', app.name);
+      // Per instance: its id and state, then Stop (graceful) and Kill (at once).
+      const procBtn = (act: ProcessAction, inst: string) => act === 'stop'
+        ? `<button type="button" class="lo-ctx-item" role="menuitem" data-ctx="proc-stop" data-inst="${esc(inst)}" title="Graceful stop: onPause, onStop, onDestroy, then SIGTERM">${icon('square')}<span>Stop</span></button>`
+        : `<button type="button" class="lo-ctx-item lo-ctx-danger" role="menuitem" data-ctx="proc-kill" data-inst="${esc(inst)}" title="Kill at once (SIGKILL), no lifecycle hooks">${icon('octagon-x')}<span>Kill</span></button>`;
+      body = runningInstances(app.id).map((i) =>
+        `<div class="lo-ctx-proc"><span class="lo-ctx-proc-id">${esc(i.instanceId)}</span><span class="lo-ctx-note">${esc(processStateLabel(i.state))}</span></div>`
+        + procBtn('stop', i.instanceId) + procBtn('kill', i.instanceId),
+      ).join('') || '<p class="lo-ctx-q">No running instance.</p>';
+      foot = '<p class="lo-ctx-hint" data-proc-hint hidden></p>';
     } else if (ctxView === 'tags') {
       head = backRow('back', app.name);
       const mine = userTagsOf(app.id);
@@ -497,7 +511,17 @@ export function installLauncherPanel(opts: {
     if (act === 'back') go('main');
     else if (act === 'open') { closeCtx(); launch(id); }
     else if (act === 'ws') void showWorkspaces();
-    else if (act === 'tags' || act === 'details') go(act);
+    else if (act === 'tags' || act === 'details' || act === 'process') go(act);
+    else if ((act === 'proc-stop' || act === 'proc-kill') && b.dataset['inst']) {
+      const inst = b.dataset['inst'];
+      for (const x of ctx.querySelectorAll<HTMLButtonElement>(`[data-inst="${CSS.escape(inst)}"]`)) x.disabled = true;
+      void runProcessAction(inst, act === 'proc-stop' ? 'stop' : 'kill').then((err) => {
+        if (!err) return;   // the running list refreshes from app:* events and re-renders this view
+        const hint = ctx.querySelector<HTMLElement>('[data-proc-hint]');
+        if (hint) { hint.textContent = `${act === 'proc-stop' ? 'Stop' : 'Kill'} failed: ${err}`; hint.hidden = false; }
+        for (const x of ctx.querySelectorAll<HTMLButtonElement>(`[data-inst="${CSS.escape(inst)}"]`)) x.disabled = false;
+      });
+    }
     else if (act === 'ws-pick') { const ws = b.dataset['wsId']; closeCtx(); if (ws) launch(id, { workspaceId: ws }); }
     else if (act === 'new') { closeCtx(); launch(id, { newInstance: true }); }
     else if (act === 'clone') { closeCtx(true); void openAppWizard({ mode: 'clone', sourceAppId: id }); }
@@ -575,7 +599,7 @@ export function installLauncherPanel(opts: {
     if (e.key === 'ArrowRight') {
       const sub = (document.activeElement as HTMLElement | null)?.dataset['ctx'];
       if (sub === 'ws') { e.preventDefault(); void showWorkspaces(); }
-      else if (sub === 'tags' || sub === 'details') { e.preventDefault(); go(sub); }
+      else if (sub === 'tags' || sub === 'details' || sub === 'process') { e.preventDefault(); go(sub); }
       return;
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -590,7 +614,14 @@ export function installLauncherPanel(opts: {
   onCatalog(() => { render(); if (!ctx.hidden) { renderCtx(); fitCtx(); } });
   onUserTags(() => { render(); if (!ctx.hidden && ctxView !== 'tag-rename' && ctxView !== 'tags') renderCtx(); });
   onDockPins(() => { if (!ctx.hidden && !ctxTag && ctxView === 'main') renderCtx(); });
-  watchRunningApps((set) => markRunning(grid, set));
+  watchRunningApps((set) => {
+    markRunning(grid, set);
+    // An open menu follows: the Process entry comes and goes, the Process view
+    // drops stopped instances (and goes back once none is left).
+    if (ctx.hidden || ctxTag) return;
+    if (ctxView === 'process') { if (runningInstances(ctxApp).length) { renderCtx(); fitCtx(); } else go('main'); }
+    else if (ctxView === 'main') renderCtx();
+  });
   render();
 
   return {

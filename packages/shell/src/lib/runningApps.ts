@@ -9,8 +9,11 @@ import { osEvents } from './osEvents.ts';
 
 type Listener = (running: ReadonlySet<string>) => void;
 
+export interface RunningInstance { instanceId: string; state: string }
+
 const listeners = new Set<Listener>();
 let running: ReadonlySet<string> = new Set();
+let instancesByApp: ReadonlyMap<string, readonly RunningInstance[]> = new Map();
 let timer = 0;
 let started = false;
 
@@ -18,12 +21,18 @@ async function refresh(): Promise<void> {
   try {
     const apps = await getAppsSnapshot();
     const next = new Set<string>();
+    const byApp = new Map<string, RunningInstance[]>();
     for (const a of apps) {
       const id = a.manifest?.id;
-      const live = (a.instances ?? []).some((i) => !(i as { inPool?: boolean }).inPool);
-      if (id && live) next.add(id);
+      if (!id) continue;
+      const live = (a.instances ?? [])
+        .map((i) => i as { instanceId?: string; state?: string; inPool?: boolean })
+        .filter((i) => !i.inPool && typeof i.instanceId === 'string')
+        .map((i) => ({ instanceId: i.instanceId!, state: i.state ?? '' }));
+      if (live.length) { next.add(id); byApp.set(id, live); }
     }
     running = next;
+    instancesByApp = byApp;
     for (const fn of listeners) fn(running);
   } catch { /* the next event retries */ }
 }
@@ -44,6 +53,11 @@ export function watchRunningApps(fn: Listener): () => void {
     fn(running);
   }
   return () => { listeners.delete(fn); };
+}
+
+/** The app's running instances (not warm-pool spares), as of the last refresh. */
+export function runningInstances(appId: string): readonly RunningInstance[] {
+  return instancesByApp.get(appId) ?? [];
 }
 
 /** Sets `data-running` on every `[data-app-id]` tile under `root`. */

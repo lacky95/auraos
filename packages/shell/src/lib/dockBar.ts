@@ -23,7 +23,8 @@ import { getPins, isPinned, movePin, onDockPins, recentIds, setPinned, setPinOrd
 import { fitDock, type DockLayout } from './dockFit.ts';
 import { closeContextMenus, heldRecently, isMenuKey, onLongPress, registerContextMenu } from './contextMenu.ts';
 import { lastPointerKind } from './pointerKind.ts';
-import { markRunning, watchRunningApps } from './runningApps.ts';
+import { markRunning, runningInstances, watchRunningApps } from './runningApps.ts';
+import { processStateLabel, runProcessAction } from './processActions.ts';
 import { localViewport, rectToLocal, toLocal } from './keyboard/floatGesture.ts';
 import { esc } from './iconTemplate.ts';
 
@@ -145,9 +146,33 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
       + it('open', 'play', 'Open')
       + it('new', 'copy-plus', 'Start new instance', app.instanceMode !== 'multi')
       + it('pin', pinned ? 'pin-off' : 'pin', pinned ? 'Unpin from dock' : 'Pin to dock')
-      + (pinned ? it('left', 'chevron-left', 'Move left', at <= 0) + it('right', 'chevron-right', 'Move right', at < 0 || at >= pins.length - 1) : '');
+      + (pinned ? it('left', 'chevron-left', 'Move left', at <= 0) + it('right', 'chevron-right', 'Move right', at < 0 || at >= pins.length - 1) : '')
+      + processSection(id);
+  }
+  /**
+   * While the app runs: its instances with Stop (graceful) and Kill (at once).
+   * The dock menu is flat, so this is a section, not a submenu like the launcher's.
+   */
+  function processSection(id: string): string {
+    const procs = runningInstances(id);
+    if (!procs.length) return '';
+    const btn = (act: 'stop' | 'kill', inst: string) => act === 'stop'
+      ? `<button type="button" class="tb-menu-item" role="menuitem" data-dock="proc-stop:${esc(inst)}" title="Graceful stop: onPause, onStop, onDestroy, then SIGTERM">${icon('square')}<span>Stop</span></button>`
+      : `<button type="button" class="tb-menu-item tb-danger dock-ctx-kill" role="menuitem" data-dock="proc-kill:${esc(inst)}" title="Kill at once (SIGKILL), no lifecycle hooks">${icon('octagon-x')}<span>Kill</span></button>`;
+    return `<div class="tb-menu-head dock-ctx-section">Process${procs.length > 1 ? ` · ${procs.length} running` : ''}</div>`
+      + procs.map((i) =>
+        (procs.length > 1 ? `<div class="dock-ctx-proc"><span>${esc(i.instanceId)}</span><span class="tb-menu-tag">${esc(processStateLabel(i.state))}</span></div>` : '')
+        + btn('stop', i.instanceId) + btn('kill', i.instanceId),
+      ).join('');
   }
   function runCtx(act: string, id: string): void {
+    const proc = /^proc-(stop|kill):(.+)$/.exec(act);
+    if (proc) {
+      void runProcessAction(proc[2]!, proc[1] as 'stop' | 'kill').then((err) => {
+        if (err) console.warn(`[dock] ${proc[1]} ${proc[2]} failed: ${err}`);
+      });
+      return;
+    }
     if (act === 'open') void launch(id);
     else if (act === 'new') void launch(id, { newInstance: true });
     else if (act === 'pin') setPinned(id, !isPinned(id));

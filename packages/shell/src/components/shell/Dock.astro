@@ -30,7 +30,7 @@ const recent = Object.entries(boot.mru)
   .map(([id]) => byId.get(id)!);
 const tiles = [...pinned.map((a) => ({ a, kind: 'pinned' as const })), ...recent.map((a) => ({ a, kind: 'recent' as const }))];
 // Icons the script builds menus with (lib/iconTemplate.ts).
-const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-right', 'history'];
+const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-right', 'history', 'square', 'octagon-x'];
 ---
 <nav id="dock">
   <!--
@@ -302,6 +302,12 @@ const ICONS = ['play', 'copy-plus', 'pin', 'pin-off', 'chevron-left', 'chevron-r
   .tb-menu.dock-ctx { position: fixed; width: 210px; }
   .dock-ctx .tb-menu-item { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 8px; justify-items: start; }
   .dock-ctx .tb-menu-item > :first-child { justify-self: center; }
+  /* Process section (only while the app runs): a head, then per instance its
+     id and state (when there are several), Stop and Kill. */
+  .dock-ctx .dock-ctx-section { margin-top: 4px; border-top: var(--aura-border); padding-top: 6px; }
+  .dock-ctx-proc { display: flex; align-items: center; gap: 6px; padding: 4px 8px 0; min-width: 0; color: var(--shell-label); font-size: 0.6rem; letter-spacing: 0.04em; }
+  .dock-ctx-proc > span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dock-ctx .dock-ctx-kill { color: var(--aura-color-danger); }
   /* An app's menu over the drop-up: above it. */
   .dock-sub-ctx { z-index: 1215; }
   .dmm-app[data-armed="true"] { box-shadow: inset 0 -2px 0 var(--aura-color-primary), var(--aura-glow-primary); }
