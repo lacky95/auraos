@@ -176,7 +176,7 @@ import Icon from '../ui/Icon.astro';
     box-sizing: border-box;
     background: transparent;
     border: var(--aura-border);
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     cursor: pointer;
     font-family: var(--aura-font-mono);
     font-size: var(--aura-font-size-xs);
@@ -203,7 +203,7 @@ import Icon from '../ui/Icon.astro';
     justify-content: center;
     width: 22px;
     height: 22px;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     font-size: 0.9rem;
     line-height: 1;
     flex-shrink: 0;
@@ -226,7 +226,7 @@ import Icon from '../ui/Icon.astro';
     letter-spacing: 0.08em;
   }
   /* Same size and spacing as the typed text; only the colour differs. */
-  .pm-search-input::placeholder { color: var(--aura-color-text-dim); font-size: inherit; letter-spacing: inherit; opacity: 1; }
+  .pm-search-input::placeholder { color: var(--shell-label); font-size: inherit; letter-spacing: inherit; opacity: 1; }
   .pm-search-clear {
     display: inline-flex;
     align-items: center;
@@ -268,7 +268,7 @@ import Icon from '../ui/Icon.astro';
     font-size: 0.6rem;
     letter-spacing: 0.18em;
     text-transform: uppercase;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     border-bottom: 1px dashed var(--aura-color-border);
     margin-top: 4px;
   }
@@ -287,7 +287,7 @@ import Icon from '../ui/Icon.astro';
     flex-direction: column;
     align-items: center;
     gap: 8px;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
   }
   .pm-empty-icon {
     font-size: 3rem;
@@ -304,7 +304,7 @@ import Icon from '../ui/Icon.astro';
   .pm-empty-hint {
     font-size: 0.6rem;
     letter-spacing: 0.1em;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
   }
 
   /* Instance card */
@@ -365,7 +365,7 @@ import Icon from '../ui/Icon.astro';
     gap: 10px;
     flex-wrap: wrap;
     font-size: 0.6rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     letter-spacing: 0.04em;
   }
   .pm-card-meta span::before { content: attr(data-label); color: var(--aura-color-border); margin-right: 4px; }
@@ -411,7 +411,7 @@ import Icon from '../ui/Icon.astro';
   .pm-state-chip[data-state="starting"],
   .pm-state-chip[data-state="started"],
   .pm-state-chip[data-state="resuming"] {
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     background: var(--aura-color-bg);
   }
   .pm-state-chip[data-state="creating"] .pm-state-dot,
@@ -426,7 +426,7 @@ import Icon from '../ui/Icon.astro';
   .pm-state-chip[data-state="stopped"],
   .pm-state-chip[data-state="destroying"],
   .pm-state-chip[data-state="destroyed"] {
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     background: var(--aura-color-bg);
     opacity: 0.7;
   }
@@ -438,7 +438,7 @@ import Icon from '../ui/Icon.astro';
   }
 
   .pm-bg-badge {
-    font-size: 0.5rem;
+    font-size: 0.55rem;
     color: var(--aura-color-secondary);
     border: 1px solid var(--aura-color-secondary);
     padding: 1px 4px;
@@ -453,7 +453,7 @@ import Icon from '../ui/Icon.astro';
   }
   .pm-activities-head {
     font-size: 0.55rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     letter-spacing: 0.18em;
     text-transform: uppercase;
     margin-bottom: 6px;
@@ -498,7 +498,7 @@ import Icon from '../ui/Icon.astro';
   .pm-activity-id {
     margin-top: 2px;
     font-size: 0.55rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -516,7 +516,7 @@ import Icon from '../ui/Icon.astro';
   .pm-action-btn {
     background: transparent;
     border: 1px solid var(--aura-color-border);
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     font-family: var(--aura-font-mono);
     font-size: 0.6rem;
     letter-spacing: 0.08em;
@@ -594,7 +594,7 @@ import Icon from '../ui/Icon.astro';
   }
   .pm-stats {
     font-size: 0.6rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     letter-spacing: 0.12em;
     text-transform: uppercase;
   }
@@ -605,7 +605,7 @@ import Icon from '../ui/Icon.astro';
     white-space: nowrap;
     background: transparent;
     border: var(--aura-border);
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     font-family: var(--aura-font-mono);
     font-size: 0.6rem;
     letter-spacing: 0.08em;
@@ -636,7 +636,7 @@ import Icon from '../ui/Icon.astro';
     padding: 3px 12px;
     background: transparent;
     border: none;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     font-family: var(--aura-font-mono);
     font-size: 0.6rem;
     letter-spacing: 0.12em;
@@ -676,7 +676,7 @@ import Icon from '../ui/Icon.astro';
     justify-content: center;
     background: transparent;
     border: none;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     font-family: var(--aura-font-mono);
     font-size: 0.85rem;
     cursor: pointer;
@@ -750,7 +750,7 @@ import Icon from '../ui/Icon.astro';
   .pm-listrow-line2 {
     margin-top: 2px;
     font-size: 0.55rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     letter-spacing: 0.04em;
     white-space: nowrap;
     overflow: hidden;
@@ -781,7 +781,7 @@ import Icon from '../ui/Icon.astro';
   }
   :root:not([data-pointer="touch"]) .pm-listrow-act:hover { background: var(--aura-color-surface-2); }
   .pm-listrow-arrow {
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     font-size: 0.8rem;
     line-height: 1;
     justify-self: center;
@@ -803,8 +803,8 @@ import Icon from '../ui/Icon.astro';
   /* ============ Sidecars: row chip + INSPECT expand ============ */
   /* Rendered via innerHTML like every other row part — hence is:global. */
   .pm-sidecar-chip {
-    font-size: 0.5rem;
-    color: var(--aura-color-text-dim);
+    font-size: 0.55rem;
+    color: var(--shell-label);
     border: 1px solid var(--aura-color-border);
     padding: 1px 4px;
     letter-spacing: 0.1em;
@@ -827,7 +827,7 @@ import Icon from '../ui/Icon.astro';
   }
   .pm-inspect-head {
     font-size: 0.55rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     letter-spacing: 0.18em;
     text-transform: uppercase;
     margin-bottom: 6px;
@@ -851,8 +851,8 @@ import Icon from '../ui/Icon.astro';
   }
   .pm-inspect-table th {
     font-weight: normal;
-    font-size: 0.5rem;
-    color: var(--aura-color-text-dim);
+    font-size: 0.55rem;
+    color: var(--shell-label);
     letter-spacing: 0.14em;
     text-align: left;
     padding: 0 4px 4px;
@@ -867,19 +867,19 @@ import Icon from '../ui/Icon.astro';
     text-overflow: ellipsis;
   }
   .pm-inspect-table .pm-inspect-num { text-align: right; width: 58px; }
-  .pm-inspect-table .pm-inspect-kind { width: 64px; color: var(--aura-color-text-dim); }
+  .pm-inspect-table .pm-inspect-kind { width: 64px; color: var(--shell-label); }
   .pm-inspect-table .pm-inspect-state { width: 52px; }
   .pm-inspect-name { color: var(--aura-color-secondary); }
   .pm-inspect-sub {
     margin-top: 2px;
-    font-size: 0.5rem;
-    color: var(--aura-color-text-dim);
+    font-size: 0.55rem;
+    color: var(--shell-label);
     overflow: hidden;
     text-overflow: ellipsis;
   }
   .pm-inspect-state[data-state="running"] { color: var(--aura-color-success); }
   .pm-inspect-state[data-state="starting"] { color: var(--aura-color-warning); }
-  .pm-inspect-state[data-state="stopped"] { color: var(--aura-color-text-dim); }
+  .pm-inspect-state[data-state="stopped"] { color: var(--shell-label); }
   .pm-inspect-state[data-state="error"] { color: var(--aura-color-danger); }
   .pm-inspect-table tfoot td {
     border-bottom: none;
@@ -889,7 +889,7 @@ import Icon from '../ui/Icon.astro';
   }
   .pm-inspect-status {
     font-size: 0.55rem;
-    color: var(--aura-color-text-dim);
+    color: var(--shell-label);
     letter-spacing: 0.14em;
     text-transform: uppercase;
     display: flex;
@@ -905,8 +905,8 @@ import Icon from '../ui/Icon.astro';
   }
   .pm-inspect-note {
     margin-top: 6px;
-    font-size: 0.5rem;
-    color: var(--aura-color-text-dim);
+    font-size: 0.55rem;
+    color: var(--shell-label);
     letter-spacing: 0.06em;
   }
   /* List view: the inspect block is its own indented row under the process. */

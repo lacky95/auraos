@@ -77,6 +77,11 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 .glow-text { text-shadow: var(--aura-glow-primary); }
 .glow-border { box-shadow: var(--aura-glow-subtle); border: var(--aura-border); }
 
+/* Labels in the shell panels (process manager, launcher): the theme's dim
+ * text lifted towards the text colour, so small uppercase labels stay
+ * readable in every theme. */
+:root { --shell-label: color-mix(in srgb, var(--aura-color-text) 30%, var(--aura-color-text-dim)); }
+
 /* ── Shell chrome primitives (top bar, dock, launcher, process manager) ──
  * Shared by the bars and panels so their buttons and menus look alike.
  * Rows are built at runtime, so these are plain global classes. */
@@ -118,7 +123,7 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 @media (prefers-reduced-motion: reduce) { .tb-menu { animation: none; } }
 .tb-menu-head {
   padding: 4px 8px 6px; margin-bottom: 4px; border-bottom: var(--aura-border);
-  color: var(--aura-color-text-dim); font-size: 0.58rem; letter-spacing: 0.12em;
+  color: var(--shell-label); font-size: 0.58rem; letter-spacing: 0.12em;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .tb-menu-list { display: flex; flex-direction: column; }
@@ -137,7 +142,7 @@ a:hover { text-shadow: var(--aura-glow-primary); }
 .tb-menu-item:disabled { opacity: 0.35; pointer-events: none; }
 .tb-menu-chev { display: inline-flex; color: var(--aura-color-text-dim); transition: transform 0.1s; }
 .tb-menu-item[aria-expanded="true"] .tb-menu-chev { transform: rotate(90deg); }
-.tb-menu-tag { font-size: 0.5rem; padding: 0 4px; border: var(--aura-border); color: var(--aura-color-text-dim); }
+.tb-menu-tag { font-size: 0.55rem; padding: 0 4px; border: var(--aura-border); color: var(--shell-label); }
 .tb-danger:is(:hover, :focus-visible), .tb-danger[aria-expanded="true"] {
   color: var(--aura-color-danger); background: color-mix(in srgb, var(--aura-color-danger) 12%, transparent);
 }
