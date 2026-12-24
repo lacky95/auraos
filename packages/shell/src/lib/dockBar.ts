@@ -135,45 +135,66 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
   const moreOpen = () => !ctx.hidden && ctx.classList.contains('dock-more-menu');
   const syncMoreBtn = () => items.querySelector('[data-dock-more]')?.setAttribute('aria-expanded', String(moreOpen()));
 
-  function ctxBody(id: string): string {
+  type MenuView = 'main' | 'process';
+  /** The tile menu (and the one over the drop-up): the main list, or the Process view. */
+  function ctxBody(id: string, view: MenuView = 'main'): string {
     const app = catalogApp(id);
     if (!app) return '';
+    const it = (act: string, ic: string, label: string, disabled = false, trail = '') =>
+      `<button type="button" class="tb-menu-item" role="menuitem" data-dock="${act}"${disabled ? ' disabled' : ''}>${icon(ic)}<span>${label}</span>${trail}</button>`;
+    const procs = runningInstances(id);
+    if (view === 'process' && procs.length) {
+      // Like the launcher's Process submenu: Back, then per instance its id and
+      // state, Stop (graceful) and Kill (at once).
+      const btn = (act: 'stop' | 'kill', inst: string) => act === 'stop'
+        ? `<button type="button" class="tb-menu-item" role="menuitem" data-dock="proc-stop:${esc(inst)}" title="Graceful stop: onPause, onStop, onDestroy, then SIGTERM">${icon('square')}<span>Stop</span></button>`
+        : `<button type="button" class="tb-menu-item tb-danger dock-ctx-kill" role="menuitem" data-dock="proc-kill:${esc(inst)}" title="Kill at once (SIGKILL), no lifecycle hooks">${icon('octagon-x')}<span>Kill</span></button>`;
+      return `<button type="button" class="tb-menu-item dock-ctx-back" role="menuitem" data-dock="back">${icon('chevron-left')}<span>Back</span><span class="dock-ctx-sub">${esc(app.name)}</span></button>`
+        + procs.map((i) =>
+          `<div class="dock-ctx-proc"><span>${esc(i.instanceId)}</span><span class="tb-menu-tag">${esc(processStateLabel(i.state))}</span></div>`
+          + btn('stop', i.instanceId) + btn('kill', i.instanceId),
+        ).join('')
+        + '<p class="dock-ctx-hint" data-proc-hint hidden></p>';
+    }
     const pins = shownPins();
     const pinned = isPinned(id);
     const at = pins.indexOf(id);
-    const it = (act: string, ic: string, label: string, disabled = false) =>
-      `<button type="button" class="tb-menu-item" role="menuitem" data-dock="${act}"${disabled ? ' disabled' : ''}>${icon(ic)}<span>${label}</span></button>`;
     return `<div class="tb-menu-head">${esc(app.name)} · ${pinned ? 'pinned' : 'recent'}</div>`
       + it('open', 'play', 'Open')
       + it('new', 'copy-plus', 'Start new instance', app.instanceMode !== 'multi')
+      // Only while it runs: its instances, Stop and Kill, in a submenu.
+      + (procs.length ? it('process', 'activity', 'Process', false, `<span class="dock-ctx-trail"><span class="tb-menu-tag">${procs.length}</span>${icon('chevron-right')}</span>`) : '')
       + it('pin', pinned ? 'pin-off' : 'pin', pinned ? 'Unpin from dock' : 'Pin to dock')
-      + (pinned ? it('left', 'chevron-left', 'Move left', at <= 0) + it('right', 'chevron-right', 'Move right', at < 0 || at >= pins.length - 1) : '')
-      + processSection(id);
+      + (pinned ? it('left', 'chevron-left', 'Move left', at <= 0) + it('right', 'chevron-right', 'Move right', at < 0 || at >= pins.length - 1) : '');
   }
-  /**
-   * While the app runs: its instances with Stop (graceful) and Kill (at once).
-   * The dock menu is flat, so this is a section, not a submenu like the launcher's.
-   */
-  function processSection(id: string): string {
-    const procs = runningInstances(id);
-    if (!procs.length) return '';
-    const btn = (act: 'stop' | 'kill', inst: string) => act === 'stop'
-      ? `<button type="button" class="tb-menu-item" role="menuitem" data-dock="proc-stop:${esc(inst)}" title="Graceful stop: onPause, onStop, onDestroy, then SIGTERM">${icon('square')}<span>Stop</span></button>`
-      : `<button type="button" class="tb-menu-item tb-danger dock-ctx-kill" role="menuitem" data-dock="proc-kill:${esc(inst)}" title="Kill at once (SIGKILL), no lifecycle hooks">${icon('octagon-x')}<span>Kill</span></button>`;
-    return `<div class="tb-menu-head dock-ctx-section">Process${procs.length > 1 ? ` · ${procs.length} running` : ''}</div>`
-      + procs.map((i) =>
-        (procs.length > 1 ? `<div class="dock-ctx-proc"><span>${esc(i.instanceId)}</span><span class="tb-menu-tag">${esc(processStateLabel(i.state))}</span></div>` : '')
-        + btn('stop', i.instanceId) + btn('kill', i.instanceId),
-      ).join('');
+  /** Shows `view` in a menu that stays open (the Process submenu and Back). */
+  let ctxView: MenuView = 'main';
+  let subView: MenuView = 'main';
+  function showView(menu: HTMLElement, view: MenuView, focusAct?: string): void {
+    const onSub = menu === sub;
+    const id = onSub ? subApp : ctxApp;
+    if (view === 'process' && !runningInstances(id).length) view = 'main';
+    if (onSub) subView = view; else ctxView = view;
+    menu.innerHTML = ctxBody(id, view);
+    if (!onSub) { const tile = ctxReturn; if (tile?.isConnected) placeAbove(ctx, tile); }
+    const target = focusAct ? menu.querySelector<HTMLElement>(`[data-dock="${focusAct}"]`) : null;
+    (target ?? menu.querySelector<HTMLElement>('button:not(:disabled)'))?.focus({ preventScroll: true });
+  }
+  /** Stop / Kill from the Process view: the menu stays; the running list updates it. */
+  function runProcFromMenu(menu: HTMLElement, act: string): boolean {
+    const proc = /^proc-(stop|kill):(.+)$/.exec(act);
+    if (!proc) return false;
+    const inst = proc[2]!;
+    for (const b of menu.querySelectorAll<HTMLButtonElement>(`[data-dock$=":${CSS.escape(inst)}"]`)) b.disabled = true;
+    void runProcessAction(inst, proc[1] as 'stop' | 'kill').then((err) => {
+      if (!err) return;
+      const hint = menu.querySelector<HTMLElement>('[data-proc-hint]');
+      if (hint) { hint.textContent = `${proc[1] === 'stop' ? 'Stop' : 'Kill'} failed: ${err}`; hint.hidden = false; }
+      for (const b of menu.querySelectorAll<HTMLButtonElement>(`[data-dock$=":${CSS.escape(inst)}"]`)) b.disabled = false;
+    });
+    return true;
   }
   function runCtx(act: string, id: string): void {
-    const proc = /^proc-(stop|kill):(.+)$/.exec(act);
-    if (proc) {
-      void runProcessAction(proc[2]!, proc[1] as 'stop' | 'kill').then((err) => {
-        if (err) console.warn(`[dock] ${proc[1]} ${proc[2]} failed: ${err}`);
-      });
-      return;
-    }
     if (act === 'open') void launch(id);
     else if (act === 'new') void launch(id, { newInstance: true });
     else if (act === 'pin') setPinned(id, !isPinned(id));
@@ -202,6 +223,7 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     ctxApp = id;
     ctxReturn = tile;
     ctx.classList.remove('dock-more-menu');
+    ctxView = 'main';
     ctx.innerHTML = ctxBody(id);
     ctx.hidden = false;
     pinBar(true);
@@ -213,6 +235,7 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     closeContextMenus(ctx);
     closeSub();
     hideHint();
+    ctxView = 'main';
     ctxReturn = more;
     const pinned = hiddenPins().map((id) => catalogApp(id)!).filter(Boolean);
     const recent = recentList().slice(layout.recent).map((id) => catalogApp(id)!).filter(Boolean);
@@ -256,6 +279,7 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     if (!id) return;
     closeSub();
     subApp = id;
+    subView = 'main';
     sub.innerHTML = ctxBody(id);
     sub.hidden = false;
     tile.dataset['ctxOpen'] = 'true';
@@ -273,6 +297,9 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     e.stopPropagation();
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-dock]')?.dataset['dock'];
     if (!act) return;
+    if (act === 'process') { showView(sub, 'process'); return; }
+    if (act === 'back') { showView(sub, 'main', 'process'); return; }
+    if (runProcFromMenu(sub, act)) return;
     const id = subApp;
     closeSub();
     if (act === 'open' || act === 'new') { closeCtx(); runCtx(act, id); return; }
@@ -284,6 +311,13 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     });
   });
   const menuKeys = (menu: HTMLElement, onEsc: () => void) => (e: KeyboardEvent) => {
+    const inView = (menu === sub ? subView : ctxView) === 'process';
+    if (e.key === 'ArrowRight' && (document.activeElement as HTMLElement | null)?.dataset['dock'] === 'process') {
+      e.preventDefault(); e.stopPropagation(); showView(menu, 'process'); return;
+    }
+    if ((e.key === 'ArrowLeft' || e.key === 'Escape') && inView) {
+      e.preventDefault(); e.stopPropagation(); showView(menu, 'main', 'process'); return;
+    }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onEsc(); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
@@ -310,6 +344,9 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
     if (pick) { closeCtx(); void launch(pick); return; }
     const act = (e.target as HTMLElement).closest<HTMLElement>('[data-dock]')?.dataset['dock'];
     if (!act) return;
+    if (act === 'process') { showView(ctx, 'process'); return; }
+    if (act === 'back') { showView(ctx, 'main', 'process'); return; }
+    if (runProcFromMenu(ctx, act)) return;
     const id = ctxApp;
     closeCtx();
     runCtx(act, id);
@@ -667,7 +704,14 @@ export function installDock(opts: { dock: HTMLElement; items: HTMLElement; icon:
   // ── Live updates ───────────────────────────────────────────────────
   onDockPins(() => { refit(); if (moreOpen()) closeCtx(); });
   onCatalog(refit);
-  watchRunningApps((set) => { markRunning(items, set); if (!ctx.hidden) markRunning(ctx, set); });
+  watchRunningApps((set) => {
+    markRunning(items, set);
+    if (!ctx.hidden) markRunning(ctx, set);
+    // An open Process view follows: stopped instances drop out; with none
+    // left it goes back to the main list.
+    if (!sub.hidden && subView === 'process') showView(sub, runningInstances(subApp).length ? 'process' : 'main', runningInstances(subApp).length ? undefined : 'process');
+    if (!ctx.hidden && !ctx.classList.contains('dock-more-menu') && ctxView === 'process') showView(ctx, runningInstances(ctxApp).length ? 'process' : 'main', runningInstances(ctxApp).length ? undefined : 'process');
+  });
   new ResizeObserver(refit).observe(dock);
   // Tiered chrome (the bell) asks for a refit when its content width may change.
   document.addEventListener('aura:dock.refit', refit);
