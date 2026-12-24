@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import { FLIGHT_MARGIN,
   nearestEdge, perchTarget, layoutTabs, clampFlightRect, defaultFlightRect, unfoldRect,
   TAB_LONG, TAB_DEEP, TAB_GAP, FLIGHT_MIN,
 } from '../src/lib/flight/geometry.ts';
@@ -78,9 +78,12 @@ test('clampFlightRect keeps a flight usable', () => {
   const off = clampFlightRect({ x: 1024, y: 700, w: 320, h: 196 }, VW, VH);
   assert.equal(off.x + off.w, VW, 'a rect from a wider screen fits');
   assert.equal(off.y + off.h, VH);
+  // Never full width or height: flight keeps FLIGHT_MARGIN free (multitasking, not fullscreen).
   const big = clampFlightRect({ x: 0, y: 0, w: 5000, h: 5000 }, VW, VH);
-  assert.equal(big.w, VW);
-  assert.equal(big.h, VH);
+  assert.equal(big.w, VW - FLIGHT_MARGIN);
+  assert.equal(big.h, VH - FLIGHT_MARGIN);
+  const barred = clampFlightRect({ x: 0, y: 0, w: 5000, h: 5000 }, VW, VH, FLIGHT_MIN, { top: 32, bottom: 60 });
+  assert.equal(barred.h, VH - 92 - FLIGHT_MARGIN, 'between the bars, less the margin');
 });
 
 test('defaultFlightRect cascades new flights', () => {
@@ -112,11 +115,13 @@ test('edgeRect: flush with each edge, centred on the anchor', () => {
   assert.deepEqual(b, { x: 100, y: VH - 60 - 300, w: 400, h: 300 });
 });
 
-test('edgeRect: "full" spans the edge between the bars', () => {
+test('edgeRect: "full" is the longest drawer the edge allows, less the margin, centred', () => {
   const r = edgeRect({ edge: 'left', pos: 0.1 }, { length: 'full', depth: 320 }, VW, VH, { top: 32, bottom: 60 });
-  assert.deepEqual(r, { x: 0, y: 32, w: 320, h: VH - 92 });
+  assert.deepEqual(r, { x: 0, y: 32 + FLIGHT_MARGIN / 2, w: 320, h: VH - 92 - FLIGHT_MARGIN });
   const t = edgeRect({ edge: 'top', pos: 0.9 }, { length: 'full', depth: 200 }, VW, VH);
-  assert.deepEqual(t, { x: 0, y: 0, w: VW, h: 200 });
+  assert.deepEqual(t, { x: FLIGHT_MARGIN / 2, y: 0, w: VW - FLIGHT_MARGIN, h: 200 });
+  const deep = edgeRect({ edge: 'left', pos: 0.5 }, { length: 300, depth: 99999 }, VW, VH);
+  assert.equal(deep.w, VW - FLIGHT_MARGIN, 'depth stops short of the far side');
 });
 
 test('edgeRect: shifted and capped to stay on screen', () => {

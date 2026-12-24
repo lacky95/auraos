@@ -19,6 +19,13 @@ export const TAB_GAP = 6;
 export const PERCH_BAND = 28;
 export const FLIGHT_MIN: Size = { w: 200, h: 120 };
 export const FLIGHT_DEFAULT: Size = { w: 360, h: 240 };
+/**
+ * Room a flight never covers (3em at the shell's 16px root), in width and in
+ * height: flight is a multitasking mode, not a way to show an activity full
+ * width or full height. Free flights, edge drawers (also "the whole edge")
+ * and their depth all stop this far short.
+ */
+export const FLIGHT_MARGIN = 48;
 /** How much of an airborne flight must stay on screen. */
 const KEEP_VISIBLE: Size = { w: 96, h: 36 };
 
@@ -86,14 +93,15 @@ export function layoutTabs(
 }
 
 /**
- * Keep an airborne flight usable: minimum size, at most the screen, and wholly
- * on screen (between the bars) — a rect saved on a bigger display, or a
- * shrunk window, never leaves a flight hanging off an edge. Only a flight
- * larger than the screen falls back to keeping a strip visible.
+ * Keep an airborne flight usable: minimum size, at most the screen less
+ * FLIGHT_MARGIN in each direction, and wholly on screen (between the bars) — a
+ * rect saved on a bigger display, or a shrunk window, never leaves a flight
+ * hanging off an edge. Only a flight larger than the screen (its minimum on a
+ * tiny screen) falls back to keeping a strip visible.
  */
 export function clampFlightRect(r: Box, vw: number, vh: number, min: Size = FLIGHT_MIN, insets: Insets = { top: 0, bottom: 0 }): Box {
-  const w = clamp(Math.max(min.w, r.w), min.w, Math.max(min.w, vw));
-  const h = clamp(Math.max(min.h, r.h), min.h, Math.max(min.h, vh - insets.top - insets.bottom));
+  const w = clamp(Math.max(min.w, r.w), min.w, Math.max(min.w, vw - FLIGHT_MARGIN));
+  const h = clamp(Math.max(min.h, r.h), min.h, Math.max(min.h, vh - insets.top - insets.bottom - FLIGHT_MARGIN));
   const x = w <= vw ? clamp(r.x, 0, vw - w) : clamp(r.x, KEEP_VISIBLE.w - w, vw - KEEP_VISIBLE.w);
   const bottom = vh - insets.bottom;
   const y = h <= bottom - insets.top ? clamp(r.y, insets.top, bottom - h) : clamp(r.y, insets.top, bottom - KEEP_VISIBLE.h);
@@ -103,7 +111,7 @@ export function clampFlightRect(r: Box, vw: number, vh: number, min: Size = FLIG
 /** First placement: the requested size, cascaded from the centre by `index`. */
 export function defaultFlightRect(size: Size | undefined, vw: number, vh: number, index = 0, min: Size = FLIGHT_MIN): Box {
   const s = size ?? FLIGHT_DEFAULT;
-  const w = Math.min(Math.max(min.w, s.w), vw - 32);
+  const w = Math.min(Math.max(min.w, s.w), vw - FLIGHT_MARGIN);
   const h = Math.min(Math.max(min.h, s.h), vh - 96);
   const off = (index % 6) * 28;
   return clampFlightRect({ x: Math.round((vw - w) / 2) + off, y: Math.round((vh - h) / 3) + off, w, h }, vw, vh, min);
@@ -138,22 +146,24 @@ const isSide = (e: FlightEdge) => e === 'left' || e === 'right';
 
 /**
  * The drawer of an edge-mode flight: flush with `anchor.edge`, centred on the
- * anchor position, `length` along the edge (`'full'` = between the bars on the
- * side edges, the whole width on top/bottom) and `depth` into the screen.
+ * anchor position, `length` along the edge and `depth` into the screen. Both
+ * stop FLIGHT_MARGIN short of the space there is: `'full'` is the longest
+ * drawer the edge allows (between the bars on the side edges), centred on it.
  * Always wholly on screen (shifted along the edge, capped to what fits).
  */
 export function edgeRect(anchor: { edge: FlightEdge; pos: number }, size: EdgeSize, vw: number, vh: number, insets: Insets = { top: 0, bottom: 0 }): Box {
   const top = insets.top, bottom = vh - insets.bottom;
   if (isSide(anchor.edge)) {
-    const avail = Math.max(EDGE_MIN, bottom - top);
+    const avail = Math.max(EDGE_MIN, bottom - top - FLIGHT_MARGIN);
     const h = size.length === 'full' ? avail : clamp(size.length, EDGE_MIN, avail);
-    const w = clamp(size.depth, EDGE_MIN, Math.max(EDGE_MIN, vw - TAB_DEEP));
-    const y = size.length === 'full' ? top : clamp(anchor.pos * vh - h / 2, top, bottom - h);
+    const w = clamp(size.depth, EDGE_MIN, Math.max(EDGE_MIN, vw - FLIGHT_MARGIN));
+    const y = size.length === 'full' ? top + (bottom - top - h) / 2 : clamp(anchor.pos * vh - h / 2, top, bottom - h);
     return { x: anchor.edge === 'left' ? 0 : vw - w, y: Math.round(y), w: Math.round(w), h: Math.round(h) };
   }
-  const w = size.length === 'full' ? vw : clamp(size.length, EDGE_MIN, vw);
-  const h = clamp(size.depth, EDGE_MIN, Math.max(EDGE_MIN, bottom - top - TAB_DEEP));
-  const x = size.length === 'full' ? 0 : clamp(anchor.pos * vw - w / 2, 0, vw - w);
+  const availW = Math.max(EDGE_MIN, vw - FLIGHT_MARGIN);
+  const w = size.length === 'full' ? availW : clamp(size.length, EDGE_MIN, availW);
+  const h = clamp(size.depth, EDGE_MIN, Math.max(EDGE_MIN, bottom - top - FLIGHT_MARGIN));
+  const x = size.length === 'full' ? (vw - w) / 2 : clamp(anchor.pos * vw - w / 2, 0, vw - w);
   const y = anchor.edge === 'top' ? top : bottom - h;
   return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) };
 }
