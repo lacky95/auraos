@@ -2,7 +2,10 @@ import type { Command } from 'commander';
 import { existsSync, readFileSync, mkdirSync, writeFileSync, readdirSync, statSync, chmodSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { AppManifestSchema, AURA_CONTRACT, AURA_NPMRC, initRepo, needsNpmrc, newOriginId, portPackageJsonForScope, portToolsForScope, requirementsOf, type AppManifest, type RuntimeRequirements } from '@aura/core';
+import {
+  AppManifestSchema, AURA_CONTRACT, buildScaffoldFiles as renderScaffoldFiles, initRepo, renderScaffoldManifest, requirementsOf,
+  type AppManifest, type RuntimeRequirements, type ScaffoldConfig, type ScaffoldPayloadFile, type ScaffoldShape,
+} from '@aura/core';
 import { color, error, fail, info, ok, warn } from '../lib/format.js';
 import { CONTRACT_DOCS_HINT, DOCS_HINT, lintAppSources, lintContract, lintManifestKeys, lintTrackedRuntimeData, type Finding } from '../lib/apphost-lint.js';
 import { promptText, promptChoice, promptConfirm, promptMultiSelect, PromptCancelled, BACK, type MultiSelectMode } from '../lib/prompts.js';
@@ -17,18 +20,6 @@ import { registerDevClone } from './dev-clone.js';
 import { apiOrBody, registerDevSource } from './dev-source.js';
 import { registerDevPatch } from './dev-patch.js';
 import { registerDevRestart } from './systemMode.js';
-
-const TEMPLATE_DIR = (() => {
-  if (process.env['AURA_TEMPLATE_DIR']) return process.env['AURA_TEMPLATE_DIR'];
-  const candidates = [
-    '/workspace/packages/aura-cli/src/templates/app',
-    resolve(__dirname, '../templates/app'),
-    resolve(__dirname, '../src/templates/app'),
-  ];
-  return candidates.find((c) => existsSync(c)) ?? candidates[0]!;
-})();
-
-const APPS_DIR = process.env['AURA_APPS_DIR'] ?? '/workspace/apps';
 
 /**
  * Every `app.manifest.json` across ALL scopes, for `--all` sweeps. Higher-
@@ -81,39 +72,10 @@ function renderTemplate(
   }
 }
 
-/** Three "shape" presets the wizard offers. Maps to manifest field combos. */
-type ComponentShape = 'activity' | 'activity-bg' | 'service';
+/** Three "shape" presets the wizard offers. Maps to manifest field combos (core renderScaffoldManifest). */
+type ComponentShape = ScaffoldShape;
+export type { ScaffoldConfig };
 
-export interface ScaffoldConfig {
-  appId:        string;
-  name:         string;
-  icon?:        string;
-  description?: string;
-  shape:        ComponentShape;
-  instanceMode: 'single' | 'multi';
-  /**
-   * The runtime the manifest names; absent: none is written and the app
-   * follows the Runtime Settings default (Phase 5 R, Q18).
-   */
-  sandbox?:     string;
-  tools:        string[];
-  /** Where the app lives on disk. Default `user`. Determines:
-   *    • destination directory (scope.appsDir/<id>)
-   *    • whether the template package.json uses workspace:* (system) or
-   *      versioned `@aura/*` deps (user/global)
-   *    • whether a `.npmrc` pointing at the local registry is emitted
-   *    • whether pnpm install runs after scaffold (skipped for non-system) */
-  scope:        ScopeId;
-  /** What an installed copy starts as (manifest `source.defaultMode`). Default `closed`. */
-  sourceMode?:  'closed' | 'open';
-}
-
-/**
- * Generate a clean app manifest from a config: emits only fields that DIFFER
- * from the schema defaults, so the resulting manifest matches the
- * `aura dev clean-manifest` output (no churn diff for the user). Shape preset
- * decides componentType + backgroundService + autoStart in one place.
- */
 /** The enabled runtimes and the default from the shell (`GET /api/admin/runtimes`), or null without it. */
 async function enabledRuntimes(): Promise<{ default: string; runtimes: Array<{ id: string; title: string; description: string }> } | null> {
   try {
@@ -124,58 +86,13 @@ async function enabledRuntimes(): Promise<{ default: string; runtimes: Array<{ i
   }
 }
 
-export function manifestFromConfig(cfg: ScaffoldConfig): Record<string, unknown> {
-  const m: Record<string, unknown> = {
-    id:          cfg.appId,
-    // A new, independent app: its own logical identity across registries and
-    // versions (see core AppIdentity). Updates and publishes keep it.
-    originId:    newOriginId(),
-    name:        cfg.name,
-    version:     '0.1.0',
-    // The app contract it is built for (D48); `aura dev validate` checks it.
-    auraContract: AURA_CONTRACT,
-    description: cfg.description ?? 'Scaffolded by `aura dev new`.',
-  };
-  if (cfg.icon) m['icon'] = cfg.icon;
-
-  // Shape preset → component-type knobs. Each preset is the smallest set of
-  // fields that captures intent; everything else inherits from the schema.
-  if (cfg.shape === 'service') {
-    m['componentType']   = 'service';
-    // Services are headless by contract; autoStart is the typical companion
-    // (Console is the in-repo example). Always single-instance.
-    m['autoStart']       = true;
-    // Zod refuses service + activityMode!='none', so we MUST NOT emit
-    // activityMode here (the schema default 'none' already enforces it).
-  } else {
-    // Both 'activity' and 'activity-bg' are activity-component apps. We omit
-    // componentType (schema default 'activity') to keep manifests minimal.
-    m['instanceMode'] = cfg.instanceMode;
-    m['activityMode'] = 'multi';
-    if (cfg.instanceMode === 'multi') m['defaultLaunch'] = 'new-activity';
-    if (cfg.shape === 'activity-bg') m['backgroundService'] = true;
-  }
-
-  // A runtime only when one was chosen: otherwise the app follows the
-  // Runtime Settings default (`aura runtime default`, container unless the
-  // owner changed it), and a later default change applies to it too.
-  if (cfg.sandbox) m['sandbox'] = cfg.sandbox;
-
-  // User/global-scope apps NEED `aura` + `oras` available at runtime so the
-  // synth entrypoint's `aura sdk install` call can resolve @aura/* from the
-  // local OCI registry. System-scope apps don't (their @aura/* is already
-  // in /workspace/node_modules via pnpm workspace symlinks). `dev clone`
-  // applies the same union server-side, hence the shared helper.
-  const merged = portToolsForScope(cfg.tools, cfg.scope);
-  if (merged.length > 0) m['tools'] = merged;
-
-  // Written out even at its default: whoever publishes the app decides
-  // whether installed copies are read-only (closed, changed only through
-  // patches) or open for direct development (Track P, AGENTS.md).
-  m['source'] = { defaultMode: cfg.sourceMode ?? 'closed' };
-
-  return m;
-}
+/**
+ * The app template, the manifest renderer and the file generator live in core
+ * (scopes/scaffold.ts, packages/core/templates/app; Decision A, 2026-12-23), so
+ * this command and the shell's scaffold route (the launcher's "New app" wizard)
+ * render identical apps.
+ */
+export const manifestFromConfig = (cfg: ScaffoldConfig): Record<string, unknown> => renderScaffoldManifest(cfg);
 
 /**
  * Run the interactive wizard. Step-array architecture: each step reads &
@@ -520,115 +437,16 @@ async function pickTools(prior?: string[]): Promise<string[] | typeof BACK> {
   return result.selected;
 }
 
-interface PayloadFile {
-  relPath: string;
-  content: string;
-  mode?: number;
-}
+type PayloadFile = ScaffoldPayloadFile;
 
 /**
- * Render the template + manifest into a flat list of files. Used by both the
- * shell-side scaffold POST and the local-write fallback so the two paths
- * stay byte-identical.
+ * Render the template + manifest into a flat list of files (core
+ * buildScaffoldFiles). Used by both the shell-side scaffold POST and the
+ * local-write fallback so the two paths stay byte-identical.
  */
 function buildScaffoldFiles(cfg: ScaffoldConfig): PayloadFile[] {
-  if (!existsSync(TEMPLATE_DIR)) fail(`Scaffold template missing: ${TEMPLATE_DIR}`);
-  // Pull the live @aura/app-sdk version from the monorepo so user/global
-  // scopes pin to whatever's published in the local OCI registry. Used
-  // when post-processing package.json below.
-  const sdkVersion = readSdkVersion();
-  const vars: Record<string, string> = {
-    APP_ID:        cfg.appId,
-    APP_NAME:      cfg.name,
-    APP_SHORT:     cfg.appId.split('.').pop() ?? cfg.appId,
-    // Legacy placeholders the template manifest used to consume — kept for
-    // any non-manifest files that might still reference them in the future.
-    INSTANCE_MODE: cfg.instanceMode,
-    ACTIVITY_MODE: cfg.shape === 'service' ? 'none' : 'multi',
-    TOOLS_JSON:    JSON.stringify(cfg.tools),
-  };
-  const files: PayloadFile[] = [];
-  // `service`-shape apps don't have activities, so omit the activity
-  // lifecycle handlers — they'd be dead files in the scaffold. Other
-  // shapes (default + activity-bg) keep activityMode='multi' and need
-  // both handlers so `aura run` doesn't 404 on the OS-side
-  // `onActivityCreate` POST.
-  const includeActivityFiles = cfg.shape !== 'service';
-  const walk = (srcDir: string, relPrefix: string): void => {
-    for (const entry of readdirSync(srcDir)) {
-      // Skip the template's placeholder manifest — we render the manifest
-      // programmatically below to honor the shape preset cleanly.
-      if (entry === 'app.manifest.json' && relPrefix === '') continue;
-      const src = join(srcDir, entry);
-      const rel = relPrefix ? `${relPrefix}/${entry}` : entry;
-      // Conditionally skip activity-lifecycle files for service shapes.
-      if (!includeActivityFiles && (
-        rel === 'src/pages/api/lifecycle/onActivityCreate.ts' ||
-        rel === 'src/pages/api/lifecycle/onSaveState.ts' ||
-        rel.startsWith('src/pages/api/lifecycle/onActivityDestroy/')
-      )) continue;
-      const st = statSync(src);
-      if (st.isDirectory()) { walk(src, rel); continue; }
-      let body = readFileSync(src, 'utf-8');
-      for (const [k, v] of Object.entries(vars)) body = body.replaceAll(`{{${k}}}`, v);
-      files.push({
-        relPath: rel,
-        content: body,
-        ...(entry.endsWith('.sh') ? { mode: 0o755 } : {}),
-      });
-    }
-  };
-  walk(TEMPLATE_DIR, '');
-  files.push({
-    relPath: 'app.manifest.json',
-    content: JSON.stringify(manifestFromConfig(cfg), null, 2) + '\n',
-  });
-  // Post-process package.json: insert the @aura/app-sdk dep in the right
-  // shape per scope. The template ships ONLY astro + @astrojs/node so the
-  // shape difference lives in code (not three template variants).
-  //   • system → "@aura/app-sdk": "workspace:*" in `dependencies`, picked
-  //     up by the workspace pnpm install. npm/pnpm both understand
-  //     workspace:* in the monorepo.
-  //   • user/global → moved to a custom `auraDependencies` field that
-  //     npm/pnpm silently ignore. `aura sdk install` reads it (run from
-  //     the synth entrypoint on first boot) and pulls from the local OCI
-  //     registry. This split lets `npm install` succeed for astro/normal
-  //     deps without choking on the @aura/* spec that doesn't resolve to
-  //     a real npm registry.
-  const pkgIdx = files.findIndex((f) => f.relPath === 'package.json');
-  if (pkgIdx >= 0) {
-    const pkg = JSON.parse(files[pkgIdx]!.content) as Record<string, unknown>;
-    // Always declare the dep in workspace form first, then let the shared
-    // portability helper decide whether it stays there (system) or moves to
-    // `auraDependencies` (user/global). Same helper `dev clone` runs
-    // server-side, so both commands can never drift apart.
-    pkg['dependencies'] = { '@aura/app-sdk': 'workspace:*', ...(pkg['dependencies'] as object) };
-    portPackageJsonForScope(pkg, cfg.scope, sdkVersion);
-    files[pkgIdx] = { ...files[pkgIdx]!, content: JSON.stringify(pkg, null, 2) + '\n' };
-  }
-  // User/global-scope apps live outside the pnpm workspace. Drop a `.npmrc`
-  // documenting where the local OCI registry lives — primarily for IDE/
-  // Tooling hints and the future day Zot grows native npm-protocol support.
-  // Actual install for these scopes happens via `aura sdk install` invoked
-  // from the sandbox's synth entrypoint (reads auraDependencies above).
-  if (needsNpmrc(cfg.scope)) {
-    files.push({ relPath: '.npmrc', content: AURA_NPMRC });
-  }
-  return files;
-}
-
-/** Read the published @aura/app-sdk version from the monorepo. Used to
- *  pin user/global-scope apps' deps to whatever the local registry has. */
-function readSdkVersion(): string {
-  try {
-    // APPS_DIR points at AURA_APPS_DIR (= /workspace/apps inside the shell,
-    // or .../apps on the host). packages/ is its sibling.
-    const root = resolve(APPS_DIR, '..');
-    const pkg = JSON.parse(readFileSync(join(root, 'packages/app-sdk/package.json'), 'utf-8'));
-    return typeof pkg.version === 'string' ? pkg.version : '0.0.1';
-  } catch {
-    return '0.0.1';
-  }
+  try { return renderScaffoldFiles(cfg); }
+  catch (err) { fail((err as Error).message); }
 }
 
 /** Local-write fallback used when the shell isn't reachable. */

@@ -26,7 +26,7 @@ import { createNextHealthRoute, createNextLifecycleRoutes } from '../dist/runtim
 import { createSidecars } from '../dist/sidecars.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const TEMPLATE_SAVE_STATE = join(HERE, '../../aura-cli/src/templates/app/src/pages/api/lifecycle/onSaveState.ts');
+const TEMPLATE_SAVE_STATE = join(HERE, '../../core/templates/app/src/pages/api/lifecycle/onSaveState.ts');
 const TOKEN = 'the-right-token-0123456789';
 const ENV = ['AURA_LIFECYCLE_TOKEN', 'APP_ID', 'APP_INSTANCE_ID'];
 let saved;

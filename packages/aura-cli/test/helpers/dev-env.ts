@@ -10,7 +10,7 @@ process.env['HOME'] = root;
 process.env['AURA_DATA_DIR'] = join(root, 'data');
 process.env['AURA_PATCHES_DIR'] = join(root, 'patches');
 // The bundle runs from packages/aura-cli/.test-dist.
-process.env['AURA_TEMPLATE_DIR'] = join(__dirname, '..', 'src', 'templates', 'app');
+process.env['AURA_TEMPLATE_DIR'] = join(__dirname, '..', '..', 'core', 'templates', 'app');
 process.env['GIT_AUTHOR_NAME'] = 'Test';
 process.env['GIT_AUTHOR_EMAIL'] = 'test@example.com';
 process.env['GIT_COMMITTER_NAME'] = 'Test';

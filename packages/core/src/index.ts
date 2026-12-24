@@ -49,6 +49,9 @@ export * from './logger.js';
 export * from './scopes/index.js';
 // AF1: what a scaffold payload may contain, and the unprivileged install of a new app.
 export { refusedScaffoldFiles, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS, type ScaffoldFileRefusal, type ScaffoldPayloadFile } from './scopes/scaffoldPayload.js';
+// Decision A (2026-12-23): the one app scaffold `aura dev new` and the launcher's wizard share.
+export * from './scopes/scaffoldConfig.js';
+export { buildScaffoldFiles, renderScaffoldManifest, readSdkVersion, scaffoldTemplateDir, type ScaffoldBuildOptions } from './scopes/scaffold.js';
 export { installAppDepsUnprivileged, unprivilegedInstallEnv, unprivilegedInstallPaths, INSTALL_UID, INSTALL_GID, type InstallStep } from './app-manager/unprivilegedInstall.js';
 export * from './context/index.js';
 export * from './contract/appContract.js';

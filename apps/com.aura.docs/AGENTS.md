@@ -5,7 +5,7 @@
 This file primes any coding agent working on this app (`CLAUDE.md` is only a
 pointer to it). The general app primer (App Hosts, lifecycle, manifest, the
 app contract, SDK, sidecars, UI rules, CLI) is the app template's
-`AGENTS.md` (`packages/aura-cli/src/templates/app/AGENTS.md`); this file adds
+`AGENTS.md` (`packages/core/templates/app/AGENTS.md`); this file adds
 only what is specific to Docs.
 
 ## What it is

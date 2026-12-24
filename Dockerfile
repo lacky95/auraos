@@ -228,6 +228,8 @@ FROM base AS runtime
 COPY --from=toolchain /os /os
 COPY --from=build /workspace/node_modules ./node_modules
 COPY --from=build /workspace/packages/core/dist ./packages/core/dist
+# The app template core's scaffold generator renders (scopes/scaffold.ts): `aura dev new` and the wizard.
+COPY --from=build /workspace/packages/core/templates ./packages/core/templates
 COPY --from=build /workspace/packages/kv-store/dist ./packages/kv-store/dist
 COPY --from=build /workspace/packages/ui/dist ./packages/ui/dist
 COPY --from=build /workspace/packages/app-sdk/dist ./packages/app-sdk/dist
