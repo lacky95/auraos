@@ -24,10 +24,18 @@ let instancesByApp: ReadonlyMap<string, readonly RunningInstance[]> = new Map();
 let stateByApp: ReadonlyMap<string, RunState> = new Map();
 let timer = 0;
 let started = false;
+/** Counts app:* / activity:* events, so a refresh can tell it raced one. */
+let eventSeq = 0;
+let loadingTimer = 0;
+const LOADING_RECHECK_MS = 2000;
 
-async function refresh(): Promise<void> {
+async function refresh(fresh = false): Promise<void> {
+  const seqAtStart = eventSeq;
   try {
-    const apps = await getAppsSnapshot();
+    // The snapshot cache hands out a request already in flight: one started
+    // before the last state change (the final "resumed" of a launch) answers
+    // with the older list. A refresh that raced an event goes again below.
+    const apps = await getAppsSnapshot(fresh ? { fresh: true } : {});
     const next = new Set<string>();
     const byApp = new Map<string, RunningInstance[]>();
     const states = new Map<string, RunState>();
@@ -50,11 +58,20 @@ async function refresh(): Promise<void> {
     stateByApp = states;
     for (const fn of listeners) fn(running);
   } catch { /* the next event retries */ }
+  if (eventSeq !== seqAtStart) { schedule(); return; }
+  // While something still loads, look again now and then: a missed event
+  // (e.g. while the event socket reconnects) must not leave a dot blinking.
+  clearTimeout(loadingTimer);
+  if ([...stateByApp.values()].includes('loading')) loadingTimer = window.setTimeout(() => { void refresh(true); }, LOADING_RECHECK_MS);
 }
 
 function schedule(): void {
   clearTimeout(timer);
   timer = window.setTimeout(() => { void refresh(); }, 120);
+}
+function onEvent(): void {
+  eventSeq++;
+  schedule();
 }
 
 /** Calls `fn` now (if known) and on every change. Returns an unsubscribe. */
@@ -62,7 +79,7 @@ export function watchRunningApps(fn: Listener): () => void {
   listeners.add(fn);
   if (!started) {
     started = true;
-    osEvents?.subscribe(['app:*', 'activity:*'], schedule);
+    osEvents?.subscribe(['app:*', 'activity:*'], onEvent);
     void refresh();
   } else {
     fn(running);
