@@ -1,5 +1,6 @@
 /**
- * The launcher panel's content: tag strip, grid / list of app tiles, the
+ * The launcher panel's content: tag strip, grid / list of app tiles (the
+ * first one is "New app", lib/newAppWizard.ts, hidden while searching), the
  * per-app context menu (Open, Open in workspace ›, Start new instance,
  * Pin / Unpin, Clone app… (lib/newAppWizard.ts), Edit tags ›,
  * App details ›) and the tag context menu (Show,
@@ -178,12 +179,23 @@ export function installLauncherPanel(opts: {
         </button>
       </div>`;
   }
+  // "New app": the first tile, solid primary. Not while searching: the list
+  // is then the search's matches only.
+  function newAppTile(): string {
+    if (search.value.trim() !== '') return '';
+    return `<div class="lo-tile lo-tile-new">
+        <button type="button" class="lo-app" data-lo-new title="Create a new app">
+          <span class="lo-app-initial">${icon('plus')}</span>
+          <span class="lo-app-text"><span class="lo-app-name">New app</span></span>
+        </button>
+      </div>`;
+  }
   function showAll(): void {
     search.value = '';
     activeTag = null;
     render();
     // Keyboard users land on the first app; a tap leaves focus alone.
-    if (lastPointerKind() !== 'touch') grid.querySelector<HTMLElement>('.lo-app')?.focus({ preventScroll: true });
+    if (lastPointerKind() !== 'touch') grid.querySelector<HTMLElement>('.lo-tile[data-app-id] .lo-app')?.focus({ preventScroll: true });
     grid.scrollTop = 0;
   }
 
@@ -191,7 +203,7 @@ export function installLauncherPanel(opts: {
     grid.dataset['view'] = view;
     const shown = shownApps();
     const focusId = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.lo-tile[data-app-id]')?.dataset['appId'];
-    grid.innerHTML = shown.map((a) => `<div class="lo-tile" data-app-id="${esc(a.id)}">
+    grid.innerHTML = newAppTile() + shown.map((a) => `<div class="lo-tile" data-app-id="${esc(a.id)}">
         <span class="app-run-dot" aria-hidden="true"></span>
         <button type="button" class="lo-app" title="${esc(a.name)}">
           <span class="lo-app-initial" data-len="${a.glyph.length}">${esc(a.glyph)}</span>
@@ -228,6 +240,7 @@ export function installLauncherPanel(opts: {
   grid.addEventListener('click', (e) => {
     const t = e.target as HTMLElement;
     if (t.closest('[data-lo-show-all]')) { showAll(); return; }
+    if (t.closest('[data-lo-new]')) { void openAppWizard({ mode: 'new' }); return; }
     const tile = t.closest<HTMLElement>('.lo-tile[data-app-id]');
     if (!tile) return;
     const id = tile.dataset['appId']!;

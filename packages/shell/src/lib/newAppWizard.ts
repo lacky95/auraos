@@ -1,13 +1,16 @@
 /**
  * The launcher's app wizard, browser side: the behaviour of
  * components/shell/NewAppWizard.astro, which holds the markup and the
- * styles. "Clone app…" in an app's menu opens it (lib/launcherPanel.ts).
+ * styles. The "New app" tile and "Clone app…" in an app's menu open it
+ * (lib/launcherPanel.ts).
  *
- * The steps follow `aura dev clone`: Start (the source, copy its data or
- * not), Identity (display name, package name, launch icon, description, with
- * live checks and a tile and dock preview), Install (scope) and Review (the
- * same command for a Terminal, "Open after creating"). The rail jumps back to
- * any step seen; moving forward checks every step on the way.
+ * The steps follow `aura dev new` and `aura dev clone`: Start (clone only:
+ * the source, copy its data or not), Identity (display name, package name,
+ * launch icon, description, with live checks and a tile and dock preview),
+ * Behaviour (new only: shape, instance mode, runtime), Install (scope; new
+ * apps also tools and the source mode) and Review (the same command for a
+ * Terminal, "Open after creating"). The rail jumps back to any step seen;
+ * moving forward checks every step on the way.
  *
  * It is a generic shell dialog (lib/presentation/shellDialog.ts): one
  * question at a time, hidden behind the lock screen, only the owner's own
@@ -17,7 +20,8 @@
  * create runs they wait. The on-screen keyboard reaches the fields
  * (`keyboardHost`).
  *
- * Creating checks with the server first (`dryRun`), then creates; a refusal
+ * Creating checks with the server first (clone `dryRun`, scaffold `check`),
+ * then creates (`/api/admin/clone-app`, `/api/admin/scaffold`); a refusal
  * keeps the dialog open on the step it is about. The launcher and the dock
  * pick the new app up from `app:installed` (lib/appCatalog.ts).
  */
@@ -27,22 +31,74 @@ import { getAppsSnapshot } from './appsSnapshot.ts';
 import { esc, iconSet } from './iconTemplate.ts';
 import { lastPointerKind } from './pointerKind.ts';
 import {
-  DESC_MAX, cleanDescription, cloneBody, cloneCommand, glyphFor, iconProblem, idProblem, nameProblem, suggestId,
-  type CloneChoice, type KnownApps,
+  DESC_MAX, cleanDescription, cloneBody, cloneCommand, glyphFor, iconProblem, idProblem, nameProblem, newCommand, scaffoldBody,
+  suggestId, type CloneChoice, type KnownApps, type NewChoice, type Shape,
 } from './newAppWizardModel.ts';
 
-export type WizardQuestion = { mode: 'clone'; sourceAppId: string };
+export type WizardQuestion = { mode: 'new' } | { mode: 'clone'; sourceAppId: string };
 export type WizardResult = { created: string } | 'cancelled';
 
-type StepId = 'start' | 'identity' | 'install' | 'review';
+type StepId = 'start' | 'identity' | 'behaviour' | 'install' | 'review';
 type Scope = 'user' | 'global';
-const STEP_TITLES: Record<StepId, string> = { start: 'Start', identity: 'Identity', install: 'Install', review: 'Review' };
+const FIELDS = ['appId', 'name', 'icon', 'description', 'shape', 'instanceMode', 'sandbox', 'scope', 'tools', 'sourceMode'] as const;
+/** The request fields a refusal can name (the scaffold's `field`; the clone's `targetAppId` is `appId`). */
+type Field = typeof FIELDS[number];
+const STEP_OF_FIELD: Record<Field, StepId> = {
+  appId: 'identity', name: 'identity', icon: 'identity', description: 'identity',
+  shape: 'behaviour', instanceMode: 'behaviour', sandbox: 'behaviour', scope: 'install', tools: 'install', sourceMode: 'install',
+};
+const STEP_TITLES: Record<StepId, string> = { start: 'Start', identity: 'Identity', behaviour: 'Behaviour', install: 'Install', review: 'Review' };
 
 interface Card { v: string; label: string; icon: string; desc: string }
 const SCOPES: Card[] = [
   { v: 'user', label: 'User', icon: 'user', desc: 'Private to you, in your user data. The usual choice.' },
   { v: 'global', label: 'Global', icon: 'globe', desc: 'Shared with every user on this machine.' },
 ];
+const SHAPES: Card[] = [
+  { v: 'activity', label: 'Activity', icon: 'app-window', desc: 'Has a UI. The backend stops when the last window closes.' },
+  { v: 'activity-bg', label: 'Activity (background)', icon: 'layers', desc: 'Has a UI. The backend keeps running, like Terminal.' },
+  { v: 'service', label: 'Service', icon: 'server', desc: 'Headless, no window. Starts with the OS, like Console.' },
+];
+const MODES: Card[] = [
+  { v: 'single', label: 'Single', icon: 'square', desc: 'One backend; every window shows the same instance.' },
+  { v: 'multi', label: 'Multi', icon: 'copy-plus', desc: 'Each launch can start its own instance.' },
+];
+const SRC_MODES: Card[] = [
+  { v: 'closed', label: 'Closed', icon: 'lock', desc: 'Read-only installs; changes go through patches.' },
+  { v: 'open', label: 'Open', icon: 'lock-open', desc: 'Installs are writable in place.' },
+];
+const RUNTIME_ICONS: Record<string, string> = { container: 'box', proot: 'feather' };
+
+/** `GET /api/admin/runtimes`: the enabled runtimes and the default. */
+async function fetchRuntimes(): Promise<{ def: string; list: Array<{ id: string; title: string; description: string }> } | null> {
+  try {
+    const r = await fetch('/api/admin/runtimes');
+    if (!r.ok) return null;
+    const d = await r.json() as { default?: unknown; runtimes?: Array<{ id?: unknown; title?: unknown; description?: unknown; enabled?: unknown }> };
+    const list = (d.runtimes ?? []).filter((x) => x.enabled === true && typeof x.id === 'string')
+      .map((x) => ({ id: x.id as string, title: typeof x.title === 'string' ? x.title : x.id as string, description: typeof x.description === 'string' ? x.description : '' }));
+    return { def: typeof d.default === 'string' ? d.default : '', list };
+  } catch { return null; }
+}
+
+/** `GET /api/admin/cap`: the installed capabilities (and built-ins), as `aura dev new` offers them. */
+async function fetchTools(): Promise<Array<{ v: string; desc: string }> | null> {
+  try {
+    const r = await fetch('/api/admin/cap');
+    if (!r.ok) return null;
+    const d = await r.json() as {
+      state?: { capabilities?: Record<string, { installed?: unknown }> };
+      registry?: Record<string, { definition?: { description?: unknown; source?: unknown } }>;
+    };
+    const reg = d.registry ?? {};
+    const names = new Set(Object.entries(d.state?.capabilities ?? {}).filter(([, c]) => c.installed === true).map(([n]) => n));
+    for (const [n, c] of Object.entries(reg)) if (c.definition?.source === 'builtin') names.add(n);
+    return [...names].sort().map((v) => {
+      const desc = reg[v]?.definition?.description;
+      return { v, desc: typeof desc === 'string' ? desc : '' };
+    });
+  } catch { return null; }
+}
 
 interface RouteReply { ok: boolean; status: number; body: Record<string, unknown> }
 
@@ -91,6 +147,16 @@ function els() {
     prevDockGlyph: q('[data-lw-prev-dglyph]'),
     prevDockName: q('[data-lw-prev-dname]'),
     scope: q('[data-lw-scope]'),
+    titleIcons: [...dlg.querySelectorAll<HTMLElement>('[data-lw-title-icon]')],
+    shape: q('[data-lw-shape]'),
+    modeWrap: q('[data-lw-mode-wrap]'),
+    mode: q('[data-lw-mode]'),
+    runtime: q('[data-lw-runtime]'),
+    runtimeHint: q('[data-lw-runtime-hint]'),
+    tools: q('[data-lw-tools]'),
+    toolsCount: q('[data-lw-tools-count]'),
+    srcmode: q('[data-lw-srcmode]'),
+    newOnly: [...dlg.querySelectorAll<HTMLElement>('[data-lw-new-only]')],
     review: q('[data-lw-review]'),
     cli: q('[data-lw-cli]'),
     cliCopy: q<HTMLButtonElement>('[data-lw-cli-copy]'),
@@ -100,6 +166,7 @@ function els() {
     statusText: q('[data-lw-status-text]'),
     done: q('[data-lw-done]'),
     error: q('[data-lw-error]'),
+    fieldErrors: [...dlg.querySelectorAll<HTMLElement>('[data-lw-field-error]')],
     confirm: q('[data-lw-confirm]'),
     confirmText: q('[data-lw-confirm-text]'),
     keep: q<HTMLButtonElement>('[data-lw-keep]'),
@@ -137,13 +204,37 @@ export function initAppWizard(): void {
     iconTouched: false,
     dirty: false,
     scope: 'user' as Scope,
+    shape: 'activity' as Shape,
+    mode: 'single' as 'single' | 'multi',
+    runtime: '',
+    tools: new Set<string>(),
+    srcMode: 'closed' as 'closed' | 'open',
+    runtimes: null as { def: string; list: Array<{ id: string; title: string; description: string }> } | null | 'loading',
+    toolList: null as Array<{ v: string; desc: string }> | null | 'loading',
     phase: 'edit' as 'edit' | 'busy' | 'done',
     created: '',
     known: { ids: new Set<string>(), names: new Set<string>() } as KnownApps,
   };
-  const steps = (): StepId[] => ['start', 'identity', 'install', 'review'];
+  const isNew = () => w.q?.mode === 'new';
+  const steps = (): StepId[] => (isNew() ? ['identity', 'behaviour', 'install', 'review'] : ['start', 'identity', 'install', 'review']);
   const cur = (): StepId => steps()[w.step]!;
-  const source = () => (w.q ? catalogApp(w.q.sourceAppId) : undefined);
+  const sourceId = () => (w.q?.mode === 'clone' ? w.q.sourceAppId : '');
+  const source = () => (w.q?.mode === 'clone' ? catalogApp(w.q.sourceAppId) : undefined);
+
+  /** New app: the runtimes and tools to choose from, once per question. */
+  function loadOptions(): void {
+    const q = w.q;
+    w.runtimes = 'loading';
+    w.toolList = 'loading';
+    void fetchRuntimes().then((r) => { if (w.q !== q) return; w.runtimes = r; if (!r?.list.some((x) => x.id === w.runtime)) w.runtime = ''; if (w.phase === 'edit') render(); });
+    void fetchTools().then((t) => {
+      if (w.q !== q) return;
+      w.toolList = t;
+      // Picked names the shell doesn't offer drop out (the default `aura` among them).
+      if (t) w.tools = new Set([...w.tools].filter((n) => t.some((x) => x.v === n)));
+      if (w.phase === 'edit') render();
+    });
+  }
 
   /** Every installed app: the catalog now (UI apps), the full list (services too) when it arrives. */
   function loadKnown(): void {
@@ -165,16 +256,37 @@ export function initAppWizard(): void {
   }
 
   const descValue = () => cleanDescription(e.desc.value);
-  function choice(): CloneChoice {
+  function cloneChoice(): CloneChoice {
     return {
-      sourceAppId: w.q!.sourceAppId, appId: e.id.value.trim(), name: e.name.value.trim(), icon: e.icon.value.trim(),
+      sourceAppId: sourceId(), appId: e.id.value.trim(), name: e.name.value.trim(), icon: e.icon.value.trim(),
       description: descValue(), scope: w.scope, withData: e.withData.checked,
     };
   }
+  function newChoice(): NewChoice {
+    return {
+      appId: e.id.value.trim(), name: e.name.value.trim(), icon: e.icon.value.trim(), description: descValue(),
+      shape: w.shape, instanceMode: w.mode, sandbox: w.runtime, tools: [...w.tools], scope: w.scope, sourceMode: w.srcMode,
+    };
+  }
+  const runtimeCards = (): Card[] => {
+    const r = w.runtimes && w.runtimes !== 'loading' ? w.runtimes : null;
+    const def = r?.list.find((x) => x.id === r.def);
+    return [
+      { v: '', label: def ? `Default (${def.title})` : 'Default', icon: 'settings', desc: 'Follow the Runtime Settings default. Recommended.' },
+      ...(r?.list ?? []).map((x) => ({ v: x.id, label: x.title, icon: RUNTIME_ICONS[x.id] ?? 'box', desc: x.description })),
+    ];
+  };
 
-  function problem(step: StepId): string {
-    if (step !== 'identity') return '';
-    return nameProblem(e.name.value, w.known) || idProblem(e.id.value.trim(), w.known) || iconProblem(e.icon.value);
+  /** What keeps a step from moving on, and the field it is about. */
+  function problem(step: StepId): { msg: string; field: Field } | null {
+    if (step !== 'identity') return null;
+    const name = nameProblem(e.name.value, w.known);
+    if (name) return { msg: name, field: 'name' };
+    const id = idProblem(e.id.value.trim(), w.known);
+    if (id) return { msg: id, field: 'appId' };
+    // The scaffold counts what a person sees (graphemes), the clone route UTF-16 units.
+    const ic = iconProblem(e.icon.value, isNew());
+    return ic ? { msg: ic, field: 'icon' } : null;
   }
 
   // ── rendering ────────────────────────────────────────────────────────
@@ -182,9 +294,11 @@ export function initAppWizard(): void {
     items.map((o) => `<button type="button" class="lw-card" role="radio" aria-checked="${o.v === value}" tabindex="${o.v === value ? 0 : -1}" data-lw-group="${group}" data-v="${esc(o.v)}">${icon(o.icon)}<span class="lw-card-name">${esc(o.label)}</span><span class="lw-card-desc">${esc(o.desc)}</span></button>`).join('');
 
   function railNote(step: StepId): string {
-    if (step === 'start') return `Clone of ${source()?.name ?? w.q?.sourceAppId ?? ''}`;
+    if (step === 'start') return `Clone of ${source()?.name ?? sourceId()}`;
     if (step === 'identity') return e.name.value.trim() || 'Name, package, icon';
-    if (step === 'install') return w.scope === 'user' ? 'User scope' : 'Global scope';
+    if (step === 'behaviour') return w.shape === 'service' ? 'Service' : `${w.shape === 'activity' ? 'Activity' : 'Activity bg'} · ${w.mode}`;
+    const scope = w.scope === 'user' ? 'User' : 'Global';
+    if (step === 'install') return isNew() ? `${scope} · ${w.tools.size} tool${w.tools.size === 1 ? '' : 's'}` : `${scope} scope`;
     return 'Check and create';
   }
 
@@ -203,14 +317,31 @@ export function initAppWizard(): void {
 
     const src = source();
     e.cloneSrc.innerHTML = `<span class="lo-app-initial">${esc(src?.glyph ?? '?')}</span>`
-      + `<span class="lw-clone-text"><b>${esc(src?.name ?? w.q?.sourceAppId ?? '')}</b><span>${esc(w.q?.sourceAppId ?? '')}</span></span>`
+      + `<span class="lw-clone-text"><b>${esc(src?.name ?? sourceId())}</b><span>${esc(sourceId())}</span></span>`
       + `<span class="lw-hint">The clone gets its own package name and is an independent app. ${e.withData.checked ? "The source's app data is copied too." : 'It starts with empty app data.'}</span>`;
     e.scope.innerHTML = cards(SCOPES, w.scope, 'scope');
+    for (const el of e.newOnly) el.hidden = !isNew();
+    if (isNew()) renderNew();
     renderIdentity();
+    const row = (k: string, v: string) => `<dt>${k}</dt><dd>${v}</dd>`;
+    const chips = (l: string[]) => (l.length ? l.map((t) => `<span class="lw-chip">${esc(t)}</span>`).join('') : '<i>none</i>');
 
-    if (step === 'review') {
-      const c = choice();
-      const row = (k: string, v: string) => `<dt>${k}</dt><dd>${v}</dd>`;
+    if (step === 'review' && isNew()) {
+      const c = newChoice();
+      e.review.innerHTML = [
+        row('Name', `<span class="lw-glyph">${esc(c.icon)}</span>${esc(c.name)}`),
+        row('Package', esc(c.appId)),
+        row('Description', c.description ? esc(c.description) : '<i>Scaffolded by aura dev new. (default)</i>'),
+        row('Shape', esc(SHAPES.find((x) => x.v === c.shape)!.label)),
+        ...(c.shape === 'service' ? [] : [row('Instances', c.instanceMode)]),
+        row('Runtime', esc(runtimeCards().find((x) => x.v === c.sandbox)?.label ?? c.sandbox)),
+        row('Tools', chips(c.tools)),
+        row('Source mode', c.sourceMode),
+        row('Scope', c.scope),
+      ].join('');
+      e.cli.textContent = newCommand(c);
+    } else if (step === 'review') {
+      const c = cloneChoice();
       e.review.innerHTML = [
         row('Name', `<span class="lw-glyph">${esc(c.icon)}</span>${esc(c.name)}`),
         row('Package', esc(c.appId)),
@@ -221,6 +352,8 @@ export function initAppWizard(): void {
       ].join('');
       e.cli.textContent = cloneCommand(c);
     }
+    // A service has no window to open.
+    e.openRow.hidden = isNew() && w.shape === 'service';
     const last = w.step === list.length - 1;
     const busy = w.phase === 'busy';
     e.back.hidden = w.step === 0 || w.phase === 'done';
@@ -232,6 +365,23 @@ export function initAppWizard(): void {
     e.split.toggleAttribute('inert', busy);
     e.status.hidden = !busy;
     e.dlg.toggleAttribute('data-busy', busy);
+  }
+
+  /** New app: Behaviour and the tools and source mode of Install. */
+  function renderNew(): void {
+    e.shape.innerHTML = cards(SHAPES, w.shape, 'shape');
+    e.modeWrap.hidden = w.shape === 'service';
+    e.mode.innerHTML = cards(MODES, w.mode, 'mode');
+    e.runtime.innerHTML = cards(runtimeCards(), w.runtime, 'runtime');
+    e.runtimeHint.textContent = w.runtimes === 'loading' ? 'Loading the runtimes…' : w.runtimes ? '' : 'The runtime list could not be read; the app follows the Runtime Settings default.';
+    e.srcmode.innerHTML = cards(SRC_MODES, w.srcMode, 'srcmode');
+    const list = w.toolList;
+    e.tools.innerHTML = list === 'loading' ? '<p class="lw-hint">Loading the tools…</p>'
+      : !list ? '<p class="lw-hint">The tool list could not be read. Add tools later with aura grant caps.</p>'
+      : !list.length ? '<p class="lw-hint">No tools are installed.</p>'
+      : list.map((t) => `<button type="button" class="lw-tool" role="checkbox" aria-checked="${w.tools.has(t.v)}" data-lw-tool="${esc(t.v)}"${t.desc ? ` title="${esc(t.desc)}"` : ''}>`
+        + `<span class="lw-check-box" aria-hidden="true">${icon('check')}</span><span class="lw-tool-name">${esc(t.v)}</span></button>`).join('');
+    e.toolsCount.textContent = `${w.tools.size} selected`;
   }
 
   /** Identity: the live package check and the tile and dock preview. */
@@ -254,19 +404,44 @@ export function initAppWizard(): void {
     if (note) note.textContent = railNote('identity');
   }
 
-  const showError = (msg: string) => { e.error.textContent = msg; };
+  /** One message: next to its field when the step shows one for it, else under the step. */
+  function showError(msg: string, field?: Field | null): void {
+    for (const slot of e.fieldErrors) slot.textContent = '';
+    for (const input of [e.name, e.icon, e.desc]) input.removeAttribute('aria-invalid');
+    e.error.textContent = '';
+    if (!msg) { renderIdentity(); return; }
+    const slot = field ? e.fieldErrors.find((x) => x.dataset['lwFieldError'] === field && !x.closest('[hidden]')) : undefined;
+    if (slot) slot.textContent = msg; else e.error.textContent = msg;
+    const input = field ? FIELD_INPUT[field]?.() : null;
+    input?.setAttribute('aria-invalid', 'true');
+  }
+  const FIELD_INPUT: Partial<Record<Field, () => HTMLElement>> = { name: () => e.name, appId: () => e.id, icon: () => e.icon, description: () => e.desc };
+  /** The control a choice field's refusal puts the focus on: its picked card, the first tool. */
+  function groupFocus(field: Field): HTMLElement | null {
+    const box = ({ shape: e.shape, instanceMode: e.mode, sandbox: e.runtime, scope: e.scope, sourceMode: e.srcmode, tools: e.tools } as Partial<Record<Field, HTMLElement>>)[field];
+    return box?.querySelector<HTMLElement>('[aria-checked="true"]') ?? box?.querySelector<HTMLElement>('button') ?? null;
+  }
+  /** Stop on `s` and say what is wrong there. */
+  function stopAt(s: number, p: { msg: string; field?: Field | null }): void {
+    w.step = s;
+    render();
+    showError(p.msg, p.field);
+    focusStep(p.field);
+  }
 
   /** Focus into the current step. A finger gets the step itself: a field would pop the on-screen keyboard. */
-  function focusStep(): void {
+  function focusStep(field?: Field | null): void {
     const page = e.pane.querySelector<HTMLElement>(`[data-lw-page="${cur()}"]`);
     if (!page) return;
     const s = cur();
-    const target = s === 'identity' ? (lastPointerKind() === 'touch' ? page : e.name)
+    const touch = lastPointerKind() === 'touch';
+    const fieldInput = field ? FIELD_INPUT[field]?.() : null;
+    const target = s === 'identity' ? (touch ? page : fieldInput ?? e.name)
       : s === 'start' ? e.next
       : s === 'review' ? e.create
-      : page.querySelector<HTMLElement>('[aria-checked="true"]') ?? page;
+      : (field ? groupFocus(field) : null) ?? page.querySelector<HTMLElement>('[aria-checked="true"]') ?? page;
     target.focus({ preventScroll: true });
-    if (target === e.name) e.name.select();
+    if (target instanceof HTMLInputElement) target.select();
     e.pane.scrollTop = 0;
   }
 
@@ -274,7 +449,7 @@ export function initAppWizard(): void {
     // Moving forward checks every step on the way.
     for (let s = w.step; s < i; s++) {
       const p = problem(steps()[s]!);
-      if (p) { w.step = s; render(); showError(p); focusStep(); return; }
+      if (p) { stopAt(s, p); return; }
     }
     w.step = Math.max(0, Math.min(i, steps().length - 1));
     w.seen = Math.max(w.seen, w.step);
@@ -285,41 +460,49 @@ export function initAppWizard(): void {
   const next = () => { if (w.phase === 'edit') { if (cur() === 'review') void create(); else goStep(w.step + 1); } };
 
   // ── create ───────────────────────────────────────────────────────────
-  /** Which step a refused field belongs to. */
-  function stepOfField(field: unknown): StepId | null {
-    if (field === 'targetAppId' || field === 'appId' || field === 'name' || field === 'icon' || field === 'description') return 'identity';
-    if (field === 'scope') return 'install';
+  /** The field a refusal is about: the route's `field`, else what its error code names. */
+  function fieldOf(r: RouteReply): Field | null {
+    const f = typeof r.body['field'] === 'string' ? r.body['field'].replace(/^config\./, '') : '';
+    if (f === 'targetAppId') return 'appId';
+    if ((FIELDS as readonly string[]).includes(f)) return f as Field;
+    const code = r.body['error'];
+    if (code === 'exists' || code === 'invalid-app-id' || code === 'same-target') return 'appId';
+    if (code === 'invalid-icon') return 'icon';
+    if (code === 'scope-immutable' || code === 'unknown-scope' || code === 'invalid-scope') return 'scope';
+    if (code === 'runtime-unavailable') return 'sandbox';
+    if (code === 'tool-not-installed') return 'tools';
     return null;
   }
   function failed(r: RouteReply): void {
     w.phase = 'edit';
-    const code = r.body['error'];
-    const at = stepOfField(r.body['field']) ?? (code === 'exists' || code === 'invalid-icon' || code === 'invalid-app-id' ? 'identity' : code === 'scope-immutable' || code === 'unknown-scope' ? 'install' : null);
-    if (at) w.step = steps().indexOf(at);
-    render();
-    showError(refusal(r));
-    focusStep();
+    const field = fieldOf(r);
+    const at = field ? STEP_OF_FIELD[field] : null;
+    stopAt(at && steps().includes(at) ? steps().indexOf(at) : w.step, { msg: refusal(r), field });
   }
 
   async function create(): Promise<void> {
     for (let s = 0; s < steps().length; s++) {
       const p = problem(steps()[s]!);
-      if (p) { w.step = s; render(); showError(p); focusStep(); return; }
+      if (p) { stopAt(s, p); return; }
     }
     const q = w.q!;
-    const c = choice();
+    const nc = isNew() ? newChoice() : null;
+    const cc = isNew() ? null : cloneChoice();
+    const url = nc ? '/api/admin/scaffold' : '/api/admin/clone-app';
+    const body = (dry: boolean) => (nc ? scaffoldBody(nc, dry) : cloneBody(cc!, dry));
     w.phase = 'busy';
     showError('');
     e.statusText.textContent = 'Checking with the server…';
     render();
     e.status.focus({ preventScroll: true });
-    const check = await post('/api/admin/clone-app', cloneBody(c, true));
+    const check = await post(url, body(true));
     if (w.q !== q) return;
     if (!check.ok) { failed(check); return; }
-    e.statusText.textContent = `Copying ${source()?.name ?? c.sourceAppId}…`;
-    const r = await post('/api/admin/clone-app', cloneBody(c, false));
+    e.statusText.textContent = nc ? 'Creating the app and installing its dependencies. This can take a minute…' : `Copying ${source()?.name ?? cc!.sourceAppId}…`;
+    const r = await post(url, body(false));
     if (w.q !== q) return;
     if (!r.ok) { failed(r); return; }
+    const c = nc ?? cc!;
     succeeded(c.appId, c.name, r.body);
   }
 
@@ -327,6 +510,8 @@ export function initAppWizard(): void {
   function succeeded(appId: string, name: string, body: Record<string, unknown>): void {
     w.created = appId;
     const notes = Array.isArray(body['warnings']) ? body['warnings'].filter((x): x is string => typeof x === 'string') : [];
+    // The scaffold landed but its dependencies did not install: the app is there, say why it may not start yet.
+    if (typeof body['installError'] === 'string' && body['installError']) notes.unshift(`Dependencies were not installed: ${body['installError']}`);
     if (!notes.length) { finish(); return; }
     w.phase = 'done';
     const dest = typeof body['dest'] === 'string' ? body['dest'] : '';
@@ -365,7 +550,7 @@ export function initAppWizard(): void {
     if (w.phase === 'busy') return true;
     if (confirming()) { setConfirm(false); return true; }
     if (w.phase === 'edit' && w.dirty) {
-      e.confirmText.textContent = 'Discard this clone? What you entered is lost.';
+      e.confirmText.textContent = isNew() ? 'Discard this new app? What you entered is lost.' : 'Discard this clone? What you entered is lost.';
       setConfirm(true);
       return true;
     }
@@ -389,15 +574,27 @@ export function initAppWizard(): void {
     dialog: () => e.dlg,
     keyboardHost: true,
     present: (q) => {
-      const src = catalogApp(q.sourceAppId);
-      Object.assign(w, { q, step: 0, seen: 0, idTouched: false, iconTouched: false, dirty: false, scope: 'user', phase: 'edit', created: '' });
+      const src = q.mode === 'clone' ? catalogApp(q.sourceAppId) : undefined;
+      Object.assign(w, {
+        q, step: 0, seen: 0, idTouched: false, iconTouched: false, dirty: false, scope: 'user', phase: 'edit', created: '',
+        shape: 'activity', mode: 'single', runtime: '', tools: new Set(['aura']), srcMode: 'closed',
+      });
       loadKnown();
-      e.title.textContent = 'CLONE APP';
-      e.name.value = src ? `${src.name} Copy`.slice(0, e.name.maxLength) : '';
-      e.id.value = suggestId(e.name.value, w.known);
-      e.icon.value = (src?.glyph ?? glyphFor(e.name.value)).slice(0, 3);
+      if (q.mode === 'new') loadOptions();
+      e.title.textContent = q.mode === 'new' ? 'NEW APP' : 'CLONE APP';
+      for (const i of e.titleIcons) i.hidden = i.dataset['lwTitleIcon'] !== q.mode;
+      if (q.mode === 'new') {
+        e.name.value = '';
+        e.id.value = '';
+        e.icon.value = '';
+        e.desc.placeholder = 'What it does';
+      } else {
+        e.name.value = src ? `${src.name} Copy`.slice(0, e.name.maxLength) : '';
+        e.id.value = suggestId(e.name.value, w.known);
+        e.icon.value = (src?.glyph ?? glyphFor(e.name.value)).slice(0, 3);
+        e.desc.placeholder = src?.description ? `Same as the source: ${src.description}` : "Same as the source's";
+      }
       e.desc.value = '';
-      e.desc.placeholder = src?.description ? `Same as the source: ${src.description}` : "Same as the source's";
       e.withData.checked = false;
       e.openAfter.checked = true;
       e.openRow.hidden = false;
@@ -407,7 +604,7 @@ export function initAppWizard(): void {
       render();
     },
     answers: () => (confirming() ? [e.keep, e.discard] : [e.cancel, e.back, e.next, e.create, e.finish].filter((b) => !b.hidden && !b.disabled)),
-    initialFocus: () => e.next,
+    initialFocus: () => (!isNew() ? e.next : lastPointerKind() === 'touch' ? e.pane.querySelector<HTMLElement>('[data-lw-page="identity"]') : e.name),
     cancel: cancelAnswer,
     primary: next,
   });
@@ -437,9 +634,21 @@ export function initAppWizard(): void {
       const v = card.dataset['v']!;
       const g = card.dataset['lwGroup'];
       if (g === 'scope' && (v === 'user' || v === 'global')) w.scope = v;
+      else if (g === 'shape' && (v === 'activity' || v === 'activity-bg' || v === 'service')) w.shape = v;
+      else if (g === 'mode' && (v === 'single' || v === 'multi')) w.mode = v;
+      else if (g === 'runtime') w.runtime = v;
+      else if (g === 'srcmode' && (v === 'closed' || v === 'open')) w.srcMode = v;
       w.dirty = true;
       render();
       e.dlg.querySelector<HTMLElement>(`[data-lw-group="${g}"][data-v="${CSS.escape(v)}"]`)?.focus({ preventScroll: true });
+      return;
+    }
+    const tool = t.closest<HTMLElement>('[data-lw-tool]')?.dataset['lwTool'];
+    if (tool) {
+      if (w.tools.has(tool)) w.tools.delete(tool); else w.tools.add(tool);
+      w.dirty = true;
+      render();
+      e.tools.querySelector<HTMLElement>(`[data-lw-tool="${CSS.escape(tool)}"]`)?.focus({ preventScroll: true });
       return;
     }
     const step = t.closest<HTMLElement>('[data-lw-step]')?.dataset['lwStep'];

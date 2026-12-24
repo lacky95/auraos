@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  APP_ID_RE, cleanDescription, cloneBody, cloneCommand, glyphFor, iconProblem, idProblem, nameProblem, shellWord, slugOf, suggestId,
+  APP_ID_RE, cleanDescription, cloneBody, cloneCommand, glyphFor, iconProblem, idProblem, nameProblem, newCommand, scaffoldBody, shellWord, slugOf, suggestId,
 } from '../src/lib/newAppWizardModel.ts';
 
 const known = { ids: new Set(['local.notes', 'com.aura.console']), names: new Set(['notes', 'console']) };
@@ -38,6 +38,8 @@ test('checks: name, id and icon', () => {
   assert.match(iconProblem(''), /1 to 3/);
   assert.match(iconProblem('ABCD'), /1 to 3/);
   assert.equal(iconProblem('TN'), '');
+  assert.equal(iconProblem('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}A', true), '');
+  assert.match(iconProblem('\u{1F468}\u200D\u{1F469}\u200D\u{1F467}A', false), /1 to 3/);
   assert.equal(glyphFor('Team Notes'), 'TN');
   assert.equal(glyphFor('notepad'), 'NOT');
 });
@@ -55,4 +57,23 @@ test('clone: command and body', () => {
   });
   assert.equal('dryRun' in cloneBody({ ...c, description: '' }, false), false);
   assert.equal('description' in (cloneBody({ ...c, description: '' }, false)['manifest'] as object), false);
+});
+
+test('new: command and body', () => {
+  const c = {
+    appId: 'local.teamnotes', name: 'Team Notes', icon: 'TN', description: '', shape: 'service' as const, instanceMode: 'multi' as const,
+    sandbox: '', tools: ['aura', 'gh'], scope: 'global' as const, sourceMode: 'open' as const,
+  };
+  assert.equal(newCommand(c), [
+    'aura dev new local.teamnotes', '--name "Team Notes"', '--icon TN', '--shape service', '--tools aura,gh', '--scope global', '--source-mode open', '--non-interactive',
+  ].join(' \\\n  '));
+  assert.deepEqual(scaffoldBody(c, true), {
+    appId: 'local.teamnotes', scope: 'global',
+    config: { name: 'Team Notes', icon: 'TN', shape: 'service', instanceMode: 'single', tools: ['aura', 'gh'], sourceMode: 'open' },
+    check: true,
+  });
+  const a = { ...c, shape: 'activity' as const, sandbox: 'proot', tools: [] };
+  assert.match(newCommand(a), /--instance-mode multi \\\n {2}--sandbox proot \\\n {2}--scope global/);
+  assert.equal((scaffoldBody(a, false)['config'] as Record<string, unknown>)['sandbox'], 'proot');
+  assert.equal('check' in scaffoldBody(a, false), false);
 });
