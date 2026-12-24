@@ -92,6 +92,9 @@ export const GET: APIRoute = () => {
   const body = {
     name: 'AuraOS',
     tagline: 'COMPLEX SYSTEMS. CLEAR FOUNDATIONS.',
+    // The two lines under the tagline (Settings > About shows all three).
+    subtitle: 'An Open, Composable System Platform.',
+    motto: 'Simple by default. Extensible by design.',
     version: resolveVersion(),
     git: resolveGit(),
     host: resolveHost(),
