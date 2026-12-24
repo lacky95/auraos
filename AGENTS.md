@@ -104,10 +104,9 @@ pnpm monorepo. `packages/*` are the OS itself (shell, core, SDK, CLI, UI),
 spawns each app as a sibling container or a PRoot process, so "the OS" and
 "the thing you are editing" are the same working tree.
 
-App-authoring docs live in `packages/aura-cli/src/templates/app/AGENTS.md`
-(its `CLAUDE.md` is `@AGENTS.md`), the files `aura dev new` copies into every
-scaffolded app. Edit them there; `apps/com.aura.{browser,docs,example}/CLAUDE.md`
-are older copies.
+App-authoring docs live in `packages/core/templates/app/AGENTS.md`, the app
+template `aura dev new` and the launcher wizard render (core `scopes/scaffold.ts`).
+Edit them there; `apps/com.aura.{browser,docs,example}/CLAUDE.md` are older copies.
 
 ## Running it
 

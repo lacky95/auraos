@@ -334,7 +334,7 @@ function listAgentsDocs() {
   return all.filter((f) => /(^|\/)AGENTS\.md$/.test(f) && !f.startsWith('os/home-seed/') && existsSync(join(ROOT, f)));
 }
 // The app template ships AGENTS.md only (owner D96 §9: templates and runtime seeds carry no product pointer file).
-for (const doc of listAgentsDocs().filter((d) => !d.startsWith('packages/aura-cli/src/templates/'))) {
+for (const doc of listAgentsDocs().filter((d) => !d.startsWith('packages/core/templates/'))) {
   const sib = join(ROOT, dirname(doc), 'CLAUDE.md');
   if (!existsSync(sib)) add('agents-docs', `${doc} has no sibling CLAUDE.md`, { from: doc, line: 1, detail: 'add CLAUDE.md containing only @AGENTS.md' });
   else if (readFileSync(sib, 'utf8').trim() !== '@AGENTS.md') add('agents-docs', `${dirname(doc) === '.' ? '' : dirname(doc) + '/'}CLAUDE.md is not @AGENTS.md`, { from: doc, line: 1, detail: 'CLAUDE.md must contain only @AGENTS.md' });
@@ -342,7 +342,7 @@ for (const doc of listAgentsDocs().filter((d) => !d.startsWith('packages/aura-cl
 const CHAIN_BUDGET = 28 * 1024;
 const docs = listAgentsDocs();
 // The app template is seeded into each new app, where it is that app's root file; its chain here is not a repo chain.
-for (const doc of docs.filter((d) => !d.startsWith('packages/aura-cli/src/templates/'))) {
+for (const doc of docs.filter((d) => !d.startsWith('packages/core/templates/'))) {
   let bytes = 0;
   const parts = dirname(doc) === '.' ? [] : dirname(doc).split('/');
   for (let i = 0; i <= parts.length; i++) {

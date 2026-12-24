@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 
 const BUDGET = 28 * 1024;
 const POINTER = '@AGENTS.md\n';
-const TEMPLATE_REL = join('packages', 'aura-cli', 'src', 'templates', 'app');
+const TEMPLATE_REL = join('packages', 'core', 'templates', 'app');
 
 function repoRoot(): string {
   for (let dir = process.cwd(); ; dir = dirname(dir)) {

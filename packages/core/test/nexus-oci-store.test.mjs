@@ -190,7 +190,7 @@ test('runtimeDataIgnoreLines keep runtime data untracked, and the scaffold .giti
   gitIn(dir, 'init', '-q');
   const visible = gitIn(dir, 'ls-files', '--others', '--exclude-standard').split('\n').sort();
   assert.deepEqual(visible, ['.env.example', '.gitignore', 'src/a.ts']);
-  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../aura-cli/src/templates/app/.gitignore'), 'utf-8')
+  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../templates/app/.gitignore'), 'utf-8')
     .replaceAll('{{APP_ID}}', 'io.x.app').split('\n');
   for (const line of runtimeDataIgnoreLines('io.x.app')) assert.ok(template.includes(line), `template .gitignore has ${line}`);
 });
