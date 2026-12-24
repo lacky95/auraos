@@ -34,7 +34,7 @@ const PROOT_CAPS = ProotRunner.prototype.capabilities.call({});
 function registry(env = { AURA_USE_PROOT: 'true' }) {
   const r = new RuntimeRegistry();
   r.register(containerRuntime({ id: 'c', capabilities: () => CONTAINER_CAPS }));
-  r.register(prootRuntime({ id: 'p', capabilities: () => PROOT_CAPS }, { baseRootfs: ROOTFS, env }));
+  r.register(prootRuntime({ id: 'p', capabilities: () => PROOT_CAPS, getActivePids: () => [] }, { baseRootfs: ROOTFS, env }));
   return r;
 }
 function store(reg) {

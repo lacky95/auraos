@@ -941,16 +941,22 @@ export class AppManager {
 
   /**
    * App processes no tracked process reaches (D-#11), from every runtime that
-   * scans its process space (`orphans`). Tracked: the instance records' pids
-   * plus every runner's in-flight ones — during spawn(), waitHealthy can poll
-   * for up to 30s before the instance entry's `pid` is set, and a running
-   * build's client is no instance at all. The caller decides the kill.
+   * scans its process space (`orphans`). Tracked: the pids of the instances
+   * of those runtimes (a pid is only meaningful in its runtime's process
+   * space, so another runtime's are never mixed in) plus every runner's
+   * `getActivePids` (in-flight spawns: waitHealthy can poll for up to 30s
+   * before the instance entry's `pid` is set; a running build's client is no
+   * instance at all). The caller decides the kill. No runtime with `orphans`:
+   * nothing is scanned.
    */
   orphanScan(): { trackedPids: number[]; all: RuntimeOrphanProcess[]; squatters: RuntimeOrphanProcess[] } {
     const trackedPids = new Set<number>();
-    for (const t of this.instances.values()) if (t.pid != null) trackedPids.add(t.pid);
+    const scanners = this.runtimes.list().filter((m) => m.orphans);
+    if (scanners.length === 0) return { trackedPids: [], all: [], squatters: [] };
+    const scanned = new Set(scanners.map((m) => m.descriptor.id));
+    for (const t of this.instances.values()) if (t.pid != null && t.sandbox && scanned.has(t.sandbox)) trackedPids.add(t.pid);
     for (const { runner: r } of this.runtimes.list()) {
-      for (const pid of r.getActivePids()) trackedPids.add(pid);
+      for (const pid of r.getActivePids?.() ?? []) trackedPids.add(pid);
     }
     const all: RuntimeOrphanProcess[] = [];
     const squatters: RuntimeOrphanProcess[] = [];
@@ -1974,7 +1980,7 @@ export class AppManager {
           instanceId:        o.instanceId,
           appId:             o.appId,
           state:             'resumed',
-          port:              o.port,
+          port:              o.port ?? null,
           pid:               null,
           startedAt:         new Date(),
           lastTransitionAt:  new Date(),

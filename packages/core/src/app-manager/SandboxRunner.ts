@@ -47,8 +47,14 @@ export interface SandboxRunner {
   /** Tear down the allowlist dir. Called on instance destroy. */
   clearToolsDir(instanceId: string): void;
 
-  /** Launch the app's astro process and wait until it's healthy. */
-  spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number>;
+  /**
+   * Launch the app's astro process and wait until it's healthy. `port` is the
+   * one the kernel reserved (a runner that needs none may ignore it). Resolves
+   * with the root process's pid in the runner's own process space, for
+   * display only, or null when it has none to report (ARI: informational and
+   * optional; the kernel never relies on it).
+   */
+  spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number | null>;
 
   /** Graceful shutdown (SIGTERM, wait, then SIGKILL on the proot group).
    *  `keep`: a restart stop — sibling containers that opted in keep running
@@ -68,7 +74,7 @@ export interface SandboxRunner {
    *  not measured (not healthy yet, or adopted from a previous shell). */
   lifecycleStatus(instanceId: string): LifecycleStatus | null;
 
-  /** Port assigned to this instance, or null if it's already dead. */
+  /** The port the instance is dialed on (its endpoint's, `runnerEndpoint`), or null if it's already dead. */
   getPort(instanceId: string): number | null;
   /**
    * Hostname the shell should connect to for this instance. PRoot instances
@@ -91,8 +97,12 @@ export interface SandboxRunner {
   relayKey?(instanceId: string): Buffer | null;
   /** True if the runner still tracks the instance as alive. */
   isRunning(instanceId: string): boolean;
-  /** Every pid the runner currently owns (used by the reconciler's orphan reaper). */
-  getActivePids(): number[];
+  /**
+   * The runner's processes in the kernel's own process space (in-flight
+   * spawns, build clients), which the orphan reaper must never kill. Optional;
+   * required for a runtime with the `orphans` group (refused at registration).
+   */
+  getActivePids?(): number[];
   /** Register a one-shot exit-callback for the instance's root process. */
   onExit(instanceId: string, cb: (code: number | null) => void): void;
 
@@ -130,7 +140,8 @@ export interface SandboxRunner {
     appId:      string;
     port:       number;
     hostname:   string;
-    pid:        number;
+    /** Informational: the container's root process (a host pid); null when docker reports none. */
+    pid:        number | null;
     /** `aura.token.nonce` label — absent on containers spawned before tokens. */
     tokenNonce?: string;
     /** `aura.owner` label — absent on containers from before owners and on pool members. */
@@ -152,7 +163,7 @@ export interface SandboxRunner {
     appId:      string;
     port:       number;
     hostname:   string;
-    pid:        number;
+    pid:        number | null;
     address?:   string;
     addresses?: string[];
     dialByAddress?: boolean;

@@ -313,7 +313,7 @@ export class ProotRunner implements SandboxRunner {
     return dir;
   }
 
-  async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: SpawnContext): Promise<number> {
+  async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: SpawnContext): Promise<number | null> {
     const appDir = ctx.appDir;
     // Fail closed (D75, D92): no `proot-host` switch or no rootfs means no
     // start; PRoot never runs an app unwrapped. The manifest's `useProot` is
@@ -412,7 +412,7 @@ export class ProotRunner implements SandboxRunner {
   /** Spawn the sandbox once and wait until it is healthy, or fail loud. */
   private async startProcess(
     instanceId: string, appId: string, port: number, launch: ProotLaunch, entrypointArgv: string[],
-  ): Promise<number> {
+  ): Promise<number | null> {
     console.log(`[ProotRunner] Spawning ${instanceId} (app=${appId}) on port ${port} (serve=${launch.env['AURA_SERVE']})`);
 
     // detached: true makes the sandbox a process-group leader so we can
@@ -475,7 +475,7 @@ export class ProotRunner implements SandboxRunner {
       this.forceKill(instanceId);
       throw err;
     }
-    return child.pid ?? 0;
+    return child.pid ?? null;
   }
 
   /**

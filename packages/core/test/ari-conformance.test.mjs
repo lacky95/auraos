@@ -31,6 +31,7 @@ const stub = (capabilities, host) => ({
   toolsDir: (id) => join(TMP, 'tools', id),
   getHost: (id) => (id === 'known-1' ? host : null),
   getPort: (id) => (id === 'known-1' ? 4123 : null),
+  getActivePids: () => [],
 });
 
 /** The container stub with today's runner surface for the groups (a survivor, a session, usage as a Map). */

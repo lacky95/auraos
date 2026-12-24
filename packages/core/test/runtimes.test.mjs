@@ -32,7 +32,7 @@ mkdirSync(ROOTFS);
 
 const CONTAINER_CAPS = ContainerRunner.prototype.capabilities.call({});
 const PROOT_CAPS = ProotRunner.prototype.capabilities.call({});
-const runner = (caps, id) => ({ id, capabilities: () => caps });
+const runner = (caps, id) => ({ id, capabilities: () => caps, getActivePids: () => [] });
 
 function registry(env = { AURA_USE_PROOT: 'true' }, rootfs = ROOTFS) {
   const r = new RuntimeRegistry();

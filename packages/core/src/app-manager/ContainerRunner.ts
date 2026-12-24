@@ -200,22 +200,23 @@ async function dockerInspectState(name: string): Promise<ContainerNameState | nu
 
 /**
  * The pid and addresses of the container `docker run` just created, by its id
- * (never by name). `address` is its address on `network` (the shared one, or
+ * (never by name). `pid` is informational (a host pid, shown only): null when
+ * docker reports none or the inspect fails (unknown, never 0). `address` is its address on `network` (the shared one, or
  * a Terminal's private one: where the shell dials it); null when docker
  * reports none — the caller then can't bind lifecycle calls to it.
  * `addresses` are its addresses on every network (network identity, D28).
  */
 export function inspectSpawned(
   containerId: string, run: (args: string[]) => string = dockerOut, network: string = SHARED_NETWORK,
-): { pid: number; address: string | null; addresses: string[] } {
+): { pid: number | null; address: string | null; addresses: string[] } {
   try {
     const out = run(['inspect', '-f', '{{.State.Pid}} {{json .NetworkSettings.Networks}}', containerId]).trim();
     const space = out.indexOf(' ');
-    const pid = parseInt(out.slice(0, space), 10) || 0;
+    const pid = parseInt(out.slice(0, space), 10) || null;
     const networks = JSON.parse(out.slice(space + 1)) as DockerNetworks | null;
     return { pid, address: networks?.[network]?.IPAddress || null, addresses: networkAddresses(networks) };
   } catch {
-    return { pid: 0, address: null, addresses: [] };
+    return { pid: null, address: null, addresses: [] };
   }
 }
 
@@ -276,8 +277,8 @@ interface TrackedContainer {
   appId: string;
   /** `docker logs --follow` child process so we can stream stdout/stderr into the shell's. */
   logTail: ChildProcess | null;
-  /** Cached pid of the root process inside the container (from `docker inspect`). */
-  pid: number;
+  /** Cached pid of the root process inside the container (from `docker inspect`; informational, null when unknown). */
+  pid: number | null;
   /** Best-effort exit callback registered by AppManager. */
   exitCb: ((code: number | null) => void) | null;
   /**
@@ -460,7 +461,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
   }
 
   // ─── Spawn ────────────────────────────────────────────────────────────
-  async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number> {
+  async spawn(instanceId: string, appId: string, port: number, manifest: AppManifest, ctx: InstanceSpawnContext): Promise<number | null> {
     // On a first boot without the base image the shell builds it in the
     // background; the spawn waits for it instead of failing on a docker pull.
     await whenBaseImageReady();
@@ -531,8 +532,8 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       if (t && t.containerId === containerId) t.logTail = c;   // a retried tail replaces the failed one
     }, stillTracked);
 
-    // `docker inspect` of the id we just created: the pid (orphan-reaper
-    // accounting) and the address the lifecycle calls are bound to. No
+    // `docker inspect` of the id we just created: the pid (informational,
+    // shown only) and the address the lifecycle calls are bound to. No
     // address on the shared network = the destination can't be bound to this
     // container, so the token is never sent and the start fails.
     const dialNetwork = term?.name ?? SHARED_NETWORK;
@@ -1172,7 +1173,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     appId:      string;
     port:       number;
     hostname:   string;
-    pid:        number;
+    pid:        number | null;
     tokenNonce?: string;
     ownerLabel?: string;
     address?:   string;
@@ -1203,7 +1204,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
       return null;
     }
     const names = psOut.split('\n').map((l) => l.trim()).filter(Boolean);
-    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
+    const out: Array<{ instanceId: string; appId: string; port: number; hostname: string; pid: number | null; tokenNonce?: string; ownerLabel?: string; address?: string; addresses?: string[]; dialByAddress?: boolean; lifecycleToken?: string; preview?: string; user?: string; sessionUser?: string }> = [];
     for (const name of names) {
       if (!name.startsWith('aura-')) continue;
       // Skip aura-shell itself — it's not an app instance, just the
@@ -1251,7 +1252,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
         appId,
         port,
         hostname: name,
-        pid: inspect.State?.Pid ?? 0,
+        pid: inspect.State?.Pid || null,
         tokenNonce: inspect.Config?.Labels?.['aura.token.nonce'],
         ownerLabel: inspect.Config?.Labels?.[OWNER_LABEL],
         // The survivor's own address and lifecycle secret, read from the very
@@ -1282,7 +1283,7 @@ export class ContainerRunner implements SandboxRunner, ContainerMountBackend, Co
     appId:      string;
     port:       number;
     hostname:   string;
-    pid:        number;
+    pid:        number | null;
     address?:   string;
     addresses?: string[];
     dialByAddress?: boolean;

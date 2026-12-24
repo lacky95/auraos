@@ -103,7 +103,7 @@ test('CR: cap status: tools applied per instance by its runtime; unsupported whe
 // ── PR: the PRoot module ───────────────────────────────────────────────────
 
 const PROOT_CAPS = (s) => ProotRunner.prototype.capabilities.call({}, s);
-const prootStub = () => ({ capabilities: PROOT_CAPS, getHost: () => null, getPort: () => null, provisionToolsDir: () => '/t' });
+const prootStub = () => ({ capabilities: PROOT_CAPS, getHost: () => null, getPort: () => null, getActivePids: () => [], provisionToolsDir: () => '/t' });
 
 test('PR: placement-aware capabilities; pool refused clearly (no fallback to master); only the tools group', () => {
   const m = prootRuntime(prootStub(), { baseRootfs: ROOTFS, env: { AURA_USE_PROOT: 'true' }, exists: () => true });

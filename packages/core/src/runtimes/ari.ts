@@ -68,7 +68,9 @@ export interface RuntimeHealthCheck { id: string; ok: boolean; detail?: string }
 /**
  * Where to dial an instance (D88: an object, so a replica list can be added
  * later without breaking callers; no replica field now). For dialing only,
- * never an identity (D89: identity is the workload token).
+ * never an identity (D89: identity is the workload token). The authority for
+ * reaching a workload: the kernel dials, probes and routes through it, never
+ * through `SpawnSpec.port` or a pid.
  */
 export interface RuntimeEndpoint { host: string; port: number; address?: string }
 
@@ -89,6 +91,12 @@ export interface WorkloadToken { token: string; nonce: string }
 export interface SpawnSpec extends SpawnContext {
   instanceId: string;
   appId: string;
+  /**
+   * A port the kernel reserved for this start (its allocator, 4001-4999, or
+   * the manifest's `serverPort`). A runtime that needs one listens on it; one
+   * that does not may ignore it. Nothing in the kernel dials it: where the
+   * instance is reached is `endpoint()`.
+   */
   port: number;
   manifest: AppManifest;
   /** The user the instance is for; absent for warm-pool members. */
@@ -148,14 +156,27 @@ export interface AuraRuntime {
   applySettings?(next: RuntimeSettings, prev: RuntimeSettings): Promise<{ affectsRunning: boolean }>;
   health(settings: RuntimeSettings): RuntimeHealth;
 
-  // Instances.
+  // Instances. Required: spawn, stop, forceKill, isRunning, onExit, endpoint.
+  // Liveness is `isRunning` and `onExit`, reachability is `endpoint`; nothing
+  // in the kernel relies on a pid or on `SpawnSpec.port` for either.
+  /**
+   * Resolves once the workload is started. `pid` is informational and
+   * optional: the workload's root process in the runtime's own process space
+   * (shown when present), or null when the runtime has none to report.
+   */
   spawn(spec: SpawnSpec): Promise<{ pid: number | null }>;
   stop(instanceId: string): Promise<void>;
   forceKill(instanceId: string): boolean;
   isRunning(instanceId: string): boolean;
   endpoint(instanceId: string): RuntimeEndpoint | null;
   onExit(instanceId: string, cb: (exit: RuntimeExit) => void): void;
-  activePids(): number[];
+  /**
+   * The runtime's processes in the kernel's own process space (in-flight
+   * spawns, build clients), which no orphan scan may take for squatters.
+   * Optional; required with the `orphans` group (refused at registration
+   * without it).
+   */
+  activePids?(): number[];
 
   // Optional, gated by capabilities.
   exec?(instanceId: string, argv: string[], opts?: { env?: Record<string, string>; timeoutMs?: number }): Promise<{ stdout: string; stderr: string }>;
@@ -302,7 +323,12 @@ export function operationResult(
 export interface RuntimeSurvivor {
   instanceId: string;
   appId: string;
-  port: number;
+  /**
+   * Informational and optional: the port the survivor was started on, when
+   * the runtime has one (the kernel keeps it out of its allocator). The kernel
+   * reaches the adopted instance through `endpoint()`.
+   */
+  port?: number;
   /** Opaque: meaningful to its runtime only. */
   ref: string;
   /** D89: the workload token's nonce; absent on workloads from before tokens (never adopted). */
@@ -319,7 +345,10 @@ export interface RuntimeSurvivor {
 export interface RuntimeAdoption {
   /** Every survivor; null when the scan failed (unknown, not absent: nothing is reaped). */
   list(): Promise<RuntimeSurvivor[] | null>;
-  /** Takes a listed survivor back under the runtime's bookkeeping (exit watch, lifecycle). */
+  /**
+   * Takes a listed survivor back under the runtime's bookkeeping (exit watch,
+   * lifecycle). `pid`: informational and optional, as for `spawn`.
+   */
   adopt(instanceId: string): { pid: number | null };
   /** The lifecycle checks again for an adopted instance (reported only). */
   measure(instanceId: string): Promise<LifecycleStatus | null>;
@@ -331,9 +360,11 @@ export interface RuntimeAdoption {
 export interface RuntimeOrphanProcess { pid: number; appId: string; cmdline: string }
 /**
  * Squatters (5b-2 D-#11): app processes in the runtime's process space that
- * no tracked process reaches (the kernel's instance records plus every
- * runtime's in-flight processes). Present on a runtime whose workloads run in
- * the kernel's own process space; reported only: the kernel decides the kill.
+ * no tracked process reaches (the pids of this runtime's own instances plus
+ * every runtime's `activePids`). Present on a runtime whose workloads run in
+ * the kernel's own process space, and only with `activePids` (its in-flight
+ * processes must never look like squatters); reported only: the kernel
+ * decides the kill.
  */
 export interface RuntimeOrphans {
   scan(tracked: ReadonlySet<number>): { all: RuntimeOrphanProcess[]; squatters: RuntimeOrphanProcess[] };
@@ -572,6 +603,16 @@ export function groupMismatch(module: Pick<RuntimeModule, RuntimeGroupName>, fea
 }
 
 /**
+ * Why a module's `orphans` group cannot be used safely, or null: a scan of
+ * the kernel's process space needs the runtime's own in-flight processes
+ * (`activePids`), or it would take a starting instance for a squatter.
+ */
+export function orphansMismatch(module: Pick<RuntimeModule, 'orphans'> & { runner?: Pick<SandboxRunner, 'getActivePids'> }): string | null {
+  if (module.orphans === undefined) return null;
+  return typeof module.runner?.getActivePids === 'function' ? null : 'group orphans is present but its runner reports no active pids (getActivePids)';
+}
+
+/**
  * A runtime module as the registry holds it in this release: the contract's
  * descriptor, capabilities, health, endpoint and lifecycle hooks, over
  * today's `SandboxRunner` for the instance operations (5b CR/PR move the
@@ -592,7 +633,7 @@ export interface RuntimeModule extends Pick<AuraRuntime,
   readonly tools?: RuntimeTools;
   readonly endpoints?: RuntimeEndpoints;
   readonly build?: RuntimeBuild;
-  /** Orphan app processes in the runtime's process space (no feature of its own; D-#11). */
+  /** Orphan app processes in the runtime's process space (no feature of its own; D-#11). Needs `runner.getActivePids` (`orphansMismatch`). */
   readonly orphans?: RuntimeOrphans;
   /**
    * An instance's own output as its runtime keeps it (5b-2 D-X). Absent: the

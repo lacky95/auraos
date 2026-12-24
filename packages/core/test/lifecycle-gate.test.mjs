@@ -150,7 +150,7 @@ test('inspectSpawned binds to the created container: its pid and its own address
   assert.equal(calls[0].at(-1), 'abc123', 'inspected by the id docker run returned, not the name');
   assert.deepEqual(inspectSpawned('x', () => '7 {"bridge":{"IPAddress":"172.17.0.2"}}'), { pid: 7, address: null, addresses: ['172.17.0.2'] });
   assert.deepEqual(inspectSpawned('x', () => '7 {"aura-net":{"IPAddress":""}}'), { pid: 7, address: null, addresses: [] });
-  assert.deepEqual(inspectSpawned('x', () => { throw new Error('gone'); }), { pid: 0, address: null, addresses: [] });
+  assert.deepEqual(inspectSpawned('x', () => { throw new Error('gone'); }), { pid: null, address: null, addresses: [] });
 });
 
 test('inspectSpawned binds a System Terminal to its private network (D58)', () => {
