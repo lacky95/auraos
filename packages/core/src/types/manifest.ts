@@ -92,7 +92,16 @@ export const BUILTIN_PERMISSIONS = [
    */
   'credentials.request',
   'system.clipboard',
-  'system.overlay',
+  /**
+   * Open free-flight activities (flights): floating windows above every
+   * workspace that can perch on a screen edge (`presentation: 'flight'`,
+   * `osClient.flight.open`, the window's take-off button). Privileged:
+   * declaring it only requests it; it takes effect once the owner grants it
+   * (`aura grant notif-perms <app> shell.flight` or Settings, Notifications
+   * & access). ENFORCED. Was `system.overlay`, which is still read as this
+   * name for one release (`LEGACY_MANIFEST_PERMISSIONS`, owner 2026-12-23).
+   */
+  'shell.flight',
   'system.theme.broadcast',
   'ipc.broadcast',
   /**
@@ -157,6 +166,36 @@ export const RESERVED_PERMISSION_NAMESPACES: readonly string[] = Object.freeze([
 
 export const PermissionSchema = z.string();
 export type Permission = z.infer<typeof PermissionSchema>;
+
+/**
+ * Renamed manifest permissions: old name to current name (owner,
+ * 2026-12-23: `system.overlay` became `shell.flight`). A manifest that still
+ * declares an old name is read with the current one (`permissions` below;
+ * AppRegistry warns once per app), and GrantStore accepts and migrates the
+ * old name too (`LEGACY_PERMISSION_ALIASES`). There is one definition, the
+ * current name; the old one is an input alias only.
+ * Remove `system.overlay` here in the release after the one that ships the rename.
+ */
+export const LEGACY_MANIFEST_PERMISSIONS: Readonly<Record<string, string>> = Object.freeze({
+  'system.overlay': 'shell.flight',
+});
+
+/** A manifest's permissions[] with every old name replaced by its current one (deduplicated, order kept). */
+export function normalizeManifestPermissions<T>(raw: T): T | string[] {
+  if (!Array.isArray(raw)) return raw;
+  const out: string[] = [];
+  for (const p of raw) {
+    const name = typeof p === 'string' ? LEGACY_MANIFEST_PERMISSIONS[p] ?? p : p;
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
+}
+
+/** The old permission names a raw manifest still declares (for the deprecation warning). */
+export function legacyManifestPermissions(raw: unknown): string[] {
+  const perms = (raw as { permissions?: unknown } | null)?.permissions;
+  return Array.isArray(perms) ? perms.filter((p): p is string => typeof p === 'string' && p in LEGACY_MANIFEST_PERMISSIONS) : [];
+}
 
 const DataProviderEntrySchema = z.object({
   /** Path served by the app's Astro server, e.g. "/api/data/settings". Must start with /api/data/ . */
@@ -550,7 +589,7 @@ export const AppManifestSchema = z.object({
      */
     exposeAllPaths:       z.boolean().optional(),
   }).optional(),
-  permissions: z.array(PermissionSchema).default([]),
+  permissions: z.preprocess(normalizeManifestPermissions, z.array(PermissionSchema)).default([]),
   tools: z.array(z.string()).default([]),
   /**
    * The app contract this app was built for (D48, `AURA_CONTRACT` in the SDK
@@ -688,8 +727,9 @@ export const AppManifestSchema = z.object({
   }).default({}),
   /**
    * Free-flight activities (`presentation: 'flight'`). Opening one needs the
-   * `system.overlay` permission. `maxPerApp` caps live flights across all
-   * instances of the app; sizes are the defaults for a flight that names none.
+   * `shell.flight` permission, declared and granted by the owner. `maxPerApp`
+   * caps live flights across all instances of the app; sizes are the
+   * defaults for a flight that names none.
    */
   flight: z.object({
     maxPerApp: z.number().int().min(1).max(8).default(1),

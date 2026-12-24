@@ -28,7 +28,7 @@ import { bearerToken, type CallerPrincipal } from '../access/identify.ts';
 import { shellOwner } from '../appHostHandoff.ts';
 import { adminDisplay, isRiskyPermission, isRiskyTool } from './display.ts';
 import {
-  actionGate, json, liveApprovalDeps, presentedApproval, requesterSummary, type ApprovalServiceDeps,
+  actionGate, json, liveApprovalDeps, presentedApproval, presentedPurpose, requesterSummary, type ApprovalServiceDeps,
 } from './service.ts';
 
 /** The owner's management actions, and opening an app's source (Track P, same flow). */
@@ -120,7 +120,7 @@ export async function ownerAction(
 async function approvedRequest(
   deps: ApprovalServiceDeps, principal: AccessPrincipal, request: Request, req: AdminRequest,
 ): Promise<OwnerActor | Response> {
-  const gate = actionGate(deps, principal, { approvalId: presentedApproval(request) });
+  const gate = actionGate(deps, principal, { approvalId: presentedApproval(request), purpose: presentedPurpose(request) });
   if (await gate.allows(req.action, req.payload)) {
     const record = gate.consumed();
     const decided = record?.decidedBy;

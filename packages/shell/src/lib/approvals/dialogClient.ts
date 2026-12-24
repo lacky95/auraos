@@ -6,8 +6,9 @@
  * An app learns only the outcome. `aura.user.confirm.result` carries
  * `{confirmed, approvalId?}` (D49): no password, no reason for a no, so a
  * wrong password and a cancel look the same. The one exception is the
- * owner's own words typed with a Deny (D102 denial feedback): they are the
- * owner's deliberate message to the requester and grant nothing.
+ * owner's own words typed with a Deny (D102 denial feedback) or an Approve
+ * (owner, 2026-12-23): they are the owner's deliberate message to the
+ * requester and grant nothing.
  *
  * D112: an approval whose display has `choices` (an `interface.grant`) shows
  * one checkbox per requested item, all ticked (untick only, never add), and
@@ -58,8 +59,9 @@ export type ApprovalOutcome = 'approved' | 'denied' | 'expired' | 'cancelled' | 
 /**
  * The dialog guards (5.10 "No accidental approval"; owner, 2026-11-29), from
  * the moment a request is shown and again for every new request: for
- * KEYBOARD_GUARD_MS every key is ignored (Enter, Space, typing into its
- * fields, Esc), and for POINTER_GUARD_MS clicks and taps on its buttons.
+ * KEYBOARD_GUARD_MS no key decides it (Enter, Esc, Space on a button; typing
+ * into its fields works at once, owner 2026-12-23), and for POINTER_GUARD_MS
+ * clicks and taps on its buttons.
  * Approve takes a click or tap once the pointer guard is over (owner,
  * 2026-11-29), a key only once the keyboard guard is over; its label counts
  * the keyboard guard down. Someone still typing elsewhere can't answer a
@@ -192,14 +194,14 @@ export function outcomeOf(state: string | undefined): ApprovalOutcome | null {
 /** The one answer to an app's `aura.approval.request` or `aura.user.confirm.request`. */
 export function approvalReply(kind: ApprovalWaiterKind, requestId: unknown, approvalId: string, outcome: ApprovalOutcome, feedback?: string) {
   const rid = typeof requestId === 'string' ? requestId : '';
-  const words = outcome === 'denied' && feedback ? { feedback } : {};
+  const words = (outcome === 'denied' || outcome === 'approved') && feedback ? { feedback } : {};
   if (kind === 'confirm') {
     return outcome === 'approved'
-      ? { type: 'aura.user.confirm.result' as const, requestId: rid, confirmed: true, approvalId }
+      ? { type: 'aura.user.confirm.result' as const, requestId: rid, confirmed: true, approvalId, ...words }
       : { type: 'aura.user.confirm.result' as const, requestId: rid, confirmed: false, ...words };
   }
   return outcome === 'approved'
-    ? { type: 'aura.approval.result' as const, requestId: rid, approvalId, ok: true }
+    ? { type: 'aura.approval.result' as const, requestId: rid, approvalId, ok: true, ...words }
     : { type: 'aura.approval.result' as const, requestId: rid, approvalId, ok: false, error: outcome, ...words };
 }
 

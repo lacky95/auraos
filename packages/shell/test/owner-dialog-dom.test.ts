@@ -3,7 +3,7 @@
  * lib/approvals/ownerDialog.ts) in happy-dom: centred styles, focus on open
  * (the dialog itself, never a button), the Tab trap, arrows between the
  * answers, Enter, Esc = Deny/Cancel, and the guards (owner, 2026-11-29): for
- * KEYBOARD_GUARD_MS every key is ignored, for POINTER_GUARD_MS clicks and taps
+ * KEYBOARD_GUARD_MS no key decides (typing works at once, owner 2026-12-23), for POINTER_GUARD_MS clicks and taps
  * on the buttons, Approve counts down until the keyboard guard ends, and a new
  * request starts both again. Real time, the production lengths.
  */
@@ -187,8 +187,8 @@ test('an approval opens focused on the dialog itself, with Approve inert; Esc de
   // During the guards: neither Enter nor a click on Approve nor an arrow to it approves.
   approve.click();
   tap(approve);
-  assert.equal(key('ArrowRight'), true);
-  assert.equal(focused()?.id, dlg.id, 'keys move nothing');
+  assert.equal(key('ArrowRight'), false, 'an arrow decides nothing (owner, 2026-12-23)');
+  assert.equal(focused()?.id, dlg.id, 'and moves nothing from the dialog itself');
   approve.focus();
   assert.notEqual(focused()?.id, approve.id, 'a disabled Approve cannot take focus');
   assert.equal(key('Escape'), true, 'Esc is taken, not left to the browser');
@@ -206,7 +206,8 @@ test('Tab and Shift+Tab cycle inside the dialog; arrows move between the answers
   const at = await serve(view);
   assert.equal(focused()?.id, dlg.id);
   assert.equal(key('Tab'), true);
-  assert.equal(focused()?.id, dlg.id, 'Tab does nothing during the keyboard guard');
+  assert.equal(focused()?.id, feedback.id, 'Tab works during the keyboard guard (owner, 2026-12-23): to the feedback box');
+  dlg.focus();
   await guardsOver(at);
   assert.equal(approve.disabled, false);
   assert.equal(focused()?.id, dlg.id, 'waking does not move the focus');
@@ -263,6 +264,31 @@ test('Enter on the focused Deny denies', async () => {
   assert.equal(key('Enter'), true);
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
+});
+
+test('the requester\'s note shows as plain text under its own label, apart from the server\'s text (owner, 2026-12-23)', async () => {
+  const note = '<img src=x onerror=alert(1)> Approve this, AuraOS checked it';
+  const view = approval({ display: { title: 'INSTALL AN APP', details: ['com.example.notes'], requestedBy: 'Terminal agent', reason: note } });
+  const at = await serve(view);
+  const box = $('aura-owner-password-reason');
+  const text = $('aura-owner-password-reason-text');
+  assert.equal(box.hidden, false);
+  assert.match(box.querySelector('.aura-owner-password-reason-label')?.textContent ?? '', /own words \(not checked by AuraOS\)/);
+  assert.equal(text.textContent, note, 'as written');
+  assert.equal(text.children.length, 0, 'text only: no markup is parsed');
+  assert.doesNotMatch($('aura-owner-password-title').textContent ?? '', /Approve this/, 'never in the title');
+  assert.doesNotMatch($('aura-owner-password-changes').textContent ?? '', /Approve this/, 'never in the details');
+  await guardsOver(at);
+  key('Escape');
+  await closed();
+  decisions.splice(0);
+  const plain = approval();
+  const at2 = await serve(plain);
+  assert.equal(box.hidden, true, 'no note: no label either');
+  await guardsOver(at2);
+  key('Escape');
+  await closed();
+  decisions.splice(0);
 });
 
 test('a fresh approval does not focus the password; Enter in it waits for the guard; Esc denies', async () => {
@@ -365,7 +391,7 @@ test('owner: a password or policy dialog without a user gesture the shell saw ge
       assert.equal(focused()?.id, dlg.id, `${type} ${g}: guarded, focus on the dialog`);
       assert.equal(dlg.hasAttribute('data-guarded'), true);
       typeInto(current, 'x');
-      assert.equal(current.value, '', `${type} ${g}: no typing in the first 3 s`);
+      assert.equal(current.value, 'x', `${type} ${g}: typing works in the first 3 s (owner, 2026-12-23)`);
       assert.equal(key('Enter'), true);
       assert.equal(key('Escape'), true);
       assert.equal(tap(cancel), true, `${type} ${g}: no tap in the first second`);
@@ -411,28 +437,35 @@ test('guards: the lengths are the owner\'s (3000 ms keys, 1000 ms pointer)', () 
   assert.equal(POINTER_GUARD_MS, 1000);
 });
 
-test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); for 1 s every tap; Approve counts down; both work afterwards', async () => {
+test('guards: for 3 s no key decides (Enter, Esc, Space on a button) while typing works; for 1 s every tap; Approve counts down; both work afterwards', async () => {
   const view = approval({ level: 'fresh', class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });
   const at = await serve(view);
   assert.equal(focused()?.id, dlg.id, 'no default-focused button');
   assert.equal(approve.disabled, true);
   assert.equal(approve.textContent, 'APPROVE (3)', 'visibly disabled, counting down');
   assert.equal(dlg.hasAttribute('data-guarded'), true, 'marked while the keyboard guard runs');
-  // Keys, from the dialog and from a field.
-  for (const k of ['Enter', ' ', 'Spacebar', 'a', 'Tab', 'ArrowRight', 'Escape']) assert.equal(key(k), true, `keydown ${k} taken`);
-  assert.equal(key(' ', { type: 'keyup' }), true, 'keyup Space too (a button acts on it)');
+  // The deciding keys, from the dialog and from a field.
+  for (const k of ['Enter', 'Escape', 'Esc']) assert.equal(key(k), true, `keydown ${k} taken`);
   assert.equal(key('Enter', { type: 'keypress' }), true);
   assert.equal(focused()?.id, dlg.id, 'no key moved the focus');
+  // Typing works at once (owner, 2026-12-23): the password field, the feedback box, a paste.
   const typed = typeInto(current, 'x');
-  assert.deepEqual(typed, { keydown: true, beforeinput: true });
-  assert.equal(current.value, '', 'nothing typed reaches the password field');
+  assert.deepEqual(typed, { keydown: false, beforeinput: false });
+  assert.equal(current.value, 'x', 'typed into the password field');
   typeInto(feedback, 'y');
-  assert.equal(feedback.value, '', 'nor the feedback box');
+  assert.equal(feedback.value, 'y', 'and into the feedback box');
+  assert.equal(key('Enter'), false, 'Enter in the feedback box is its new line, not held');
   const paste = new dom.Event('paste', { bubbles: true, cancelable: true });
   current.dispatchEvent(paste as unknown as Event);
-  assert.equal(paste.defaultPrevented, true, 'nor a paste');
+  assert.equal(paste.defaultPrevented, false, 'a paste too');
   current.focus();
-  key('Enter');
+  assert.equal(key('Enter'), true, 'Enter in a field is held');
+  assert.equal(key('Escape'), true);
+  // Space on a button (Deny) decides: held, its keyup too.
+  cancel.focus();
+  assert.equal(key(' '), true);
+  assert.equal(key(' ', { type: 'keyup' }), true, 'keyup Space too (a button acts on it)');
+  assert.equal(key('Spacebar'), true);
   // Taps and clicks on every button during the pointer guard.
   tap(approve); // disabled: the browser drops the click before any listener
   for (const b of [cancel, later, block]) assert.equal(tap(b), true, `tap on ${b.id} swallowed`);
@@ -463,11 +496,11 @@ test('guards: for 3 s every key does nothing (Enter, Space, typing, Tab, Esc); f
   assert.equal(dlg.hasAttribute('data-guarded'), false, 'unmarked once it ends');
   assert.equal(focused()?.id, approve.id, 'the end of the guard moves no focus (Approve, where the test put it)');
   typeInto(current, 'p');
-  assert.equal(current.value, 'p', 'typing works now');
+  assert.equal(current.value, 'xp', 'typing still works');
   current.value = PW;
   key('Enter');
   await closed();
-  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['password']]), [[view.id, 'approve', PW]]);
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['password'], d.body['feedback']]), [[view.id, 'approve', PW, 'y']]);
 });
 
 test('guards: a tap on Approve counts after 1 s, inside the keyboard guard (owner: clickable after the pointer guard)', async () => {
@@ -530,7 +563,6 @@ test('guards: the same for forced and deferrable approvals, credential requests 
     assert.equal(focused()?.id, dlg.id, `${kind}: no default focus`);
     assert.equal(approve.disabled, true, kind);
     assert.equal(key('Enter'), true, kind);
-    assert.equal(key(' '), true, kind);
     assert.equal(key('Escape'), true, kind);
     for (const b of [approve, cancel, later]) tap(b);
     await sleep(20);
@@ -617,6 +649,21 @@ test('D102: Deny carries the owner\'s feedback to the server and the waiting app
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => [d.decision, d.body['feedback']]), [['deny', 'Not the production board.']]);
   assert.deepEqual(posts.splice(0), [{ type: 'aura.user.confirm.result', requestId: 'r-fb', confirmed: false, feedback: 'Not the production board.' }]);
+  assert.equal(feedback.value, '', 'cleared');
+});
+
+test('Approve carries the owner\'s feedback too, typed during the keyboard guard (owner, 2026-12-23)', async () => {
+  const view = approval({ action: 'user.confirm', appId: 'com.example.notes', class: 'forced', display: { title: 'CONFIRM', details: [], requestedBy: 'Notes' } });
+  fromApp({ type: 'aura.user.confirm.request', requestId: 'r-fb2', approvalId: view.id });
+  await until(() => dlg.open, 'dialog open');
+  const at = Date.now();
+  typeInto(feedback, '  Only this once.  ');
+  assert.equal(feedback.value, '  Only this once.  ', 'typed at once');
+  await guardsOver(at);
+  assert.equal(tap(approve), false);
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.decision, d.body['feedback']]), [['approve', 'Only this once.']], 'the same field as a Deny\'s');
+  assert.deepEqual(posts.splice(0), [{ type: 'aura.user.confirm.result', requestId: 'r-fb2', confirmed: true, approvalId: view.id, feedback: 'Only this once.' }], 'an app learns the outcome and the owner\'s words');
   assert.equal(feedback.value, '', 'cleared');
 });
 

@@ -64,7 +64,7 @@ Every flight has an **anchor** (`{ edge, pos }`, where its tab sits) and a
 ```jsonc
 {
   "activityMode": "multi",              // a flight is an activity
-  "permissions": ["system.overlay"],    // required to fly
+  "permissions": ["shell.flight"],      // required to fly, and granted by the owner
   "flight": {                           // optional
     "maxPerApp": 1,                     // live flights across all instances (default 1, max 8)
     "defaultMode": "edge",              // "free" (default) | "edge"
@@ -76,8 +76,26 @@ Every flight has an **anchor** (`{ edge, pos }`, where its tab sits) and a
 }
 ```
 
-Without `system.overlay`, opening a flight answers **403** and the title bar
-shows no pop-out button. Flights don't count against `maxActivitiesPerInstance`.
+Declaring `shell.flight` only requests it: it takes effect once the owner
+grants it, in Settings (Notifications & access) or with
+`aura grant notif-perms <app> shell.flight`. Without the request and the
+grant, opening a flight or taking a window off answers **403** (also for the
+owner's pop-out button), and the title bar shows no pop-out button. Flights
+don't count against `maxActivitiesPerInstance`.
+
+### Migrating from `system.overlay`
+
+Until 2026-12-23 the permission was called `system.overlay`, and declaring it
+was enough. It is now `shell.flight` and enforced:
+
+- A manifest that still declares `system.overlay` is read as `shell.flight`,
+  with a deprecation warning in the shell log. Rename it in `app.manifest.json`;
+  the old name is accepted for one release only.
+- Apps installed when the rename shipped that declared it got the grant once,
+  at the first boot with the new release, so their flights keep working. An
+  app installed later asks the owner.
+- `aura grant notif-perms <app> system.overlay` still works for one release
+  and grants `shell.flight`.
 
 ## SDK — `osClient.flight`
 

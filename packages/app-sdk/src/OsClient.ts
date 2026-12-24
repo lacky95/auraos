@@ -107,7 +107,7 @@ export class OsClient {
   /**
    * Free-flight activities — small floating popups of your app above every
    * workspace that can perch on a screen edge as a tab. Needs
-   * `system.overlay`. See ./flight.ts.
+   * `shell.flight`, granted by the owner. See ./flight.ts.
    */
   readonly flight: FlightApi;
   /**

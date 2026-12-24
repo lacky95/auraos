@@ -448,6 +448,50 @@ test('guard hasPermission (target) → ports and mounts need the target app\'s p
   assert.equal(await gate('enforce', inst('com.aura.terminal', 'com.aura.terminal-1', { userId: 'default' }), host), 'pass');
 });
 
+test('guard shell.flight (target) → a take-off or a flight open needs the app\'s owner grant, from anyone, in every mode (owner 2026-12-23)', async () => {
+  // com.acme.notes requests shell.flight and holds the owner's grant; com.other.app only requests it; com.aura.terminal neither.
+  const flightDeclared: Record<string, string[]> = { ...declared, 'com.acme.notes': ['shell.flight'], 'com.other.app': ['shell.flight'] };
+  const flightAuthz = new Authorizer({
+    grants: { get: async (s: { kind: string; id: string }, p: string) => (s.kind === 'app' && s.id === 'com.acme.notes' && p === 'shell.flight'
+      ? { subject: s, permission: p, scope: { kind: 'os' }, appScope: 'user', installationId: 'inst-1', grantedAt: 1, grantedBy: { kind: 'system' } }
+      : null) } as never,
+    declared: (id: string) => flightDeclared[id],
+    appBinding: async (id: string) => ({ scope: scopes[id], installationId: scopes[id] ? 'inst-1' : null }),
+  });
+  const activities: Record<string, { activityId: string; appId: string; parentInstanceId: string }> = {
+    'com.acme.notes-1#a1': { activityId: 'com.acme.notes-1#a1', appId: 'com.acme.notes', parentInstanceId: 'com.acme.notes-1' },
+    'com.other.app-1#a1': { activityId: 'com.other.app-1#a1', appId: 'com.other.app', parentInstanceId: 'com.other.app-1' },
+  };
+  const flightMgr = { ...mgr, getActivity: (id: string) => activities[id] } as unknown as ObserverManager;
+  const fgate = async (mode: string, principal: AccessPrincipal, call: Call): Promise<string> => {
+    const via: AccessVia = principal.kind === 'user' ? 'login-session' : 'instance-token';
+    const r = await accessGate(ctx(call), { ...deps(mode, { principal, via }), authorizer: flightAuthz, mgr: () => flightMgr });
+    if (!r.refused) return 'pass';
+    return `${r.refused.status} ${(await r.refused.json() as { error: string }).error}`;
+  };
+  const takeoff = (a: string, action = 'takeoff') => ({
+    method: 'POST', path: `/api/activities/${encodeURIComponent(a)}/flight/${action}`, route: '/api/activities/[activityId]/flight/[action]',
+    params: { activityId: encodeURIComponent(a), action }, body: {},
+  });
+  const open = (id: string, presentation?: string) => ({
+    method: 'POST', path: `/api/instances/${id}/activities`, route: '/api/instances/[instanceId]/activities',
+    params: { instanceId: id }, body: presentation ? { presentation } : {},
+  });
+  for (const mode of MODES) {
+    // Granted: the app itself and the owner's take-off button.
+    assert.equal(await fgate(mode, inst('com.acme.notes'), takeoff('com.acme.notes-1#a1')), 'pass', `${mode} granted app`);
+    assert.equal(await fgate(mode, owner, takeoff('com.acme.notes-1#a1')), 'pass', `${mode} owner, granted app`);
+    assert.equal(await fgate(mode, inst('com.acme.notes'), open('com.acme.notes-1', 'flight')), 'pass', `${mode} granted open`);
+    // Requested but not granted: declaring it is not enough, for the app and for the owner's button.
+    assert.equal(await fgate(mode, inst('com.other.app'), takeoff('com.other.app-1#a1')), '403 access-denied', `${mode} requested only`);
+    assert.equal(await fgate(mode, owner, takeoff('com.other.app-1#a1')), '403 access-denied', `${mode} owner, ungranted app`);
+    assert.equal(await fgate(mode, inst('com.other.app'), open('com.other.app-1', 'flight')), '403 access-denied', `${mode} ungranted open`);
+    // Not a flight: a plain window and the other transitions are unchanged.
+    assert.equal(await fgate(mode, inst('com.other.app'), open('com.other.app-1')), 'pass', `${mode} a window needs nothing`);
+    assert.equal(await fgate(mode, inst('com.other.app'), takeoff('com.other.app-1#a1', 'land')), 'pass', `${mode} landing`);
+  }
+});
+
 test('guard Referer trust (kv) → the KV checks apply to verified app callers in every mode; anyone else is the old `system`', async () => {
   const kv = (p: string, method = 'GET') => ({ method, path: `/api/kv/${p}`, route: '/api/kv/[...path]', params: { path: p }, ...(method === 'PUT' ? { body: { value: 1 } } : {}) });
   for (const mode of NON_ENFORCE) {

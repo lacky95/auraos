@@ -59,7 +59,7 @@ import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { HomeDeniedError, type HomeResolver, type ResolvedHome } from '../homes/types.js';
 import { kernelHomeResolver } from '../homes/HomeResolver.js';
 import { TERMINAL_SESSION_APPS } from '../homes/plan.js';
-import { appJumpPermission } from '../auth/GrantStore.js';
+import { FLIGHT_PERMISSION, appGrantCounts, appJumpPermission } from '../auth/GrantStore.js';
 import {
   APP_ROOT_EXECUTION_OPTION, RootExecutionError, executionConfigOf, executionDecision, type AppRootExecutionPolicy, type ExecutionApproval,
 } from '../identity/execution.js';
@@ -1088,6 +1088,51 @@ export class AppManager {
   }
 
   /**
+   * Owner 2026-12-23, in kernel init after the grant installation migration:
+   * `system.overlay` was declared but never checked; `shell.flight` replaces
+   * it and only counts once the owner grants it. Every app installed now that
+   * requests it (either name: the manifest schema reads the old one as the
+   * new one) gets the grant once, pinned to its installation, audited
+   * `grant.migrated`, so the flights that work today keep working. Later
+   * installs ask the owner. Stored grants of the old name were renamed by
+   * GrantStore `migrateLegacy` (auth services). Idempotent (GrantStore
+   * `grantOnce`); never fatal: until it ran, those apps open no flight, and
+   * the next boot retries. Waits for the App Host migration (installations).
+   */
+  private async migrateFlightGrants(): Promise<void> {
+    if (!this.appHostsReady) {
+      console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration waits for the App Host migration: apps that request it open no flight until it ran`);
+      return;
+    }
+    try {
+      const auth = this.auth();
+      const apps: Array<{ appId: string; appScope: string; installationId: string }> = [];
+      for (const m of this.registry.getAll()) {
+        if (!m.permissions.includes(FLIGHT_PERMISSION)) continue;
+        const appScope = this.registry.getScopeId(m.id) ?? m.scopeId;
+        const installationId = await this.installationIdOf(m.id, appScope);
+        if (!installationId) {
+          // Nothing to pin a grant to (S1): this app asks the owner like a later install.
+          console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration: ${m.id} has no installation in scope ${appScope}; the owner grants it later`);
+          continue;
+        }
+        apps.push({ appId: m.id, appScope: String(appScope), installationId });
+      }
+      const r = await auth.grants.grantOnce('shell.flight-2026-12-23', FLIGHT_PERMISSION, apps);
+      for (const g of r.granted) {
+        const message = `granted ${FLIGHT_PERMISSION} to ${g.appId} (it requested flights when they became a grant), pinned to installation ${g.installationId}`;
+        console.log(`[AppManager] ${message}`);
+        await auth.audit.record({
+          by: { kind: 'system' }, action: 'grant.migrated', target: `app:${g.appId}`,
+          detail: { subject: `app:${g.appId}`, permission: FLIGHT_PERMISSION, appScope: g.appScope, installationId: g.installationId, message },
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
    * Stream C (Q7), in kernel init after the runtime migration (D78): the
    * Context migration (context/migratePhase5.ts: continuity grants, owner
    * keys to the owner's vault, a report). Idempotent; never fatal: on an
@@ -1836,6 +1881,8 @@ export class AppManager {
     await this.migrateAppHosts();
     // S1: app grants pinned to their installation, before the Context migration grants more.
     await this.migrateGrantInstallations();
+    // Owner 2026-12-23: shell.flight becomes a grant; apps that declared it keep it. Before any restore or start.
+    await this.migrateFlightGrants();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
     await this.migrateRuntimes();
     // Stream C (Q7): before any start, so the first spawn already gets only granted keys.
@@ -3660,7 +3707,7 @@ export class AppManager {
     // after an OS restart. Flights have their own cap and don't count
     // against maxActivitiesPerInstance (an app's popup is not a window).
     const flightReq = opts?.flight ?? (opts?.restore?.presentation === 'flight' ? opts.restore.flight ?? {} : undefined);
-    if (flightReq) this.assertMayFly(inst.appId, manifest);
+    if (flightReq) await this.assertMayFly(inst.appId, manifest);
     if (
       !flightReq &&
       manifest.maxActivitiesPerInstance > 0 &&
@@ -3909,10 +3956,27 @@ export class AppManager {
 
   // ─── Free-flight activities ───────────────────────────────────────────
 
-  /** Throws unless the app declares `system.overlay` and is below its flight cap. */
-  private assertMayFly(appId: string, manifest: AppManifest, except?: string): void {
-    if (!manifest.permissions.includes('system.overlay')) {
-      throw new Error(`App ${appId} may not open flights (needs the system.overlay permission)`);
+  /**
+   * Whether the app holds `shell.flight` (owner, 2026-12-23): it requests it
+   * in its manifest (PermissionManager, ENFORCED) AND the owner granted it to
+   * this installation (GrantStore, as the Authorizer decides a privileged
+   * permission). Declaring it alone opens nothing.
+   */
+  async mayFly(appId: string): Promise<boolean> {
+    if (!this.permissions.hasPermission(appId, FLIGHT_PERMISSION)) return false;
+    try {
+      const g = await this.auth().grants.get({ kind: 'app', id: appId }, FLIGHT_PERMISSION);
+      return appGrantCounts(g, await this.appGrantBinding(appId));
+    } catch (err) {
+      console.warn(`[AppManager] ${appId}: the ${FLIGHT_PERMISSION} grant could not be read (${(err as Error).message}): no flight`);
+      return false;
+    }
+  }
+
+  /** Throws unless the app holds `shell.flight` (`mayFly`) and is below its flight cap. */
+  private async assertMayFly(appId: string, manifest: AppManifest, except?: string): Promise<void> {
+    if (!(await this.mayFly(appId))) {
+      throw new Error(`App ${appId} may not open flights (needs the ${FLIGHT_PERMISSION} permission, requested in app.manifest.json and granted by the owner: aura grant notif-perms ${appId} ${FLIGHT_PERMISSION})`);
     }
     const max = manifest.flight?.maxPerApp ?? 1;
     const live = this.getActivitiesByApp(appId).filter((a) => a.presentation === 'flight' && a.activityId !== except).length;
@@ -4004,13 +4068,16 @@ export class AppManager {
   }
 
   /** Window → flight, starting at `init.rect` (the window's current rect). */
-  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState {
+  async takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): Promise<FlightState> {
     const a = this.activities.get(activityId);
     if (!a) throw new Error(`Activity not found: ${activityId}`);
     if (a.presentation === 'flight' && a.flight) return cloneFlight(a.flight);
     const manifest = this.registry.getById(a.appId);
     if (!manifest) throw new Error(`Manifest gone for ${a.appId}`);
-    this.assertMayFly(a.appId, manifest, activityId);
+    await this.assertMayFly(a.appId, manifest, activityId);
+    // The activity may have closed or taken off while the grant was read.
+    if (this.activities.get(activityId) !== a) throw new Error(`Activity not found: ${activityId}`);
+    if (a.presentation === 'flight' && a.flight) return cloneFlight(a.flight);
     a.presentation = 'flight';
     // A window takes off as a free flight at its own rect (when the app allows free).
     a.flight = normalizeFlight({ mode: 'free', ...init }, manifest.flight);

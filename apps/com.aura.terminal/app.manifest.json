@@ -13,7 +13,7 @@
     "network.local",
     "system.notifications",
     "apps.mount",
-    "system.overlay",
+    "shell.flight",
     "credentials.request"
   ],
   "tools": [

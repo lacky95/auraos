@@ -21,7 +21,7 @@ import type {
   AccessPrincipal, ApprovalAction, ApprovalDisplay, ApprovalLevel, ApprovalRecord, ApprovalRefusal,
   ApprovalRequester, ApprovalResult, AuditInput, SetupTicket, ValkeyApprovalStore,
 } from '@aura/core';
-import { requesterLabel } from './display.ts';
+import { requesterLabel, requesterReason } from './display.ts';
 import { holdNoticeInput, liveHoldNoticeDeps, type HoldNoticeDeps } from './holdNotice.ts';
 
 /** The header a retried action names its approval in. Forwarded by the App Host gateway. */
@@ -39,6 +39,39 @@ export function presentedApproval(request: Request): string | null {
  * nothing by itself; the handler's consume does.
  */
 export const presentsApproval = (request: Request): boolean => presentedApproval(request) !== null;
+
+/**
+ * The header a requester sends its own note for the dialog in (`aura …
+ * --purpose`, owner 2026-12-23): what it asks for and why, percent-encoded
+ * UTF-8. Forwarded by the App Host gateway.
+ */
+export const PURPOSE_HEADER = 'x-aura-approval-purpose';
+
+/**
+ * The note a request carries for the approval dialog, as `requesterReason`
+ * keeps it (no control characters, one line, bounded); undefined when none.
+ * It is the requester's word, never verified: it goes only to
+ * `display.reason`, which the dialog shows under its own label.
+ */
+export function presentedPurpose(request: Request): string | undefined {
+  const raw = request.headers.get(PURPOSE_HEADER);
+  if (!raw) return undefined;
+  let text = raw;
+  try { text = decodeURIComponent(raw); } catch { /* not percent-encoded: as sent */ }
+  return requesterReason(text);
+}
+
+/** `req` with the requester's note as its labelled reason, before a reason the route gives itself. */
+function withPurpose(req: ActionRequest, purpose: string | undefined): ActionRequest {
+  if (!purpose) return req;
+  return {
+    ...req,
+    display: (by) => {
+      const d = req.display(by);
+      return { ...d, reason: requesterReason(d.reason ? `${purpose} · ${d.reason}` : purpose)! };
+    },
+  };
+}
 
 export interface ApprovalServiceDeps {
   store: Pick<ValkeyApprovalStore,
@@ -305,12 +338,14 @@ export const actionSubject = (action: ApprovalAction, payload: unknown): string 
 /**
  * The gate of one protected request (install, update, a context write): it
  * passes on a consumed approval of exactly this payload, or on an operator
- * code for it; otherwise `needsApproval()` answers how to get one.
+ * code for it; otherwise `needsApproval()` answers how to get one. A
+ * `purpose` the request presented (`presentedPurpose`) becomes the new
+ * approval's labelled reason.
  */
 export function actionGate(
   deps: ApprovalServiceDeps,
   principal: AccessPrincipal,
-  presented: { approvalId: string | null; operatorCode?: unknown },
+  presented: { approvalId: string | null; operatorCode?: unknown; purpose?: string | undefined },
 ) {
   let refused: ApprovalRefusal | 'not-a-requester' | 'operator-code-invalid' | null = null;
   let consumed: ApprovalRecord | null = null;
@@ -341,7 +376,7 @@ export function actionGate(
         ok: false, error: 'needs-approval', needsApproval: true, action: req.action, level: req.level,
         ...(refused ? { refused } : {}), ...extra,
       };
-      const created = await requestApproval(deps, principal, req);
+      const created = await requestApproval(deps, principal, withPurpose(req, presented.purpose));
       if (created.ok) {
         const r = created.record;
         return json({
@@ -375,7 +410,7 @@ export function actionGate(
 export async function approvedOrAsk(
   deps: ApprovalServiceDeps, principal: AccessPrincipal, request: Request, req: ActionRequest,
 ): Promise<Response | null> {
-  const gate = actionGate(deps, principal, { approvalId: presentedApproval(request) });
+  const gate = actionGate(deps, principal, { approvalId: presentedApproval(request), purpose: presentedPurpose(request) });
   if (await gate.allows(req.action, req.payload)) return null;
   return gate.needsApproval(req);
 }
@@ -410,8 +445,8 @@ export function refusal(reason: ApprovalRefusal | 'not-a-requester'): Response {
 /**
  * A record as its requester sees it: the request and its state, never who
  * decided. D102: whether it is held (`heldAt`: on hold in the desktop, still
- * pending, authorizes nothing), the owner's denial feedback, and who
- * cancelled it.
+ * pending, authorizes nothing), the owner's feedback with a denial or
+ * (owner, 2026-12-23) an approval, and who cancelled it.
  */
 export function requesterView(r: ApprovalRecord) {
   return {
@@ -419,7 +454,7 @@ export function requesterView(r: ApprovalRecord) {
     createdAt: r.createdAt, expiresAt: r.expiresAt, display: r.display,
     ...(r.heldAt !== undefined && r.state === 'pending' ? { heldAt: r.heldAt } : {}),
     ...(r.approvedAt !== undefined ? { approvedAt: r.approvedAt } : {}),
-    ...(r.state === 'denied' && r.feedback ? { feedback: r.feedback } : {}),
+    ...((r.state === 'denied' || r.state === 'approved') && r.feedback ? { feedback: r.feedback } : {}),
     ...(r.state === 'cancelled' && r.cancelledBy ? { cancelledBy: r.cancelledBy === 'requester' ? 'requester' : 'system' } : {}),
   };
 }

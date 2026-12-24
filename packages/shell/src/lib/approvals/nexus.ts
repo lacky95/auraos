@@ -23,7 +23,7 @@ import * as core from '@aura/core';
 import type { AccessPrincipal, ApprovalLevel, InstallBinding, InstallRecord, NexusProgressEvent, PermissionDiff } from '@aura/core';
 import { errorResponse } from '../appResponse.ts';
 import { installDisplay, installLevel } from './display.ts';
-import { actionGate, json, presentedApproval, type ApprovalServiceDeps } from './service.ts';
+import { actionGate, json, presentedApproval, presentedPurpose, type ApprovalServiceDeps } from './service.ts';
 
 type InstallGenerator = AsyncGenerator<NexusProgressEvent, InstallRecord | null, { approve: boolean } | void>;
 
@@ -42,7 +42,7 @@ export function installGate(
   },
 ) {
   const gate = actionGate(deps, principal, {
-    approvalId: presentedApproval(request),
+    approvalId: presentedApproval(request), purpose: presentedPurpose(request),
     ...(operatorCode !== undefined ? { operatorCode } : {}),
   });
   let approved: { binding: InstallBinding; by: core.GrantedBy } | null = null;

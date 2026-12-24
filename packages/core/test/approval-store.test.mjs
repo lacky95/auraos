@@ -288,6 +288,13 @@ test('D102: the requester withdraws; the slot frees; another requester cannot', 
   assert.equal((await store.create(openReq({ payloadHash: payloadHash({ other: 3 }) }))).ok, true, 'slot freed');
 });
 
+test('approve keeps the owner feedback (owner, 2026-12-23)', async () => {
+  const { record } = await store.create(openReq());
+  const a = await store.approve(record.id, OWNER, 'only this once');
+  assert.equal(a.record.state, 'approved');
+  assert.equal(a.record.feedback, 'only this once');
+});
+
 test('D102: notice id on the record; deny keeps the owner feedback', async () => {
   const { record } = await store.create(openReq());
   await store.hold(record.id, OWNER);

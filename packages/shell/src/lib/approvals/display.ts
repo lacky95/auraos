@@ -91,6 +91,7 @@ export function installRisks(binding: InstallBinding, diff: PermissionDiff): App
     else if (p === 'apps.mount') add(`Permission: ${p}`, 'It may mount other apps\' source and data into its sandbox (writable when a mount is made with --wr).', permAdded(p));
     else if (p === 'sidecars.mounts') add(`Permission: ${p}`, 'Its sidecars may get other apps\' files mounted at runtime.', permAdded(p));
     else if (p === 'apps.port') add(`Permission: ${p}`, 'It may pull other apps\' ports onto its loopback and publish its own ports on the host.', permAdded(p));
+    else if (p === 'shell.flight') add(`Permission: ${p}`, 'It may open floating windows (flights) above every workspace (once you grant it).', permAdded(p));
   }
   if ((binding.context ?? []).length) {
     const added = newInstall ? binding.context : (diff.contextAdded ?? []);

@@ -7,7 +7,7 @@
  *   GET    /api/approvals/<id>            its requester polls (or the owner's desktop reads it)
  *   POST   /api/approvals/<id>/approve    the owner in the shell's own document, or the host operator
  *   POST   /api/approvals/<id>/deny       the same; `{block: true}` also blocks the requesting app;
- *                                         `{feedback}` (D102): the owner's optional words for the requester
+ *                                         `{feedback}` (D102): the owner's optional words for the requester (with Approve too, owner 2026-12-23)
  *   POST   /api/approvals/<id>/hold       D102 Later: the owner, in the shell's own document only; a
  *                                         deferrable request stays pending (authorizes nothing) for up
  *                                         to 24 h and gets one important notification whose Review
@@ -353,8 +353,9 @@ export async function decideApproval(
   };
   const decider = core.approvalDecider(principal, { fresh });
   if (!decider) return refusal('not-a-decider');
-  const feedback = decision === 'deny' ? core.denialFeedback(body[FEEDBACK_FIELD]) : undefined;
-  const result = decision === 'approve' ? await deps.store.approve(id, decider) : await deps.store.deny(id, decider, feedback);
+  // D102 with a Deny, and with an Approve too (owner, 2026-12-23).
+  const feedback = core.denialFeedback(body[FEEDBACK_FIELD]);
+  const result = decision === 'approve' ? await deps.store.approve(id, decider, feedback) : await deps.store.deny(id, decider, feedback);
   if (!result.ok) return refusal(result.reason);
   await endHoldNotice(deps, result.record);
   if (credential) {
@@ -480,8 +481,8 @@ async function operatorDecision(
     if (prepared instanceof Response) return prepared;
     grant = prepared;
   }
-  const feedback = decision === 'deny' ? core.denialFeedback(body[FEEDBACK_FIELD]) : undefined;
-  const result = decision === 'approve' ? await deps.store.approve(id, { kind: 'operator' }) : await deps.store.deny(id, { kind: 'operator' }, feedback);
+  const feedback = core.denialFeedback(body[FEEDBACK_FIELD]);
+  const result = decision === 'approve' ? await deps.store.approve(id, { kind: 'operator' }, feedback) : await deps.store.deny(id, { kind: 'operator' }, feedback);
   if (!result.ok) return refusal(result.reason);
   await endHoldNotice(deps, result.record);
   if (grant) {

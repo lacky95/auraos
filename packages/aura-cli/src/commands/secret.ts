@@ -21,7 +21,7 @@
  */
 import type { Command } from 'commander';
 import {
-  approvalLines, exitOnHold, outcomeText, postJson, printApprovalResult, waitForApproval, waitsOnHold,
+  approvalLines, exitOnHold, outcomeText, postJson, printApprovalResult, PURPOSE_FLAGS, PURPOSE_HELP, waitForApproval, waitsOnHold,
   type ApprovalView, type WaitResult,
 } from '../lib/approval.js';
 import { api } from '../lib/client.js';
@@ -49,7 +49,7 @@ export function registerSecret(program: Command): void {
     .command('ask <name>')
     .description('Ask the owner to type a secret for an app into the AuraOS dialog; prints its handle')
     .option('--for <app>', 'the app that uses it (default: the app this CLI runs in)')
-    .option('--purpose <text>', 'why it is needed, shown to the owner as your words')
+    .option(PURPOSE_FLAGS, PURPOSE_HELP)
     .option('--label <text>', 'what it is, e.g. "GitHub token"')
     .option('--wait <ms>', 'give up after this long (default: until the request expires)')
     .action(async (name: string, o: { for?: string; purpose?: string; label?: string; wait?: string }) => {

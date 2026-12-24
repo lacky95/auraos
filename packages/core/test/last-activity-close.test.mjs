@@ -89,7 +89,7 @@ test('a flight is a window of its instance: takeoff and landing are no close, an
   m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
   m.open('io.bg.app-1#a2', BG.id, 'io.bg.app-1');
   const ev = closedEvents();
-  m.takeOffActivity('io.bg.app-1#a2', { rect: { x: 0, y: 0, w: 300, h: 200 } });
+  await m.takeOffActivity('io.bg.app-1#a2', { rect: { x: 0, y: 0, w: 300, h: 200 } });
   assert.equal(m.getActivitiesByInstance('io.bg.app-1').length, 2, 'takeoff keeps the activity');
   const r = await m.closeActivity('io.bg.app-1#a1');
   assert.equal(r.lastOfInstance, false, 'the flight still holds the instance');
