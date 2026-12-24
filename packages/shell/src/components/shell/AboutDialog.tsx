@@ -309,7 +309,8 @@ export function AboutDialog(): React.JSX.Element {
                 letterSpacing: '0.18em',
               }}
             >
-              AURAOS
+              {/* AURA in the accent colour, OS in the theme's neutral text colour. */}
+              AURA<span style={{ color: 'var(--aura-color-text)', textShadow: 'none' }}>OS</span>
             </div>
             <div
               style={{
