@@ -368,7 +368,9 @@ import Icon from '../ui/Icon.astro';
     color: var(--shell-label);
     letter-spacing: 0.04em;
   }
-  .pm-card-meta span::before { content: attr(data-label); color: var(--aura-color-border); margin-right: 4px; }
+  /* The key (ID, PID, PORT): a muted accent, apart from the value but readable
+     in every theme (the border colour it had is a 20% tint, too faint for text). */
+  .pm-card-meta span::before { content: attr(data-label); color: color-mix(in srgb, var(--aura-color-primary) 70%, var(--shell-label)); font-weight: 600; margin-right: 4px; }
 
   /* State chip */
   .pm-state-chip {
@@ -758,7 +760,7 @@ import Icon from '../ui/Icon.astro';
     display: flex;
     gap: 8px;
   }
-  .pm-listrow-line2 span[data-label]::before { content: attr(data-label); color: var(--aura-color-border); margin-right: 4px; }
+  .pm-listrow-line2 span[data-label]::before { content: attr(data-label); color: color-mix(in srgb, var(--aura-color-primary) 70%, var(--shell-label)); font-weight: 600; margin-right: 4px; }
 
   .pm-listrow-actions {
     display: flex;
