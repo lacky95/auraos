@@ -32,7 +32,7 @@ const catalog: CatalogApp[] = sortCatalog(mgr.getManifests()
   .filter((e): e is CatalogApp => e !== null));
 const shownCount = catalog.filter((a) => a.enabled).length;
 // Icons the script builds tiles and menus with (lib/iconTemplate.ts).
-const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2', 'copy'];
+const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off', 'tag', 'info', 'chevron-right', 'chevron-left', 'check', 'filter', 'pencil', 'trash-2', 'copy', 'plus'];
 ---
 <aside id="lo-panel" class="lo-panel" aria-hidden="true">
   <!-- Mirror of the process manager header (it sits on the other edge):
@@ -310,6 +310,14 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
     background: color-mix(in srgb, var(--aura-color-primary) 24%, transparent);
     color: var(--aura-color-primary);
   }
+  /* "New app": the first tile, solid primary (filled accent, inverted text). */
+  .lo-tile-new .lo-app { justify-content: center; border-color: var(--aura-color-primary); background: var(--aura-color-primary); color: var(--aura-color-bg); }
+  .lo-tile-new .lo-app-initial { display: inline-flex; color: var(--aura-color-bg); font-size: 1.45rem; }
+  .lo-tile-new .lo-app-name { color: var(--aura-color-bg); font-weight: 700; letter-spacing: 0.1em; font-size: 0.78rem; }
+  html:not([data-pointer="touch"]) .lo-tile-new .lo-app:hover, .lo-tile-new .lo-app:focus-visible { color: var(--aura-color-bg); filter: brightness(1.12); box-shadow: var(--aura-glow-primary); }
+  .lo-tile-new .lo-app:focus-visible { box-shadow: inset 0 0 0 2px var(--aura-color-bg), var(--aura-glow-primary); }
+  .lo-grid[data-view="list"] .lo-tile-new .lo-app { justify-content: flex-start; }
+  .lo-grid[data-view="list"] .lo-tile-new .lo-app-initial { justify-content: center; }
   /* The running dot sits on the tile's top-left corner, over the button. */
   .lo-tile > .app-run-dot { z-index: 1; }
   /* ⋯ in the tile's top-right corner, just inside its border. */

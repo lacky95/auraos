@@ -1,8 +1,9 @@
 ---
 /**
- * The launcher's app wizard: "Clone app…" in an app's menu. A native modal
- * `<dialog>` in the browser's top layer with one panel per step (Start,
- * Identity, Install, Review), a step rail, a live tile and dock preview and
+ * The launcher's app wizard: the "New app" tile and "Clone app…" in an
+ * app's menu. A native modal `<dialog>` in the browser's top layer with one
+ * panel per step (Start for a clone, Identity, Behaviour for a new app,
+ * Install, Review), a step rail, a live tile and dock preview and
  * the equivalent `aura dev` command. The behaviour, keyboard and create flow
  * are lib/newAppWizard.ts; it is a generic shell dialog
  * (lib/presentation/shellDialog.ts).
@@ -11,11 +12,11 @@ import Icon from '../ui/Icon.astro';
 import { DESC_MAX, NAME_MAX } from '../../lib/newAppWizardModel';
 
 // Icons the script builds the rail, cards and notes with (lib/iconTemplate.ts).
-const ICONS = ['check', 'x', 'user', 'globe'];
+const ICONS = ['check', 'x', 'user', 'globe', 'app-window', 'layers', 'server', 'square', 'copy-plus', 'settings', 'box', 'feather', 'lock', 'lock-open'];
 ---
 <dialog id="new-app-wizard" class="lw" aria-labelledby="lw-title">
   <div class="lw-head" data-lw-head>
-    <h2 id="lw-title" class="lw-title"><Icon name="copy" /> <span data-lw-title>CLONE APP</span></h2>
+    <h2 id="lw-title" class="lw-title"><span class="lw-title-icon" data-lw-title-icon="new"><Icon name="plus" /></span><span class="lw-title-icon" data-lw-title-icon="clone" hidden><Icon name="copy" /></span><span data-lw-title>NEW APP</span></h2>
     <span class="lw-spacer"></span>
     <span class="lw-progress" data-lw-progress></span>
     <button type="button" class="lw-x" data-lw-close aria-label="Close" title="Close (Esc)"><Icon name="x" /></button>
@@ -36,10 +37,10 @@ const ICONS = ['check', 'x', 'user', 'globe'];
         <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Identity</h3><span class="lw-sec-rule"></span></div>
         <div class="lw-identity">
           <div class="lw-fields">
-            <label class="lw-field"><span class="lw-k">Display name</span><input id="lw-name" class="lw-input" type="text" maxlength={NAME_MAX} autocomplete="off" spellcheck="false" placeholder="Name" /></label>
-            <label class="lw-field"><span class="lw-k">Package name <i>reverse-domain</i></span><span class="lw-input-wrap"><input id="lw-id" class="lw-input" type="text" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Auto from name" /><span class="lw-state" data-lw-id-state></span></span></label>
-            <label class="lw-field lw-icon-field"><span class="lw-k">Launch icon <i>1-3 chars</i></span><input id="lw-icon" class="lw-input" type="text" maxlength="3" autocomplete="off" spellcheck="false" placeholder="Auto" /></label>
-            <label class="lw-field"><span class="lw-k">Short description <i data-lw-desc-count></i></span><textarea id="lw-desc" class="lw-input lw-textarea" rows="3" maxlength={DESC_MAX} placeholder="What it does"></textarea></label>
+            <label class="lw-field"><span class="lw-k">Display name</span><input id="lw-name" class="lw-input" type="text" maxlength={NAME_MAX} autocomplete="off" spellcheck="false" placeholder="Name" /><span class="lw-field-error" data-lw-field-error="name" role="alert"></span></label>
+            <label class="lw-field"><span class="lw-k">Package name <i>reverse-domain</i></span><span class="lw-input-wrap"><input id="lw-id" class="lw-input" type="text" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Auto from name" /><span class="lw-state" data-lw-id-state></span></span><span class="lw-field-error" data-lw-field-error="appId" role="alert"></span></label>
+            <label class="lw-field lw-icon-field"><span class="lw-k">Launch icon <i>1-3 chars</i></span><input id="lw-icon" class="lw-input" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Auto" /><span class="lw-field-error" data-lw-field-error="icon" role="alert"></span></label>
+            <label class="lw-field"><span class="lw-k">Short description <i data-lw-desc-count></i></span><textarea id="lw-desc" class="lw-input lw-textarea" rows="3" maxlength={DESC_MAX} placeholder="What it does"></textarea><span class="lw-field-error" data-lw-field-error="description" role="alert"></span></label>
           </div>
           <div class="lw-preview" aria-hidden="true">
             <span class="lw-k">Preview</span>
@@ -48,9 +49,31 @@ const ICONS = ['check', 'x', 'user', 'globe'];
           </div>
         </div>
       </section>
+      <section class="lw-page" data-lw-page="behaviour" tabindex="-1" aria-label="Behaviour">
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Component shape</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-cards lw-cards-3" data-lw-shape role="radiogroup" aria-label="Component shape"></div>
+        <span class="lw-field-error" data-lw-field-error="shape" role="alert"></span>
+        <div class="lw-group" data-lw-mode-wrap>
+          <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Instance mode</h3><span class="lw-sec-rule"></span></div>
+          <div class="lw-cards lw-cards-2" data-lw-mode role="radiogroup" aria-label="Instance mode"></div>
+          <span class="lw-field-error" data-lw-field-error="instanceMode" role="alert"></span>
+        </div>
+        <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Runtime</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-cards lw-cards-3" data-lw-runtime role="radiogroup" aria-label="Runtime"></div>
+        <p class="lw-hint" data-lw-runtime-hint></p>
+        <span class="lw-field-error" data-lw-field-error="sandbox" role="alert"></span>
+      </section>
       <section class="lw-page" data-lw-page="install" tabindex="-1" aria-label="Install">
         <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Scope</h3><span class="lw-sec-rule"></span></div>
         <div class="lw-cards lw-cards-2" data-lw-scope role="radiogroup" aria-label="Scope"></div>
+        <span class="lw-field-error" data-lw-field-error="scope" role="alert"></span>
+        <div class="lw-sec" data-lw-new-only><span class="lw-sec-bar"></span><h3>Tools</h3><span class="lw-sec-rule"></span><span class="lw-count" data-lw-tools-count></span></div>
+        <p class="lw-hint" data-lw-new-only>Capabilities the app gets on its PATH, from the installed ones.</p>
+        <div class="lw-tools" data-lw-tools data-lw-new-only></div>
+        <span class="lw-field-error" data-lw-field-error="tools" data-lw-new-only role="alert"></span>
+        <div class="lw-sec" data-lw-new-only><span class="lw-sec-bar"></span><h3>Installed copies start</h3><span class="lw-sec-rule"></span></div>
+        <div class="lw-cards lw-cards-2" data-lw-srcmode data-lw-new-only role="radiogroup" aria-label="Source mode"></div>
+        <span class="lw-field-error" data-lw-field-error="sourceMode" data-lw-new-only role="alert"></span>
       </section>
       <section class="lw-page" data-lw-page="review" tabindex="-1" aria-label="Review">
         <div class="lw-sec"><span class="lw-sec-bar"></span><h3>Summary</h3><span class="lw-sec-rule"></span></div>
@@ -123,6 +146,7 @@ const ICONS = ['check', 'x', 'user', 'globe'];
 
   .lw-head { flex-shrink: 0; display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: var(--aura-border); }
   .lw-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--aura-color-primary); font-size: 0.875rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+  .lw-title-icon { display: inline-flex; }
   .lw-spacer { flex: 1; }
   .lw-progress { font-size: 0.6rem; letter-spacing: 0.14em; color: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim)); }
   .lw-x {
@@ -181,6 +205,20 @@ const ICONS = ['check', 'x', 'user', 'globe'];
   .lw-card[aria-checked="true"] { border-color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent); box-shadow: inset 3px 0 0 var(--aura-color-primary); }
   .lw-card[aria-checked="true"] > svg, .lw-card[aria-checked="true"] .lw-card-name { color: var(--aura-color-primary); }
 
+  .lw-group > * + * { margin-top: 10px; }
+  .lw-group { margin-top: 18px; }
+  .lw-hint:empty { display: none; }
+  .lw-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px; }
+  .lw-tool {
+    display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: transparent; text-align: left; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--aura-color-text-dim) 35%, var(--aura-color-border)); color: var(--aura-color-text); font: inherit; font-size: 0.68rem;
+  }
+  .lw-tool:focus-visible, html:not([data-pointer="touch"]) .lw-tool:hover { border-color: var(--aura-color-primary); outline: none; }
+  .lw-tool[aria-checked="true"] { border-color: var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent); }
+  .lw-tool[aria-checked="true"] .lw-check-box { background: var(--aura-color-primary); color: var(--aura-color-bg); }
+  .lw-tool .lw-check-box { width: 14px; height: 14px; font-size: 0.6rem; }
+  .lw-tool-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lw-tools > .lw-hint { grid-column: 1 / -1; }
   .lw-clone-src {
     display: grid; grid-template-columns: auto 1fr; column-gap: 12px; row-gap: 8px; align-items: center; padding: 10px 12px;
     border: 1px solid var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 8%, transparent);
@@ -210,7 +248,7 @@ const ICONS = ['check', 'x', 'user', 'globe'];
   .lw-state[data-ok="false"] { color: var(--aura-color-danger); }
   .lw-identity { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 16px; align-items: start; }
   .lw-fields { display: flex; flex-direction: column; gap: 10px; }
-  .lw-icon-field { width: 10rem; }
+  .lw-icon-field .lw-input { width: 10rem; max-width: 100%; }
   .lw-icon-field .lw-input { text-transform: uppercase; text-align: center; letter-spacing: 0.08em; }
   .lw-textarea { resize: vertical; min-height: 4.2em; line-height: 1.45; }
 
@@ -261,6 +299,8 @@ const ICONS = ['check', 'x', 'user', 'globe'];
   #new-app-wizard[data-busy] .lw-split { opacity: 0.85; }
   .lw-error { margin: 12px 0 0; padding: 6px 8px; border-left: 2px solid var(--aura-color-danger); font-size: 0.66rem; line-height: 1.45; color: var(--aura-color-danger); overflow-wrap: anywhere; }
   .lw-error:empty { display: none; }
+  .lw-field-error { display: block; padding-left: 8px; border-left: 2px solid var(--aura-color-danger); font-size: 0.62rem; line-height: 1.45; color: var(--aura-color-danger); overflow-wrap: anywhere; }
+  .lw-field-error:empty { display: none; }
   .lw-done-title { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 0.8rem; color: var(--aura-color-success); }
   .lw-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 0.66rem; line-height: 1.45; color: var(--aura-color-text); overflow-wrap: anywhere; }
 

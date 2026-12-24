@@ -9,6 +9,9 @@
  * The package name rule of the server routes (`APP_ID_RE` in
  * pages/api/admin/clone-app.ts and scaffold.ts): reverse-domain, lowercase
  * letters and digits, every part starts with a letter, no dashes.
+ * TODO(new-app-core): take SCAFFOLD_APP_ID_RE and validateScaffoldConfig from
+ * the leaf subpath `@aura/core/scaffold-config` once that commit is on this
+ * branch (and its dist is built), instead of these copies.
  */
 export const APP_ID_RE = /^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/;
 
@@ -63,10 +66,20 @@ export function idProblem(id: string, known: KnownApps): string {
   return '';
 }
 
-/** The server counts UTF-16 units (`icon.length`), so the dialog does too. */
-export function iconProblem(icon: string): string {
-  const i = icon.trim();
-  return i.length < 1 || i.length > 3 ? 'The launch icon needs 1 to 3 characters.' : '';
+/**
+ * Characters as a person counts them (grapheme clusters): the scaffold's rule
+ * (core `scaffoldIconLength`). The clone route counts UTF-16 units
+ * (`icon.length`), so a clone checks with `graphemes` false.
+ */
+export function iconLength(icon: string, graphemes: boolean): number {
+  if (!graphemes) return icon.length;
+  const Seg = (Intl as unknown as { Segmenter?: new (l?: string, o?: { granularity: 'grapheme' }) => { segment(s: string): Iterable<unknown> } }).Segmenter;
+  return Seg ? [...new Seg(undefined, { granularity: 'grapheme' }).segment(icon)].length : [...icon].length;
+}
+
+export function iconProblem(icon: string, graphemes = false): string {
+  const n = iconLength(icon.trim(), graphemes);
+  return n < 1 || n > 3 ? 'The launch icon needs 1 to 3 characters.' : '';
 }
 
 /** One shell word: bare when safe, `$'...'` with line breaks, else double quotes. */
@@ -111,5 +124,60 @@ export function cloneBody(c: CloneChoice, dryRun: boolean): Record<string, unkno
     rewriteIds: true,
     withData: c.withData,
     ...(dryRun ? { dryRun: true } : {}),
+  };
+}
+
+export type Shape = 'activity' | 'activity-bg' | 'service';
+
+export interface NewChoice {
+  appId: string;
+  name: string;
+  icon: string;
+  description: string;
+  shape: Shape;
+  instanceMode: 'single' | 'multi';
+  /** A runtime id, or '' to follow the Runtime Settings default (nothing written). */
+  sandbox: string;
+  tools: string[];
+  scope: 'user' | 'global';
+  sourceMode: 'closed' | 'open';
+}
+
+/** A service has one instance, whatever was picked before the shape changed. */
+const modeOf = (c: NewChoice) => (c.shape === 'service' ? 'single' : c.instanceMode);
+
+/** `aura dev new`, flags as in its --help (packages/aura-cli/src/commands/dev.ts). */
+export function newCommand(c: NewChoice): string {
+  return joinArgs([
+    `aura dev new ${shellWord(c.appId)}`,
+    `--name ${shellWord(c.name)}`,
+    `--icon ${shellWord(c.icon)}`,
+    ...(c.description ? [`--description ${shellWord(c.description)}`] : []),
+    `--shape ${c.shape}`,
+    ...(c.shape === 'service' ? [] : [`--instance-mode ${c.instanceMode}`]),
+    ...(c.sandbox ? [`--sandbox ${shellWord(c.sandbox)}`] : []),
+    ...(c.tools.length ? [`--tools ${shellWord(c.tools.join(','))}`] : []),
+    `--scope ${c.scope}`,
+    `--source-mode ${c.sourceMode}`,
+    '--non-interactive',
+  ]);
+}
+
+/** The scaffold route's config form (`POST /api/admin/scaffold { appId, scope, config, check? }`). */
+export function scaffoldBody(c: NewChoice, check: boolean): Record<string, unknown> {
+  return {
+    appId: c.appId,
+    scope: c.scope,
+    config: {
+      name: c.name,
+      ...(c.icon ? { icon: c.icon } : {}),
+      ...(c.description ? { description: c.description } : {}),
+      shape: c.shape,
+      instanceMode: modeOf(c),
+      ...(c.sandbox ? { sandbox: c.sandbox } : {}),
+      tools: c.tools,
+      sourceMode: c.sourceMode,
+    },
+    ...(check ? { check: true } : {}),
   };
 }
