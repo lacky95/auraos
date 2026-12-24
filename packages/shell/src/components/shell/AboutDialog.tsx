@@ -319,7 +319,7 @@ export function AboutDialog(): React.JSX.Element {
                 textTransform: 'uppercase',
               }}
             >
-              {data?.tagline ?? 'A WEB OS WITH ANDROID DNA'}
+              {data?.tagline ?? 'COMPLEX SYSTEMS. CLEAR FOUNDATIONS.'}
             </div>
             <div style={{ marginTop: '10px', fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
               {data ? `v${data.version}` : error ? 'unavailable' : '…'}

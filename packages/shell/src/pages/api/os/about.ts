@@ -91,7 +91,7 @@ function resolveHost() {
 export const GET: APIRoute = () => {
   const body = {
     name: 'AuraOS',
-    tagline: 'A WEB OS WITH ANDROID DNA',
+    tagline: 'COMPLEX SYSTEMS. CLEAR FOUNDATIONS.',
     version: resolveVersion(),
     git: resolveGit(),
     host: resolveHost(),
