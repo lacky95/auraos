@@ -1,0 +1,692 @@
+---
+title: Shell dialogs and overlays
+description: How the shell presents things over the desktop, and how you build on it: the presentation layer and its classes, building a shell dialog, UI anchors, and the Overlay API for apps (permission, SDK, REST, content modes, positioning, security, limits and a tour example).
+---
+
+Everything the shell draws over the desktop goes through one **presentation
+layer**: the lock screen, the owner's approval dialog, system dialogs such as
+About or "last window", notification dialogues and app overlays. The layer
+decides what is on top, what takes the focus and what waits. On top of it sit
+two things you can build with:
+
+- **Shell dialogs**, for shell developers: one generic controller that every
+  dialog of the shell uses, while each dialog keeps its own look.
+- **The Overlay API**, for apps: an app describes a highlight, spotlight,
+  arrow, popover, banner or custom box, attached to a named place in the
+  shell's UI (an **anchor**), and the shell draws it. The first use is a
+  guided tour, but the API is not specific to tours.
+
+The presentation layer itself is internal to the shell, not a public
+interface. What apps rely on is the Overlay API and the anchor ids.
+
+## The presentation layer
+
+### Surface classes and precedence
+
+Every surface the shell presents registers with the **presentation arbiter**
+(`packages/shell/src/lib/presentation/arbiter.ts`) with one class, highest
+first:
+
+| Class | Surfaces |
+|---|---|
+| `lock` | the lock screen |
+| `security` | the owner dialog: approvals, password, policy, secrets, grants |
+| `system` | system modals, last window, terminal share, About, Viewport, the new app wizard |
+| `app` | notification dialogues and app overlays |
+
+The rules:
+
+- `lock` pauses everything else.
+- An active surface of a higher class pauses every `app` surface: an overlay
+  hides and goes inert while any dialog is up, and comes back when it closes.
+- Nothing below `security` takes the focus while a security surface is open.
+- A surface waits while a higher class is active. Shell dialogs are
+  **exclusive**: one dialog of a class at a time, the others queued.
+
+**Paused** means hidden (`visibility: hidden`) and inert: a paused surface
+takes no pointer, no key and no focus, and a paused overlay's frame can't
+send `aura.overlay.*` messages. Its state is kept, so it comes back exactly
+as it was.
+
+### Layers and z-index tokens
+
+The stacking order is one table, `lib/presentation/layers.ts`, and the same
+values are CSS custom properties in `packages/shell/src/styles/tokens.css`.
+A surface's stylesheet names its layer instead of a bare number:
+
+| Token | Value | What |
+|---|---|---|
+| `--aura-z-launcher` | 1000 | launcher and Process Manager panels |
+| `--aura-z-dock` | 1050 | the Dock |
+| `--aura-z-shell-dialog` | 1055 | About and Viewport |
+| `--aura-z-flight` | 1062 | [flights](/docs/flights) |
+| `--aura-z-vkb` | 1065 | the on-screen keyboard |
+| `--aura-z-toast` | 1070 | notification pop-ups |
+| `--aura-z-float-dialog` | 1080 | floating notification dialogues |
+| `--aura-z-app-overlay` | 1300 | app overlays |
+| `--aura-z-badge` | 1870 | the auto-hide badge |
+| `--aura-z-system-modal` | 1900 | system modals |
+| `--aura-z-lock` | 2000 | the lock screen |
+
+```css
+#my-panel { z-index: var(--aura-z-launcher, 1000); }
+```
+
+Native modal dialogs (the owner dialog, last window, terminal share, the
+wizard) sit in the browser's top layer, above every z-index. Their order is
+the arbiter's, not this table's. In TypeScript, `layerVar('appOverlay')`
+gives the same `var(...)` value.
+
+## Building a shell dialog
+
+This part is for work on the shell itself (`packages/shell`). Apps never
+build shell dialogs: they ask the owner through
+[Approvals](/docs/approvals), or the user through
+[Notifications](/docs/notifications).
+
+Every dialog the shell shows goes through
+`createShellDialog` (`lib/presentation/shellDialog.ts`). It wraps a native
+dialog element that keeps **its own markup and CSS**, and adds what each
+dialog used to repeat on its own:
+
+- `showModal()` with centring, a `role` and `aria-modal`;
+- a queue (one question at a time) that waits for the arbiter: behind the
+  lock screen, a higher class and another dialog of its own class;
+- stepping aside while the screen is locked, and coming back on unlock with
+  the same question;
+- only the owner's own keys (`isTrusted`): a synthetic key from a script or
+  an agent is swallowed;
+- one Tab trap, the arrows across the answer buttons (no wrap), Enter on the
+  focused control, Esc and the browser's close request as the cancel answer;
+- any close the controller did not do itself counts as the cancel;
+- the focus back where it was on close.
+
+### Step by step
+
+1. **Markup.** A component in `components/shell/` with a native dialog and
+   its own styles. The look is the dialog's own.
+
+   ```html
+   ---
+   // components/shell/ExportDialog.astro
+   ---
+   <dialog id="aura-export" aria-labelledby="aura-export-title">
+     <form id="aura-export-form">
+       <div id="aura-export-title">EXPORT WORKSPACE</div>
+       <p>Export <strong id="aura-export-name"></strong> as a file?</p>
+       <div class="aura-export-actions">
+         <button type="button" id="aura-export-cancel">CANCEL</button>
+         <button type="submit" id="aura-export-ok">EXPORT</button>
+       </div>
+     </form>
+   </dialog>
+
+   <script>
+     import { initExportDialog } from '../../lib/exportDialog.ts';
+     initExportDialog();
+   </script>
+
+   <style is:global>
+     #aura-export { width: min(420px, calc(100vw - 32px)); padding: 16px; }
+   </style>
+   ```
+
+2. **Module.** The behaviour lives in `lib/`, so DOM tests can run it.
+
+   ```ts
+   // lib/exportDialog.ts
+   import { createShellDialog } from './presentation/shellDialog.ts';
+
+   interface Q { name: string }
+   type A = 'export' | 'cancel';
+
+   let ask: ((q: Q) => Promise<A>) | null = null;
+
+   export function initExportDialog(): void {
+     const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T | null;
+     const dlg = $<HTMLDialogElement>('aura-export');
+     const name = $('aura-export-name');
+     const cancel = $<HTMLButtonElement>('aura-export-cancel');
+     const ok = $<HTMLButtonElement>('aura-export-ok');
+     const form = $<HTMLFormElement>('aura-export-form');
+     if (!dlg || !name || !cancel || !ok || !form) return;
+
+     const dialog = createShellDialog<Q, A>({
+       id: 'export',                       // unique arbiter id
+       dialog: () => dlg,
+       present: (q) => { name.textContent = q.name; },
+       answers: () => [cancel, ok],        // the arrows move between these
+       initialFocus: () => ok,
+       cancel: () => 'cancel',             // Esc, close request, foreign close
+     });
+     cancel.addEventListener('click', () => dialog.answer('cancel'));
+     form.addEventListener('submit', (ev) => { ev.preventDefault(); dialog.answer('export'); });
+     ask = (q) => dialog.ask(q);
+   }
+
+   /** Without the dialog in this document: cancel. */
+   export function askExport(q: Q): Promise<A> {
+     return ask ? ask(q) : Promise.resolve('cancel');
+   }
+   ```
+
+3. **Mount.** Import the component in `layouts/OSLayout.astro` next to the
+   other shell dialogs.
+
+4. **Test.** A happy-dom test in `packages/shell/test/`, like
+   `shell-dialog.test.ts`: the answer buttons, Esc, the lock (hidden while
+   locked, back after unlock) and the queue.
+
+Real examples: `lib/terminalShareDialog.ts` with
+`components/shell/TerminalShareDialog.astro`, `lib/lastWindowDialog.ts`,
+and `lib/newAppWizard.ts` (a multi-step wizard).
+
+### Options
+
+| Option | Default | What |
+|---|---|---|
+| `id` | required | Arbiter id, unique while registered (`terminal-share`, `last-window`). |
+| `cls` | `'system'` | `'system'` or `'security'`. |
+| `dialog` | required | Returns the dialog element. |
+| `present(q)` | required | Fills the dialog for a question, once: the content is kept behind a lock. |
+| `answers()` | required | The answer buttons; the arrow keys move between them. |
+| `controls()` | the shown, enabled controls | What Tab cycles through. |
+| `initialFocus()` | the dialog itself | The focus when shown. |
+| `cancel()` | required | The answer for Esc, the browser's close request and a close the dialog did on its own. |
+| `mayCancel()` | always may | Asked before any of those cancels; `false` keeps the question and undoes a close. May return a promise; a failing hook keeps the question. |
+| `absent()` | `cancel()` | The answer when the dialog is not in this document. |
+| `primary()` | none | Enter in a text field. |
+| `trustedKeysOnly` | `true` | Only the owner's own keys count. |
+| `guards` | none | `{ keyboardMs, pointerMs }`: see below. |
+| `keyboardHost` | `false` | The dialog hosts the shell's on-screen keyboard. |
+
+`createShellDialog` returns a controller:
+
+| Member | What |
+|---|---|
+| `ask(q)` | Ask, queued; resolves with the answer. |
+| `answer(a)` | Answer the current question (your buttons call it). |
+| `current()` | The question being answered (shown or waiting behind the lock), or `null`. |
+| `pending()` | Questions not answered yet, the current one included. |
+| `shown()` | Whether the dialog is on screen for the current question. |
+| `guards` | The guards, when the options asked for them, else `null`. |
+
+### When to use what
+
+- **`cls: 'security'`** only for a dialog where the owner decides something
+  that grants or changes access. It counts as an owner-only shell dialog:
+  while it is open the shell refuses synthetic keys and the shell MCP's UI
+  commands (`shell-dialog-open`), and nothing below it takes the focus.
+  Everything else is `system`.
+- **`guards`** for any dialog whose answer authorizes something. For
+  `keyboardMs` no **deciding** key acts (Enter outside a text box, Esc, Space
+  on a button); typing, Tab and the arrows work at once. For `pointerMs` a
+  click or tap on a button does nothing. `data-guarded` is on the dialog while
+  the keyboard guard runs. The owner dialog uses 3000 and 1000 ms.
+- **`keyboardHost`** when the dialog has text fields that an iPad or phone
+  user types into with the on-screen keyboard.
+- **`trustedKeysOnly: false`** only for a dialog that authorizes nothing
+  (last window does this).
+- **`mayCancel`** for a wizard or a form with unsaved input: return `false`
+  while a create runs or while a "discard?" question is up, and the
+  controller holds Esc and the close request without your own key and close
+  listeners. The new app wizard does exactly this.
+
+### Each dialog keeps its look
+
+The controller adds behaviour, never style. Don't restyle a dialog when you
+move it onto the controller, and don't give a new dialog the owner dialog's
+or the system modal's frame: those looks mean "AuraOS is asking", and only
+AuraOS uses them. The global rule for `dialog[data-aura-shell-dialog]` only
+centres it.
+
+The owner dialog (`lib/approvals/ownerDialog.ts`) keeps its own flow
+(approval queue, modes, security behaviour) and uses the controller's
+helpers (`createGuards`, `trapTab`, `swallowUntrusted`, `watchClose`) rather
+than the controller. About and Viewport (`nativeDialog.tsx`), system modals
+and notification dialogues register with the arbiter as surfaces and keep
+their own renderers.
+
+## The Overlay API for apps
+
+### Concept
+
+An app **describes** an overlay; the shell **draws** it. The shell keeps
+control of position and size, stacking, focus, input, visibility, dismissal,
+lifecycle and cleanup. Your app never touches the shell's DOM.
+
+| Type | What it draws | Needs |
+|---|---|---|
+| `highlight` | a ring around the target | an anchor or an absolute rect |
+| `spotlight` | dims the screen except a hole around the target, plus the ring | an anchor or an absolute rect |
+| `arrow` | an arrow pointing at the target | an anchor or an absolute rect |
+| `popover` | a box next to the target or on the screen | content |
+| `banner` | a strip at the top or bottom of the screen | content and `{ viewport: 'top' }` or `'bottom'` |
+| `custom` | a box, like a popover, for your own layout | content |
+
+`highlight`, `spotlight` and `arrow` may carry content too: the box then sits
+next to the target, with a caret pointing at it.
+
+Every overlay carries a chip drawn by the shell with your app's name and a
+close control.
+
+### Manifest and permission
+
+```jsonc
+{
+  "permissions": ["shell.overlays"]
+}
+```
+
+`shell.overlays` is **owner-granted**: declaring it only requests it. It
+takes effect once the owner grants it, in Settings (Notifications & access)
+or with:
+
+```bash
+aura grant notif-perms <app> shell.overlays
+aura revoke notif-perms <app> shell.overlays   # takes it back; your overlays go at once
+```
+
+Without the request and the grant, every overlay call answers **403**.
+Pointing at an anchor needs no permission of its own. `shell.overlays` gives
+no flight right (that is [`shell.flight`](/docs/flights)), no access to the
+shell's DOM and no way to act in the shell. Check before you offer a tour:
+
+```ts
+if (!(await os.permissions.has('shell.overlays'))) hideTourButton();
+```
+
+### SDK: `osClient.shell`
+
+```ts
+import { OsClient } from '@aura/app-sdk';
+const os = new OsClient();
+```
+
+| Call | Does |
+|---|---|
+| `shell.overlays.create(spec)` → `{ overlay }` | draw an overlay |
+| `shell.overlays.update(id, patch)` → `{ overlay }` | change `position`, `content`, `dismissible`, `blockOutside`, `ttlMs`, `group` (`null` clears an optional field); `type` stays |
+| `shell.overlays.remove(id)` → `Overlay` | remove one |
+| `shell.overlays.removeAll({ group? })` → `number` | remove all yours, or one group's |
+| `shell.overlays.list()` → `Overlay[]` | your live overlays |
+| `shell.overlays.get(id)` → `Overlay \| null` | one of yours, also for 60 s after it went (`state: 'removed'`, `removedReason`) |
+| `shell.overlays.waitForInteraction(id, { after?, timeoutMs?, signal? })` → `{ status, overlay, interaction? }` | wait for the next interaction or removal; `status` is `interaction`, `removed` or `pending` (timed out, default 60 s) |
+| `shell.overlays.subscribe(handler, { onError? })` → unsubscribe | live events of your overlays |
+| `shell.overlays.current()` → handle or `null` | inside an overlay frame: `resize(w, h)`, `close()`, `action(id, data?)` |
+| `shell.anchors.ids` | the public anchor ids |
+| `shell.anchors.list` | the ids with their descriptions (`SHELL_ANCHORS`) |
+
+Everything works in the browser and on your server (the instance token
+there), except `current()`, which only makes sense inside an overlay frame.
+Errors are `OverlaysError`, an `OsError` with `status` and `code`.
+`SHELL_ANCHORS` and `isShellAnchorId` are also loose exports.
+
+When you call `waitForInteraction` in a loop, pass the `at` of the
+interaction you handled last as `after`, so none in between is missed.
+
+### REST
+
+| Call | Does |
+|---|---|
+| `POST /api/overlays` with an overlay spec | create → **201** `{ overlay }` |
+| `GET /api/overlays` | your live overlays → `{ items }` |
+| `DELETE /api/overlays[?group=<name>]` | remove all yours, or one group's → `{ removed }` |
+| `GET /api/overlays/<id>` | one of yours (60 s after removal too) |
+| `GET /api/overlays/<id>?waitFor=interaction[&after=<ms>]&timeout=<s>` | long-poll, `timeout` at most 25 s (default 20); header `X-Aura-Wait-Reason: interaction \| removed \| timeout` |
+| `PATCH /api/overlays/<id>` | change it → `{ overlay }`; the result is validated as a whole again |
+| `DELETE /api/overlays/<id>` | remove it (reason `removed`) → `{ overlay }` |
+| `GET /api/overlays/stream` | your events (SSE) |
+
+`POST /api/overlays/<id>/interact` exists too, but only the signed-in
+desktop calls it: an app never reports interactions with its own overlay.
+
+Errors carry a `code`:
+
+| Status | `code` | Why |
+|---|---|---|
+| 400 | `invalid-overlay` | the spec or patch is not valid; `details` lists the paths |
+| 400 | `unknown-anchor` | not a public shell anchor id |
+| 403 | | no `shell.overlays` (requested and granted) |
+| 404 | `not-found` | no such overlay, or another app's |
+| 429 | `too-many-overlays` | already 8 live overlays in this instance |
+| 429 | `rate-limited` | more than 30 changes in 10 s |
+| 503 | `overlays-unavailable` | the running core is older than the Overlay API (a restart is pending) |
+
+### Events and the stream
+
+`subscribe` (SSE `GET /api/overlays/stream`) delivers your own instance's
+events only:
+
+```text
+data: {"type":"overlay:changed","id":"ovl_…","change":"created|updated|removed","reason":"dismissed","overlay":{…}}
+data: {"type":"overlay:interacted","id":"ovl_…","interaction":{"kind":"button","id":"next","at":1766500000000},"overlay":{…}}
+```
+
+`overlay` is the item's current state (`null` once forgotten). The stream is
+live only: after a reconnect, call `list()` again.
+
+Interactions:
+
+| `kind` | When |
+|---|---|
+| `button` | the user pressed a native button (`id`) |
+| `action` | the overlay's frame sent `aura.overlay.action` (`id`, `data`) |
+| `anchor-unavailable` | the anchor went out of sight; the overlay fell back or hid |
+| `anchor-available` | the anchor is back |
+
+Removal reasons: `removed` (your app), `dismissed` (the user), `force-hidden`
+(the force-hide shortcut), `expired` (`ttlMs`), `instance-stopped`,
+`app-removed`, `app-disabled`, `permission-revoked`.
+
+### Content modes
+
+One contract for position, ownership, permission and lifecycle; three ways
+to fill the box.
+
+#### `native`: structured content (recommended)
+
+The shell renders a title, a markdown body (the notification subset, no raw
+HTML), up to 4 buttons and a step counter, in the shell's own style.
+
+```ts
+const { overlay } = await os.shell.overlays.create({
+  type: 'popover',
+  position: { anchor: 'shell.clock', placement: 'bottom' },
+  content: {
+    mode: 'native',
+    title: 'Your clock',
+    body: 'Tap it to see the **date** and your calendar.',
+    buttons: [{ id: 'ok', label: 'Got it', primary: true }],
+    step: { index: 1, total: 1 },
+  },
+});
+```
+
+A button press comes back as an interaction of kind `button`. It does not
+remove the overlay: your app decides what comes next.
+
+#### `html`: passive HTML
+
+Up to 32 KB of HTML, sanitized by the shell on every create and update and
+again where it is drawn, and rendered in a closed shadow root.
+
+```ts
+await os.shell.overlays.create({
+  type: 'custom',
+  position: { viewport: 'center' },
+  content: {
+    mode: 'html',
+    html: '<h3>Shortcuts</h3><table><tr><td><kbd>Ctrl</kbd>+<kbd>K</kbd></td><td>Search</td></tr></table>'
+        + '<p><a href="https://example.com/help">More help</a></p>',
+  },
+  ttlMs: 30_000,
+});
+```
+
+- Kept: passive text and structure tags (headings, paragraphs, lists,
+  tables, `code`, `kbd`, `blockquote`, `figure`, ...), `a` and `img`, the
+  attributes `class`, `title`, `lang`, `dir`, `style`, a few `aria-*`, `href`,
+  `src`, `alt`, sizes and table spans.
+- `style` keeps only layout and colour properties, with no URL, no function
+  other than colours and `var()`, no escape and no comment.
+- Dropped with their content: scripts, styles, frames, objects, forms and
+  their controls, SVG, MathML, media, templates.
+- Always dropped: comments, every `on*` attribute, `id`, `name`, `srcset`,
+  `target`, and every URL that is not `https:` (links may also be `mailto:`).
+- Images load only over https, without a referrer. A link opens in a new tab
+  through the shell; it never navigates the desktop.
+
+The HTML can't react to anything. For buttons, use `native`; for your own
+interactive UI, use `frame`.
+
+#### `frame`: your own page in a sandboxed frame
+
+A page of your app's own App Host, 120 to 640 px in each direction.
+
+```ts
+await os.shell.overlays.create({
+  type: 'popover',
+  position: { anchor: 'shell.dock', placement: 'top' },
+  content: { mode: 'frame', path: '/tour/picker', width: 360, height: 220 },
+});
+```
+
+`path` starts with one `/` and is a path on your own App Host: no address,
+no query, no fragment, nothing under `/_aura`. The frame runs with the app
+frame sandbox minus `allow-modals` and `allow-popups`, and talks to the
+shell only through three AuraChannel messages, which the SDK wraps:
+
+```ts
+// in /tour/picker
+const me = os.shell.overlays.current();          // null outside an overlay frame
+if (me) {
+  me.resize(360, 300);                            // aura.overlay.resize (clamped to 120..640)
+  pickButton.onclick = () => me.action('picked', { theme: 'dark' });   // aura.overlay.action
+  closeButton.onclick = () => me.close();         // aura.overlay.close
+}
+```
+
+- `action(id, data)` reaches your app as an interaction of kind `action`;
+  `data` is small JSON, at most 2 KB (413 `action-too-large` above that).
+- `close()` counts as the user dismissing it (reason `dismissed`).
+- The shell knows which overlay a message is about from the frame that sent
+  it, never from the payload. Only an overlay's own frame may send
+  `aura.overlay.*`, and nothing is accepted while the overlay is paused.
+
+### Anchors
+
+Anchors are named places in the shell's UI. Their ids are **semantic and
+public**: `shell.clock` is the clock wherever a layout puts it, and stays the
+same id when the element behind it is rebuilt. The list is `SHELL_ANCHORS`
+in `packages/app-sdk/src/anchors.ts`; a shell test makes sure every id is
+really registered.
+
+| Id | What |
+|---|---|
+| `shell.statusbar` | The top status bar. |
+| `shell.about` | The AuraOS name at the left of the status bar, which opens About. |
+| `shell.workspace-bar` | The workspace controls in the status bar: selector, number strip, tools and layout selector. |
+| `shell.clock` | The clock in the status bar. |
+| `shell.zoom` | The page zoom level in the status bar, which resets the zoom (wide screens only). |
+| `shell.settings` | The Viewport settings button in the status bar (wide screens only). |
+| `shell.dock` | The Dock at the bottom of the screen. |
+| `shell.launcher` | The launcher button in the Dock. |
+| `shell.dock.apps` | The running apps in the Dock. |
+| `shell.launcher.panel` | The launcher panel (visible while the launcher is open). |
+| `shell.launcher.search` | The search field in the launcher panel. |
+| `shell.process-manager` | The Process Manager button. |
+| `shell.process-manager.panel` | The Process Manager panel (visible while it is open). |
+| `shell.notifications` | The notification button in the Dock. |
+| `shell.notification-center` | The notification list (visible while it is open). |
+| `shell.keyboard` | The on-screen keyboard button in the Dock. |
+| `shell.desktop` | The desktop area where app windows are shown. |
+
+An anchor can exist and still not be visible right now: a closed panel, a
+part the status bar drops when it narrows, a phone layout without it. Plan
+for that with `fallback` (below). An id that is not in the list is refused
+with 400 `unknown-anchor`.
+
+For shell developers: a component registers its element next to its own
+markup with `registerAnchorById('shell.clock', 'clock')` or
+`registerAnchor(id, element)` from `lib/presentation/anchors.ts`;
+`rect(id)`, `isVisible(id)` and `watchAnchor(id, fn, { layout: true })`
+resolve it. A new public id is added to the SDK's `SHELL_ANCHORS` and the
+shell's `SHELL_ANCHOR_IDS` together.
+
+### Positioning and fallback
+
+`position` takes one of three forms:
+
+| Form | Example |
+|---|---|
+| next to an anchor | `{ anchor: 'shell.launcher', placement: 'top', offset: 12, fallback: 'center' }` |
+| a rect in viewport CSS px | `{ absolute: { x: 40, y: 80, w: 200, h: 48 }, placement: 'right' }` |
+| a side of the screen | `{ viewport: 'bottom-end', offset: { x: -16 } }` |
+
+- Placements: `top`, `top-start`, `top-end`, `bottom`, `bottom-start`,
+  `bottom-end`, `left`, `right`, `center`. Next to an anchor the default is
+  `bottom`.
+- `offset` is a gap along the placement's axis (a number) or an `x`/`y`
+  shift, at most 400 px.
+- The shell follows the anchor live (resize, zoom, layout changes), flips a
+  box to the opposite side when it does not fit and the other side does,
+  then clamps it into the screen. A box never covers the Dock strip, and a
+  viewport placement keeps the status bar free.
+- **`fallback`**: while the anchor is not visible, the overlay moves to that
+  viewport placement, or with `'hidden'` (the default) it hides. Either way
+  your app hears `anchor-unavailable`, and `anchor-available` when it is
+  back.
+
+### Security and attribution
+
+- **Attribution.** Every overlay shows the shell-drawn chip with your app's
+  name, and a close control. You can't hide or restyle it.
+- **The user can always dismiss.** The chip's close control is always there.
+  `dismissible` (default `true`) only decides whether **Esc** closes it too:
+  Esc closes the topmost dismissible overlay. The protected shortcut
+  **Ctrl+Alt+Shift+Esc** hides every app overlay (reason `force-hidden`).
+- **Below every AuraOS surface.** Overlays sit on `--aura-z-app-overlay`,
+  never in the top layer, and pause under any `security`, `system` or `lock`
+  surface: an approval, a system modal or the lock screen always comes first.
+- **No impersonation.** An overlay can't use the owner dialog's or the
+  system modal's look. A native title that claims to be AuraOS, the system,
+  a security dialog or an owner approval is refused (400), also with
+  look-alike letters or hidden characters.
+- **Ownership.** The owner of an overlay is the verified instance that
+  created it, never a field of the request. An app reads, changes and
+  removes only its own; another app's id answers 404, as if it did not
+  exist. Only the signed-in user's desktop draws it.
+- **No focus grab.** An overlay never takes the focus by itself.
+- **`blockOutside`** (spotlight only, default `false`): clicks outside the
+  hole don't reach the desktop. Use it sparingly, for a step the user must
+  not skip by accident; the close control still works.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| live overlays per app instance | 8 |
+| native text (title, body, button labels) | 4 KB UTF-8 |
+| native title | 120 characters |
+| buttons | 4, labels up to 40 characters |
+| step counter | `index` and `total` up to 50 |
+| HTML | 32 KB before sanitizing |
+| frame width and height | 120 to 640 px |
+| writes (create, update, remove) | 30 per 10 s per instance |
+| `ttlMs` | 1 s to 1 h |
+| frame action `data` | 2 KB JSON |
+| `offset` | 400 px |
+
+### Lifecycle and cleanup
+
+An overlay goes when:
+
+- your app removes it (`remove`, `removeAll`);
+- the user closes it (chip, Esc, the frame's `close()`) or force-hides all;
+- its `ttlMs` passes;
+- your instance stops, or your app is removed or disabled;
+- the owner revokes `shell.overlays`.
+
+Overlays live **in memory only**: a shell restart starts with none. Your
+stream ends; create them again if you still need them. A removed overlay
+stays readable by its owner for 60 s, so `get` and `waitForInteraction`
+learn why it went.
+
+Use `group` for related overlays (the steps of a tour) and remove them with
+`removeAll({ group })`. Clean up when your app is done; don't rely on the
+instance stopping.
+
+### Example: a three-step tour
+
+A tour with native popovers and a spotlight, which waits for the user's
+buttons and stops cleanly when the user closes a step.
+
+```ts
+import { OsClient, type OverlaySpec } from '@aura/app-sdk';
+
+const os = new OsClient();
+const GROUP = 'welcome-tour';
+
+const steps: OverlaySpec[] = [
+  {
+    type: 'spotlight',
+    position: { anchor: 'shell.launcher', placement: 'top', fallback: 'center' },
+    content: {
+      mode: 'native',
+      title: 'Start here',
+      body: 'The **launcher** opens every app you have.',
+      buttons: [{ id: 'skip', label: 'Skip tour' }, { id: 'next', label: 'Next', primary: true }],
+      step: { index: 1, total: 3 },
+    },
+    group: GROUP,
+  },
+  {
+    type: 'popover',
+    position: { anchor: 'shell.notifications', placement: 'top', fallback: 'center' },
+    content: {
+      mode: 'native',
+      title: 'Notifications',
+      body: 'Questions and messages from your apps wait here.',
+      buttons: [{ id: 'skip', label: 'Skip tour' }, { id: 'next', label: 'Next', primary: true }],
+      step: { index: 2, total: 3 },
+    },
+    group: GROUP,
+  },
+  {
+    type: 'highlight',
+    position: { anchor: 'shell.clock', placement: 'bottom', fallback: 'top' },
+    content: {
+      mode: 'native',
+      title: 'That is it',
+      body: 'Reopen this tour any time from the app menu.',
+      buttons: [{ id: 'done', label: 'Done', primary: true }],
+      step: { index: 3, total: 3 },
+    },
+    group: GROUP,
+  },
+];
+
+export async function runTour(): Promise<'done' | 'skipped' | 'closed' | 'unavailable'> {
+  if (!(await os.permissions.has('shell.overlays'))) return 'unavailable';
+  await os.shell.overlays.removeAll({ group: GROUP });      // a tour left over from before
+  try {
+    for (const spec of steps) {
+      const { overlay } = await os.shell.overlays.create(spec);
+      let after: number | undefined;
+      for (;;) {
+        const r = await os.shell.overlays.waitForInteraction(overlay.id, { after, timeoutMs: 5 * 60_000 });
+        if (r.status === 'removed') return 'closed';         // the user closed it, or it was cleaned up
+        if (r.status === 'pending') return 'closed';         // nobody answered: give up quietly
+        const i = r.interaction!;
+        after = i.at;
+        if (i.kind !== 'button') continue;                   // anchor went away or came back: keep waiting
+        if (i.id === 'skip') return 'skipped';
+        break;                                               // next or done
+      }
+      await os.shell.overlays.remove(overlay.id);
+    }
+    return 'done';
+  } finally {
+    await os.shell.overlays.removeAll({ group: GROUP }).catch(() => 0);
+  }
+}
+```
+
+The same tour works from your app's server: `new OsClient()` there sends the
+instance token, so an agent behind your app can run it too.
+
+## Future
+
+These permission names are **reserved** for a later stage. None of them
+exists yet, none can be granted, and `shell.overlays` implies none of them:
+
+| Permission | Intended for |
+|---|---|
+| `shell.anchors.read` | reading which anchors are visible and where (today an app only points at an id) |
+| `shell.introspection.read` | reading a description of the shell's current UI state |
+| `shell.interaction` | acting in the shell on the user's behalf (opening the launcher, for example) |
+
+Until then, an app knows the anchor ids (`osClient.shell.anchors.ids`), learns
+from `anchor-unavailable` when one is out of sight, and asks the shell for
+actions through the existing SDK calls (`system`, `nav`, intents).

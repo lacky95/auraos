@@ -511,6 +511,31 @@ perch on a screen edge as a tab. The full guide is [Flights](/docs/flights).
 | `handle.setTitle(t)` · `setActions([...])` · `setConfirmClose(on)` · `land()` · `close()` | title, buttons on its ongoing notification, the close veto, transitions |
 | `handle.on('change' \| 'perched' \| 'unfolded' \| 'mode' \| 'notice' \| 'closing' \| 'action' \| 'landed' \| 'closed', fn)` | events (browser only) |
 
+## osClient.shell
+
+The shell's public UI contract: overlays your app asks the shell to draw over
+the desktop, attached to public anchor ids. Needs `shell.overlays`, granted by
+the owner. The full guide is [Shell dialogs and overlays](/docs/shell-presentation).
+
+| Call | Does |
+|---|---|
+| `shell.overlays.create(spec)` → `{ overlay }` | **(B+S)** draw a highlight, spotlight, arrow, popover, banner or custom box (`native`, `html` or `frame` content) |
+| `shell.overlays.update(id, patch)` · `remove(id)` · `removeAll({ group? })` | **(B+S)** change or remove your own overlays |
+| `shell.overlays.list()` · `get(id)` | **(B+S)** your live overlays; one of them, also for 60 s after it went |
+| `shell.overlays.waitForInteraction(id, { after?, timeoutMs? })` | **(B+S)** the next button, frame action or anchor change, or the removal |
+| `shell.overlays.subscribe(handler)` → unsubscribe | **(B+S)** live `overlay:changed` and `overlay:interacted` events (SSE `/api/overlays/stream`) |
+| `shell.overlays.current()` | **(B)** inside an overlay frame: `resize`, `close`, `action` |
+| `shell.anchors.ids` · `shell.anchors.list` | the public anchor ids, and with descriptions (`SHELL_ANCHORS`) |
+
+```ts
+const { overlay } = await os.shell.overlays.create({
+  type: 'popover',
+  position: { anchor: 'shell.launcher', placement: 'top' },
+  content: { mode: 'native', title: 'Start here', body: 'Open the **launcher**.', buttons: [{ id: 'next', label: 'Next', primary: true }] },
+});
+const r = await os.shell.overlays.waitForInteraction(overlay.id, { timeoutMs: 120_000 });
+```
+
 ## osClient.context, approvals, permissions (the app contract)
 
 | Method | Signature | Note |

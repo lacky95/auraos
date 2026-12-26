@@ -137,7 +137,8 @@ as from the shell.
 Your origin is not the desktop's, so the browser itself enforces:
 
 - **No shell DOM.** `window.parent.document` and `window.top.document`
-  throw. Ask the shell through the SDK instead.
+  throw. Ask the shell through the SDK instead. To draw over the desktop (a
+  tour, a hint), use the [Overlay API](/docs/shell-presentation).
 - **No shell storage or cookies.** The desktop's `localStorage`,
   `sessionStorage`, IndexedDB and cookies are out of reach, and the
   desktop's sign-in never reaches your server.
