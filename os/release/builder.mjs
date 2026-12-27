@@ -76,7 +76,7 @@ import { ACTIVATION_BUSY, LockError, acquireLock, lockStatus } from './lock.mjs'
 import { checkMain } from './check.mjs';
 import { throwawayArgs, volumeSubpath } from './container.mjs';
 import { PRUNE_MODES, gc, listReleases, readPointer } from './gc.mjs';
-import { imageFingerprint, parseDockerfile, registryBases, satisfiesNode, targetsOf } from './images.mjs';
+import { imageFingerprint, registryBases, satisfiesNode, targetsOf, unaccountable } from './images.mjs';
 import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, assertReleaseId, layout, newJobId,
@@ -368,36 +368,48 @@ export function buildContainerArgs({ name, image, dataVolume, stagingSub, storeS
   });
 }
 
+/** An image's repository as the daemon lists it in RepoDigests: no tag, no digest, Docker Hub's own prefixes dropped. */
+const repoOf = (ref) => ref.split('@')[0].replace(/:[^/:]+$/, '').replace(/^(index\.)?docker\.io\//, '').replace(/^library\//, '');
+
+/**
+ * The digest of each base image ref (null: it can't be pinned): the ref's own digest, else the local image's
+ * RepoDigests entry for that repository, else (no local image) the registry's, through buildx imagetools (metadata
+ * only, nothing runs). A local image without such an entry (built or loaded here) is what a build would use, so the
+ * registry's digest would name something else: null.
+ */
+export async function resolveBases(docker, refs) {
+  const from = {};
+  for (const ref of refs) {
+    from[ref] = null;
+    if (!/^[A-Za-z0-9][\w.:/@-]*$/.test(ref)) continue;   // an unresolved variable, or no image ref at all
+    const own = /@(sha256:[0-9a-f]{64})$/.exec(ref);
+    if (own) { from[ref] = own[1]; continue; }
+    const local = await run(docker, ['image', 'inspect', '--format', '{{json .RepoDigests}}', ref]);
+    try {
+      if (local.code === 0) {
+        const hit = (JSON.parse(local.out.trim().split('\n').pop()) ?? []).find((d) => repoOf(d) === repoOf(ref));
+        from[ref] = hit ? hit.slice(hit.indexOf('@') + 1) : null;
+      } else {
+        const r = await run(docker, ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest}}', ref]);
+        const digest = r.code ? null : JSON.parse(r.out.slice(r.out.indexOf('{'), r.out.lastIndexOf('}') + 1)).digest;
+        if (/^sha256:[0-9a-f]{64}$/.test(digest)) from[ref] = digest;
+      }
+    } catch { /* unreadable answer: not pinned */ }
+  }
+  return from;
+}
+
 /**
  * The resolved inputs of a build (Phase 7b binding): lockfile digest, the package manager pin, the
  * Node versions of both images, the image ids, and, when the series changes the images, the
- * digest of every external base image the Dockerfile names (local RepoDigests, else the registry
- * manifest through buildx imagetools: metadata only, nothing runs).
+ * digest of every external base image the build uses (`from`: resolveBases).
  */
-export async function resolveInputs({ docker, staging, images, node, rebuildsImage = false, pinBases = false }) {
+export async function resolveInputs({ docker, staging, images, node, rebuildsImage = false, from = {} }) {
   const pkg = readJson(join(staging, 'package.json')) ?? {};
   const imageId = async (ref) => {
     const r = await run(docker, ['image', 'inspect', '--format', '{{.Id}}', ref]);
     return r.code ? null : (r.out.trim().split('\n').pop() || null);
   };
-  const from = {};
-  if (pinBases) {
-    const stages = parseDockerfile(readFileSync(join(staging, 'Dockerfile'), 'utf8'));
-    const names = new Set(stages.map((x) => x.name));
-    for (const ref of [...new Set(stages.map((x) => x.base).filter((b) => b && !names.has(b) && b !== 'scratch' && !b.includes('$')))].sort()) {
-      let digest = null;
-      if (/@sha256:[0-9a-f]{64}$/.test(ref)) digest = ref.slice(ref.indexOf('@') + 1);
-      if (!digest) {
-        const r = await run(docker, ['image', 'inspect', '--format', '{{json .RepoDigests}}', ref]);
-        try { const d = JSON.parse(r.out.trim().split('\n').pop() || '[]')[0]; if (!r.code && d) digest = d.slice(d.indexOf('@') + 1); } catch { /* not local */ }
-      }
-      if (!digest) {
-        const r = await run(docker, ['buildx', 'imagetools', 'inspect', '--raw', ref]);
-        if (!r.code && r.out.trim()) digest = `sha256:${createHash('sha256').update(r.out.trim()).digest('hex')}`;
-      }
-      from[ref] = digest;
-    }
-  }
   return {
     lockfileHash: existsSync(join(staging, 'pnpm-lock.yaml')) ? sha256File(join(staging, 'pnpm-lock.yaml')) : null,
     packageManager: typeof pkg.packageManager === 'string' ? pkg.packageManager : null,
@@ -418,7 +430,8 @@ export function inputsDiff(want, got) {
   cmp('node(shell)', want.node?.shell, got.node?.shell);
   // Reused images must be the very same; images the series rebuilds are pinned by their bases.
   if (!want.rebuildsImage) { cmp('image(base)', want.images?.base, got.images?.base); cmp('image(shell)', want.images?.shell, got.images?.shell); }
-  for (const [ref, d] of Object.entries(want.from ?? {})) cmp(`base image ${ref}`, d, got.from?.[ref]);
+  // Both ways: a base the approval doesn't name (an approval recorded without its bases) is a difference too.
+  for (const ref of new Set([...Object.keys(want.from ?? {}), ...Object.keys(got.from ?? {})])) cmp(`base image ${ref}`, want.from?.[ref], got.from?.[ref]);
   return out;
 }
 
@@ -686,10 +699,40 @@ export async function build(o) {
       }
       basesReady = true;
     };
+    // Phase 7b: an image-changing series is bound to its base images by digest. The validation resolves them; the
+    // approved build resolves them again BEFORE it builds, stops on any difference and builds from exactly those
+    // digests: a named context per ref, since BuildKit may else ask the registry for the tag again (it does with the
+    // containerd image store). Tag and digest: that store finds a local image by its tag, the classic one by the digest.
+    const basesOf = () => resolveBases(docker, registryBases(dockerfile, [BASE_TARGET, shellTarget], infra.buildArgs, { unresolved: true }));
+    const bound = rebuildsImage && Boolean(o.validateOnly || o.expectInputs);
+    let from = {};
+    const pins = [];
+    if (bound) {
+      const odd = unaccountable(dockerfile);
+      if (odd) refuse('base-image-unpinned', `the changed Dockerfile has ${odd}: its base images can not all be named and pinned by digest; write it without`);
+      if (!o.validateOnly) await pullBases();
+      from = await basesOf();
+      // BuildKit names a context without Docker Hub's prefixes and :latest: such a pin would replace a stage of that name.
+      const clash = Object.keys(from).find((r) => /^[^:@]+(:latest)?$/.test(r.slice(r.lastIndexOf('/') + 1)) && targets.some((t) => t.toLowerCase() === repoOf(r)));
+      if (clash) refuse('base-image-unpinned', `the base image ${clash} can not be pinned while a stage has the same name: rename the stage, or give the image a tag`);
+      const loose = Object.entries(from).filter(([, d]) => !d).map(([r]) => r);
+      if (loose.length) {
+        refuse('base-image-unpinned', `cannot pin the base image(s) ${loose.join(', ')} by digest: an image-changing series is built only from pinned bases. `
+          + 'Pull them on the host (docker pull) and validate again; an image built or loaded locally may have no registry digest, and a ref must be written without nested or defaulted variables or stage numbers');
+      }
+      if (!o.validateOnly) {
+        const diff = inputsDiff(o.expectInputs, { ...o.expectInputs, from });
+        if (diff.length) refuse('build-inputs-moved', `the build resolved other inputs than the approved ones: ${diff.join('; ')}`);
+        for (const [ref, d] of Object.entries(from)) if (!ref.includes('@')) pins.push('--build-context', `${ref}=docker-image://${ref}@${d}`);
+        if (pins.length && !hasBuildx) refuse('base-image-unpinned', 'the approved base images can be pinned only by buildx (BuildKit): install the buildx plugin');
+      }
+    }
     for (const [key, target, repo] of [['base', BASE_TARGET, 'aura-base'], ['shell', shellTarget, 'aura-shell']]) {
       // Validating an unapproved series that changes the images: its code is built and checked
       // in the UPSTREAM images (an image build runs Dockerfile steps on the privileged side).
-      const fingerprint = o.validateOnly && rebuildsImage ? upstreamImages[key] : imageFingerprint(staging, target, { extra: infra.digest ?? '' }).fingerprint;
+      // An image built from approved bases carries them in its fingerprint: one built from others is never reused.
+      const extra = `${infra.digest ?? ''}${pins.length ? `\0${JSON.stringify(from)}` : ''}`;
+      const fingerprint = o.validateOnly && rebuildsImage ? upstreamImages[key] : imageFingerprint(staging, target, { extra }).fingerprint;
       const tag = `${repo}:${fingerprint}`;
       images[key] = tag;
       if ((await run(docker, ['image', 'inspect', '--format', '{{.Id}}', tag])).code === 0) { log(`images: reuse ${tag}`); continue; }
@@ -699,6 +742,7 @@ export async function build(o) {
       for (const [k, v] of Object.entries(infra.buildArgs)) args.push('--build-arg', `${k}=${v}`);
       for (const sid of secretIds) args.push('--secret', `id=${sid},src=${infra.secrets[sid]}`);
       if (infra.publicContext && hasBuildx) args.push('--build-context', `aura-infra-public=${infra.publicContext}`);
+      args.push(...pins);
       // D94-DNS-1: host mappings reach the RUN steps as --add-host; servers/search are the daemon's (checked below).
       for (const h of imageNet?.apply.hosts ?? []) args.push('--add-host', `${h.name}:${h.ip}`);
       args.push(staging);
@@ -748,11 +792,8 @@ export async function build(o) {
     // Phase 7b: the RESOLVED build inputs. A validation records them; the approved build of the same
     // series must resolve to exactly the same (owner 2026-11-27: mutable dependencies or base images
     // never silently change an approved build).
-    const inputs = await resolveInputs({ docker, staging, images, node, rebuildsImage, pinBases: rebuildsImage });
-    if (o.validateOnly && rebuildsImage) {
-      const loose = Object.entries(inputs.from).filter(([, d]) => !d).map(([r]) => r);
-      if (loose.length) refuse('base-image-unpinned', `cannot pin the base image(s) ${loose.join(', ')} by digest: an image-changing series is validated only with pinned bases`);
-    }
+    if (rebuildsImage && !bound) from = await basesOf();   // authorized at install time: recorded, nothing to compare with
+    const inputs = await resolveInputs({ docker, staging, images, node, rebuildsImage, from });
     if (o.expectInputs) {
       const diff = inputsDiff(o.expectInputs, inputs);
       if (diff.length) refuse('build-inputs-moved', `the build resolved other inputs than the approved ones: ${diff.join('; ')}`);

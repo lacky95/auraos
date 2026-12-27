@@ -173,6 +173,27 @@ test('registryBases: the targets\' registry FROM images with the global ARGs sub
   ]);
   assert.deepEqual(IMG.registryBases(text, ['aura-base'], { REG: 'mirror.corp/hub' }), ['mirror.corp/hub/library/node:22']);
   assert.deepEqual(IMG.registryBases(text, ['odd']), [], 'an unresolved variable names nothing');
+  assert.deepEqual(IMG.registryBases(text, ['odd'], {}, { unresolved: true }), ['${UNSET}/x:1'], 'kept for a caller that must account for every base');
+  // A stage name counts only after its stage; a RUN mount reads an image or a stage like COPY --from does.
+  const mounts = 'FROM debian AS debian\nFROM debian AS t\nRUN --mount=type=bind,from=tools:1,target=/t --mount=type=cache,from=debian,target=/c true';
+  assert.deepEqual(IMG.registryBases(mounts, ['t']), ['debian', 'tools:1']);
+  // COPY --from names any stage, later ones too; a comment inside a continuation and the case of a mount key hide nothing.
+  assert.deepEqual(IMG.registryBases('FROM a:1 AS t\nCOPY --from=later /x /x\nFROM b:1 AS later', ['t']), ['a:1', 'b:1']);
+  assert.deepEqual(IMG.registryBases('FROM a:1 AS t\nCOPY \\\n# note\n\n--from=c:1 /x /x\nRUN --mount=FROM=d:1,target=/t true', ['t']), ['a:1', 'c:1', 'd:1']);
+  // Continued lines join with nothing, as in BuildKit: a ref split over two lines is still one ref; two backslashes continue nothing.
+  assert.deepEqual(IMG.registryBases('FROM a:1 AS t\nRUN --mount=type=bind,\\\nfrom=c:1,target=/x true\nCOPY --from=\\\nd:1 /x /x', ['t']), ['a:1', 'c:1', 'd:1']);
+  assert.deepEqual(IMG.registryBases('FROM a:1 AS t\nRUN echo \\\\\nCOPY --from=c:1 /x /x', ['t']), ['a:1', 'c:1']);
+});
+
+test('unaccountable: what hides an image from the parser is named; the real Dockerfile has none of it', () => {
+  assert.equal(IMG.unaccountable(readFileSync(join(ROOT, 'Dockerfile'), 'utf8')), null);
+  const digest = `sha256:${'a'.repeat(64)}`;
+  assert.equal(IMG.unaccountable(`# syntax=docker/dockerfile:1@${digest}\nFROM a:1`), null);
+  for (const [text, what] of [
+    ['# syntax=docker/dockerfile:1\nFROM a:1', /syntax/], ['#escape=`\nFROM a:1', /escape/], ['FROM a:1\nRUN python3 <<EOF\nfrom x import y\nEOF', /here-document/],
+    ['FROM a:1\nONBUILD COPY --from=b:1 /x /x', /ONBUILD/], ['FROM a:1\nRUN --mount=type=bind,"from=b:1",target=/t true', /quoted/],
+    [`# syntax=docker/dockerfile:1 x@${digest}\nFROM a:1`, /syntax/], ['FROM a:1\nCOPY --fr\\om=b:1 /x /x', /escaped/],
+  ]) assert.match(IMG.unaccountable(text) ?? 'none', what, text);
 });
 
 test('the staged tree must equal the verified tree: an archive that differs is refused before any build', async () => {

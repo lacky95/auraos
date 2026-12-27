@@ -12,14 +12,14 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join, normalize } from 'node:path';
 
-/** Logical lines: continuations joined, comments and blanks dropped. */
+/** Logical lines: continuations joined, comments and blanks dropped (also inside a continuation, as BuildKit does). */
 function logicalLines(text) {
   const out = [];
   let cur = '';
   for (const raw of text.split('\n')) {
     const line = raw.replace(/\r$/, '');
-    if (!cur && /^\s*#/.test(line)) continue;
-    if (/\\\s*$/.test(line)) { cur += `${line.replace(/\\\s*$/, '')} `; continue; }
+    if (/^\s*#/.test(line) || (cur && !line.trim())) continue;
+    if (/(^|[^\\])\\\s*$/.test(line)) { cur += line.replace(/\\\s*$/, ''); continue; }   // joined with nothing; two backslashes continue no line
     cur += line;
     if (cur.trim()) out.push(cur.trim());
     cur = '';
@@ -44,14 +44,16 @@ function copyArgs(rest) {
   return { flags, srcs: args.slice(0, -1) };
 }
 
-/** Bind-mount sources of `RUN --mount=type=bind,source=x` (no `from`): they read the context too. */
-function runBindSources(rest) {
+/** What `RUN --mount=…` reads: bind sources of the context (no `from`), and the stages or images named by `from`. */
+function runMounts(rest) {
   const srcs = [];
+  const froms = [];
   for (const m of rest.matchAll(/--mount=(\S+)/g)) {
-    const kv = Object.fromEntries(m[1].split(',').map((p) => p.split(/=(.*)/s)));
-    if ((kv.type ?? 'bind') === 'bind' && !kv.from) srcs.push(kv.source ?? kv.src ?? '.');
+    const kv = Object.fromEntries(m[1].split(',').map((p) => p.split(/=(.*)/s)).map(([k, v]) => [k.toLowerCase(), v]));
+    if (kv.from) froms.push(kv.from);
+    else if ((kv.type ?? 'bind') === 'bind') srcs.push(kv.source ?? kv.src ?? '.');
   }
-  return srcs;
+  return { srcs, froms };
 }
 
 /** Stages of a Dockerfile: [{ name, base, copies: [{ from, srcs }] }]. */
@@ -78,8 +80,9 @@ export function parseDockerfile(text) {
       }
       case 'RUN': {
         if (!st) break;
-        const srcs = runBindSources(rest);
+        const { srcs, froms } = runMounts(rest);
         if (srcs.length) st.copies.push({ from: null, srcs });
+        for (const from of froms) st.copies.push({ from, srcs: [] });
         break;
       }
       default: break;
@@ -88,14 +91,31 @@ export function parseDockerfile(text) {
   return stages;
 }
 
+/**
+ * What in a Dockerfile keeps this parser from naming every image the build runs from (null: nothing): a caller that
+ * must account for every base refuses it. A syntax directive is a frontend image of its own (fine with a digest).
+ */
+export function unaccountable(text) {
+  for (const m of text.matchAll(/^\s*(?:#|\/\/)\s*syntax\s*=\s*(\S*)/gim)) if (!/@sha256:[0-9a-f]{64}$/.test(m[1])) return 'a syntax directive without a digest';
+  if (/^\s*#\s*escape\s*=/im.test(text)) return 'an escape directive';
+  for (const line of logicalLines(text)) {
+    if (/^(RUN|COPY|ADD)\s.*<</i.test(line)) return 'a here-document';
+    if (/^ONBUILD\s/i.test(line)) return 'an ONBUILD instruction';
+    if (/^\S+(\s+--\S*)*\s+--\S*["'\\]/.test(line)) return 'a quoted or escaped instruction option';
+  }
+  return null;
+}
+
 export const targetsOf = (text) => parseDockerfile(text).map((s) => s.name);
 
 /**
  * The registry images the given targets are built FROM (their stage closure; not the Dockerfile's own stages, not
  * scratch), with the global ARGs (before the first FROM: their defaults, a declared one overridden by `buildArgs`)
- * substituted. A ref whose variables stay unresolved is left out (it cannot be named before the build).
+ * substituted. A ref whose variables stay unresolved is left out (it cannot be named before the build); with
+ * `unresolved` it is kept, variable and all, for a caller that must account for every base. In FROM a name is a
+ * stage only for the stages after it (`FROM debian AS debian` names the registry's debian).
  */
-export function registryBases(text, targets, buildArgs = {}) {
+export function registryBases(text, targets, buildArgs = {}, { unresolved = false } = {}) {
   const args = {};
   for (const line of logicalLines(text)) {
     const [instr, ...rest] = words(line);
@@ -108,14 +128,15 @@ export function registryBases(text, targets, buildArgs = {}) {
   }
   const stages = parseDockerfile(text);
   const names = new Set(stages.map((s) => s.name));
+  const before = (s) => new Set(stages.slice(0, stages.indexOf(s)).map((x) => x.name));
   const sub = (ref) => ref.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (m, a, b) => args[a ?? b] ?? m);
   const refs = new Set();
   for (const t of targets) {
     for (const s of stageClosure(stages, t)) {
-      for (const ref of [s.base, ...s.copies.map((c) => c.from)]) {
-        if (!ref || names.has(ref) || ref === 'scratch') continue;
+      for (const [ref, known] of [[s.base, before(s)], ...s.copies.map((c) => [c.from, names])]) {
+        if (!ref || known.has(ref) || ref === 'scratch') continue;
         const r = sub(ref);
-        if (!r.includes('$')) refs.add(r);
+        if (unresolved || !r.includes('$')) refs.add(r);
       }
     }
   }

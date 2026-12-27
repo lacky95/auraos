@@ -44,7 +44,12 @@ Activation is always yours.
    running release is untouched. The validation records the **resolved build
    inputs**: the lockfile digest, the pnpm version, the Node versions and
    image ids, and, when the series changes the images, every base image by
-   digest.
+   digest: the local image's registry digest, or the registry's when the image
+   is not on the host. A base that can't be pinned (no registry access, a
+   local image without a registry digest) stops here
+   (`base-image-unpinned`): pull it on the host with `docker pull` and
+   validate again. So does a Dockerfile whose images can't all be named: a
+   `# syntax=` line without a digest, `# escape=`, here-documents, `ONBUILD`.
 2. **Your approval of the exact diff, with your password.** The dialog shows
    the base release, the series revision and digest, the ordered patches and
    their flags (binary, mode, image or dependency changes), the components the
@@ -58,7 +63,8 @@ Activation is always yours.
    the Dockerfile or the files the images copy ("Rebuilds the AuraOS images").
    It must resolve exactly the approved inputs: a moved base image tag, another
    Node or pnpm, or a different reused image stops it (`build-inputs-moved`)
-   before anything is finalized.
+   before anything is finalized. The images are built from the approved base
+   image digests, not from the tags.
 4. **The switch.** Atomic, with a data snapshot, writes held until the new
    release is healthy, and an **automatic rollback** if it is not.
    A series that touches the Terminal warns that active sessions end; by

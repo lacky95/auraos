@@ -332,7 +332,9 @@ export function systemPatchBinding(input: { dataDir: string; rev: string; valida
     throw new SystemPatchError('binding-mismatch', 'the validated build is not of this revision: validate again');
   }
   if (!v.inputs) throw new SystemPatchError('binding-mismatch', 'the validation recorded no build inputs: validate again');
-  if (v.series.rebuildsImage && Object.values(v.inputs.from).some((d) => !d)) {
+  // No base at all: a validation from before the bases were resolved (the images are always built from some).
+  const bases = Object.values(v.inputs.from ?? {});
+  if (v.series.rebuildsImage && (!bases.length || bases.some((d) => !d))) {
     throw new SystemPatchError('binding-mismatch', 'a base image of the changed Dockerfile is not pinned by digest: validate again');
   }
   return {
@@ -360,7 +362,7 @@ export function approvalDetails(b: SystemPatchBinding, view: SeriesView): string
     ...view.patches.filter((p) => !p.enabled).map((p) => `Disabled: ${p.subject} (${p.file})`),
     `Components: ${b.components.map((c) => `${c.component}${c.modules?.length ? ` (${c.modules.join(', ')})` : ''}${c.deployed === false ? ' (not deployed in this composition)' : ''}`).join(', ') || 'none'}`,
     b.rebuildsImage
-      ? `Images: REBUILT from the patched ${b.imageFiles.join(', ') || 'Dockerfile'} after this approval; base images pinned: ${Object.entries(b.buildInputs.from).map(([r, d]) => `${r}@${(d ?? '').slice(0, 19)}`).join(', ')}`
+      ? `Images: REBUILT from the patched ${b.imageFiles.join(', ') || 'Dockerfile'} after this approval; base images pinned: ${Object.entries(b.buildInputs.from).map(([r, d]) => `${r.split('@')[0]}@${(d ?? '').slice(0, 19)}`).join(', ')}`
       : b.imageFiles.length
         ? `Images: unchanged (the series touches ${b.imageFiles.join(', ')}, which the images do not copy)`
         : 'Images: unchanged (no Dockerfile or os/ change)',

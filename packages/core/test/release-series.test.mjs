@@ -28,9 +28,9 @@ async function withEnv(env, fn) {
 }
 const err = async (p) => { try { await p; } catch (e) { return e; } assert.fail('expected a refusal'); };
 
-function setup() {
+function setup({ extra } = {}) {
   const key = throwawayKey();
-  const src = auraSource(key, { extra: (d) => write(d, 'packages/core/src/probe/probe.ts', 'export const PROBE = "upstream";\nexport const OTHER = 1;\n') });
+  const src = auraSource(key, { extra: (d) => { write(d, 'packages/core/src/probe/probe.ts', 'export const PROBE = "upstream";\nexport const OTHER = 1;\n'); extra?.(d); } });
   const data = tmp('aura-data-');
   const fake = fakeDocker(data);
   const base = { dataRoot: data, dataVolume: 'test_aura-app-data', fetchFrom: src.dir, trust: trustOf(key), log: () => {} };
@@ -213,6 +213,118 @@ test('build isolation: validate-only finalizes nothing; an image-changing series
   assert.equal(r.id, v.id);
   assert.notEqual(r.release.images.base, v.validated.images.base, 'the approved build has its own image');
   assert.deepEqual(r.release.inputs.from, v.validated.inputs.from);
+});
+
+// The real Dockerfile: every external base is `${DOCKER_IO_REGISTRY}/...`, one of them pinned by digest in the file.
+const REAL = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
+const NODE_BASE = 'FROM ${DOCKER_IO_REGISTRY}/library/node:22.23.5-bookworm AS aura-base';
+const realDockerfile = (d) => write(d, 'Dockerfile', REAL);
+const dockerfileEdit = (from, to) => ['dockerfile', (d) => {
+  assert.ok(REAL.includes(from), from);
+  write(d, 'Dockerfile', REAL.replace(from, to));
+}];
+const imageBuilds = (calls) => calls.split('\n').filter((l) => /^docker buildx build /.test(l));
+const approved = (dir, v, o = {}) => ({ series: { dir }, imageChangeApproved: true, expectSeriesDigest: v.validated.series.digest, expectInputs: v.validated.inputs, ...o });
+
+for (const [name, registry, infra] of [
+  ['docker.io', 'docker.io', undefined],
+  ['a docker.io mirror', 'm.corp.test:5000/hub', { digest: null, buildArgs: { DOCKER_IO_REGISTRY: 'm.corp.test:5000/hub' } }],
+]) {
+  test(`base images of the real Dockerfile (${name}): validated, approved and built by the same digests; a moved tag or an approval without bases is refused before any build`, async () => {
+    const s = setup({ extra: realDockerfile });
+    const o = infra ? { infra } : {};
+    const plain = await s.go({ firstInstall: true, ...o });
+    assert.deepEqual(plain.release.inputs.from, {}, 'no series: no pins');
+    assert.doesNotMatch(s.fake.calls(), /docker-image:\/\/|RepoDigests|imagetools/, 'a normal build is as before');
+    const dir = seriesDir(s.src.commit, makePatches(s.src.dir, s.src.commit, [dockerfileEdit(NODE_BASE, `${NODE_BASE}\nLABEL patched=1`)]));
+    const v = await s.go({ series: { dir }, validateOnly: true, ...o });
+    const from = v.validated.inputs.from;
+    const tags = ['library/debian:bookworm-slim', 'library/node:22.23.5-bookworm', 'library/node:22.23.5-bookworm-slim'].map((r) => `${registry}/${r}`);
+    const valkey = Object.keys(from).filter((r) => r.includes('@'));
+    assert.deepEqual(Object.keys(from).sort(), [...tags, ...valkey].sort());
+    assert.equal(valkey.length, 1);
+    assert.ok(valkey[0].startsWith(`${registry}/valkey/valkey:`) && valkey[0].endsWith(`@${from[valkey[0]]}`), 'a digest in the ref is the pin');
+    assert.ok(Object.values(from).every((d) => /^sha256:[0-9a-f]{64}$/.test(d) && !/^sha256:(0+|1+)$/.test(d)), 'the digest of that repository and of the index');
+    const n = s.fake.calls().length;
+    const moved = await err(s.go(approved(dir, v, o), { FAKE_BASE_V: '2' }));
+    assert.equal(moved.code, 'build-inputs-moved');
+    assert.ok(moved.message.includes(`base image ${tags[1]} `), moved.message);
+    const old = await err(s.go(approved(dir, v, { ...o, expectInputs: { ...v.validated.inputs, from: {} } })));
+    assert.equal(old.code, 'build-inputs-moved', 'an approval recorded without its bases needs a new one');
+    assert.deepEqual(imageBuilds(s.fake.calls().slice(n)), [], 'refused before any image build');
+    const r = await s.go(approved(dir, v, o));
+    assert.equal(r.id, v.id);
+    assert.deepEqual(r.release.inputs.from, from);
+    const builds = imageBuilds(s.fake.calls().slice(n));
+    assert.equal(builds.length, 2);
+    for (const b of builds) {
+      for (const t of tags) assert.ok(b.includes(` --build-context ${t}=docker-image://${t}@${from[t]} `), `${t}: ${b}`);
+      assert.equal(b.match(/docker-image:/g).length, tags.length, 'the ref with its own digest needs no context');
+    }
+  });
+}
+
+test('a series that moves a base to an image this host does not have: resolved from the registry, pulled by the daemon for the approved build', async () => {
+  const s = setup({ extra: realDockerfile });
+  await s.go({ firstInstall: true });
+  const dir = seriesDir(s.src.commit, makePatches(s.src.dir, s.src.commit, [dockerfileEdit(NODE_BASE, NODE_BASE.replace('22.23.5', '22.24.0'))]));
+  const ref = 'docker.io/library/node:22.24.0-bookworm';
+  const n = s.fake.calls().length;
+  const v = await s.go({ series: { dir }, validateOnly: true });
+  assert.match(v.validated.inputs.from[ref], /^sha256:/);
+  assert.doesNotMatch(s.fake.calls().slice(n), /^docker pull /m, 'an unapproved series pulls nothing');
+  const r = await s.go(approved(dir, v));
+  assert.equal(r.release.inputs.from[ref], v.validated.inputs.from[ref]);
+  assert.ok(s.fake.calls().slice(n).includes(`docker pull -q ${ref}\n`));
+});
+
+test('base-image-unpinned: a local-only image, no registry access and an unresolved ref are refused; local bases need no registry', async () => {
+  const s = setup({ extra: realDockerfile });
+  await s.go({ firstInstall: true });
+  const series = (to) => seriesDir(s.src.commit, makePatches(s.src.dir, s.src.commit, [dockerfileEdit(NODE_BASE, to)]));
+  const label = series(`${NODE_BASE}\nLABEL patched=1`);
+  const v = await s.go({ series: { dir: label }, validateOnly: true }, { FAKE_NO_REGISTRY: '1' });
+  const unpinned = async (o, env, ref) => {
+    const n = s.fake.calls().length;
+    const e = await err(s.go(o, env));
+    assert.equal(e.code, 'base-image-unpinned', e.message);
+    assert.ok(e.message.includes(ref), e.message);
+    assert.deepEqual(imageBuilds(s.fake.calls().slice(n)), []);
+  };
+  const node = 'docker.io/library/node:22.23.5-bookworm';
+  const localOnly = s.fake.calls().length;
+  await unpinned({ series: { dir: label }, validateOnly: true }, { FAKE_LOCAL_ONLY: '1' }, node);
+  assert.doesNotMatch(s.fake.calls().slice(localOnly), /imagetools/, 'the registry is not asked about an image the build would not use');
+  await unpinned(approved(label, v), { FAKE_LOCAL_ONLY: '1' }, node);
+  await unpinned({ series: { dir: series(NODE_BASE.replace('22.23.5', '22.24.0')) }, validateOnly: true }, { FAKE_NO_REGISTRY: '1' }, 'node:22.24.0-bookworm');
+  await unpinned({ series: { dir: series(NODE_BASE.replace('${DOCKER_IO_REGISTRY}', '${OTHER:-docker.io}')) }, validateOnly: true }, {}, '${OTHER:-docker.io}/library/node');
+  await unpinned({ series: { dir: series(`${NODE_BASE}\nRUN --mount=type=bind,from=tools.example/t:1,target=/t true`) }, validateOnly: true }, { FAKE_NO_REGISTRY: '1' }, 'tools.example/t:1');
+  await unpinned({ series: { dir: series(`${NODE_BASE}\nRUN cat <<EOF\nx\nEOF`) }, validateOnly: true }, {}, 'here-document');
+  await unpinned({ series: { dir: seriesDir(s.src.commit, makePatches(s.src.dir, s.src.commit, [['syntax', (d) => write(d, 'Dockerfile', `# syntax=docker/dockerfile:1\n${REAL}`)]])) }, validateOnly: true }, {}, 'syntax directive');
+  // The pin of golang:latest would be named `golang` and replace the stage (and its steps) of that name.
+  const clash = `FROM docker.io/library/golang:latest AS golang\nRUN true\n\n${NODE_BASE}\nCOPY --from=golang /x /x`;
+  await unpinned({ series: { dir: series(clash) }, validateOnly: true }, {}, 'rename the stage');
+  assert.equal((await s.go({ series: { dir: series(clash.replace(':latest', ':1.25')) }, validateOnly: true })).ok, true);
+  assert.equal((await s.go(approved(label, v), { FAKE_NO_REGISTRY: '1' })).ok, true);
+});
+
+test('an image built from other approved bases is never reused; an install-time series records its bases and builds as before', async () => {
+  const s = setup({ extra: realDockerfile });
+  await s.go({ firstInstall: true });
+  const dir = seriesDir(s.src.commit, makePatches(s.src.dir, s.src.commit, [dockerfileEdit(NODE_BASE, `${NODE_BASE}\nLABEL patched=1`)]));
+  const v1 = await s.go({ series: { dir }, validateOnly: true });
+  const n = s.fake.calls().length;
+  assert.equal((await err(s.go(approved(dir, v1), { FAKE_FAIL_BUILD: '1' }))).code, 'build', 'the images are built, the release is not');
+  const v2 = await s.go({ series: { dir }, validateOnly: true }, { FAKE_BASE_V: '2' });
+  assert.notDeepEqual(v2.validated.inputs.from, v1.validated.inputs.from);
+  await s.go(approved(dir, v2), { FAKE_BASE_V: '2' });
+  const tagsBuilt = imageBuilds(s.fake.calls().slice(n)).map((l) => / -t (\S+)/.exec(l)[1]);
+  assert.equal(new Set(tagsBuilt).size, 4, tagsBuilt.join(' '));
+
+  const i = setup({ extra: realDockerfile });
+  const r = await i.go({ firstInstall: true, series: { dir: seriesDir(i.src.commit, makePatches(i.src.dir, i.src.commit, [dockerfileEdit(NODE_BASE, `${NODE_BASE}\nLABEL patched=1`)])) }, imageChangeApproved: true });
+  assert.equal(Object.keys(r.release.inputs.from).length, 4);
+  assert.doesNotMatch(i.fake.calls(), /docker-image:/);
 });
 
 test('binding: an approved build that resolves another Node, package manager or reused image is refused', async () => {

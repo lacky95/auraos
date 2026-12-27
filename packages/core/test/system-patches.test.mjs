@@ -120,6 +120,8 @@ test('binding: recomputed from the store; a validated build of another revision 
   assert.throws(() => S.systemPatchBinding({ dataDir: data, rev, validated: { ...validated, inputs: undefined } }), (e) => e.code === 'binding-mismatch');
   const img = { ...validated, series: { ...validated.series, rebuildsImage: true, imageFiles: ['Dockerfile', 'os/base/x'] }, inputs: { ...validated.inputs, rebuildsImage: true, from: { 'node:22': null } } };
   assert.throws(() => S.systemPatchBinding({ dataDir: data, rev, validated: img }), (e) => /not pinned/.test(e.message));
+  // A validation recorded before the bases were resolved names none: never approvable, validate again.
+  assert.throws(() => S.systemPatchBinding({ dataDir: data, rev, validated: { ...img, inputs: { ...img.inputs, from: {} } } }), (e) => e.code === 'binding-mismatch' && /validate again/.test(e.message));
   const pinned = S.systemPatchBinding({ dataDir: data, rev, validated: { ...img, inputs: { ...img.inputs, from: { 'node:22': 'sha256:' + 'd'.repeat(64) } } } });
   assert.ok(S.approvalDetails(pinned, view).some((l) => /^Images: REBUILT from the patched Dockerfile, os\/base\/x after this approval; base images pinned: node:22@sha256:d/.test(l)));
   const lines = S.approvalDetails(b, view);

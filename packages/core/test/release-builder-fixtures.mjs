@@ -16,6 +16,7 @@ const imgs = path.join(S, 'images');
 const has = (t) => fs.existsSync(imgs) && fs.readFileSync(imgs, 'utf8').split('\\n').includes(t);
 const env = (k, d) => process.env[k] ?? d;
 const exit = (c) => process.exit(c);
+const baseDigest = (ref) => 'sha256:' + require('node:crypto').createHash('sha256').update(ref + ' v' + env('FAKE_BASE_V', '1')).digest('hex');
 // install.sh's preflight and start (same answers as install-sh.test.mjs's shell fake)
 if (a[0] === 'info') { console.log(a.join(' ').includes('DockerRootDir') ? env('FAKE_DOCKER_ROOT', '/nonexistent') : 'Server: fake'); exit(0); }
 if (a[0] === 'version') { console.log(env('FAKE_DOCKER_VERSION', '27.3.1')); exit(0); }
@@ -31,11 +32,21 @@ if (a[0] === 'buildx' && a[1] === 'version') exit(env('FAKE_NO_BUILDX') ? 1 : 0)
 if (a[0] === 'image' && a[1] === 'inspect') {
   const t = a[a.length - 1];
   if (!has(t)) exit(1);
+  // As the daemon lists them: every repository of the image, Docker Hub's prefixes dropped (FAKE_LOCAL_ONLY: none).
+  if (a.includes('{{json .RepoDigests}}')) {
+    const repo = t.replace(/:[^/:]+$/, '').replace(/^docker\\.io\\//, '').replace(/^library\\//, '');
+    console.log(JSON.stringify(env('FAKE_LOCAL_ONLY') ? [] : ['a.example/other@sha256:' + '0'.repeat(64), repo + '@' + baseDigest(t)]));
+  }
   if (a.includes('{{.Id}}')) console.log('sha256:' + require('node:crypto').createHash('sha256').update(t).digest('hex'));
   exit(0);
 }
-// The registry manifest of a base image (metadata only): its bytes change with FAKE_BASE_V.
-if (a[0] === 'buildx' && a[1] === 'imagetools') { console.log(JSON.stringify({ ref: a[a.length - 1], v: env('FAKE_BASE_V', '1') })); exit(0); }
+// The registry manifest of a base image (metadata only): its digest changes with FAKE_BASE_V.
+if (a[0] === 'buildx' && a[1] === 'imagetools') {
+  if (env('FAKE_NO_REGISTRY')) { console.error('ERROR: failed to do request: network is unreachable'); exit(1); }
+  console.error('WARNING: something about the client config');
+  console.log(JSON.stringify({ schemaVersion: 2, digest: baseDigest(a[a.length - 1]), manifests: [{ digest: 'sha256:' + '1'.repeat(64) }] }, null, 2));
+  exit(0);
+}
 if (a[0] === 'image' && a[1] === 'rm') exit(0);
 if (a[0] === 'volume' && a[1] === 'inspect') {
   if (a.includes('-f')) { process.stdout.write(env('FAKE_DATA_ROOT', '') + '\\n'); exit(env('FAKE_DATA_ROOT') ? 0 : 1); }
@@ -55,6 +66,8 @@ if (a[0] === 'run') {
     const r = require('node:child_process').spawnSync(cmd[0], cmd.slice(1), { stdio: 'inherit' });
     exit(r.status ?? 1);
   }
+  // install.sh's helper container (a host without node; it reads stdin, -i): run the helper here.
+  if (a[2] === '-i') { const r = require('node:child_process').spawnSync(process.execPath, a.slice(a.indexOf('node') + 1), { stdio: 'inherit' }); exit(r.status ?? 1); }
   if (a.includes('-v') && a[a.indexOf('--entrypoint') + 1] === 'node') { console.log(env('FAKE_NODE', 'v22.23.5')); exit(0); }
   const i = a.indexOf('os/release/build.sh');
   if (i < 0) exit(0);
