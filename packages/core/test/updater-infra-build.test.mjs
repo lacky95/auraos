@@ -154,7 +154,10 @@ test('a killed updater\'s run dir goes once its container is gone; never on an e
     if (holder) { holdInfraRun(dir, holder); const t = Date.now() / 1000 - ageS; utimesSync(join(dir, 'holder'), t, t); }
   };
   mk('dead', 'aura-updater-dead'); mk('alive', 'aura-updater-alive'); mk('young', 'aura-updater-young', 5); mk('build-1', null);
-  assert.equal(await sweepHeldInfraRuns(data, async () => false), 3);
+  mk('torn', 'x');
+  writeFileSync(join(data, INFRA_RUN_DIR, 'torn', 'holder'), '');
+  utimesSync(join(data, INFRA_RUN_DIR, 'torn', 'holder'), 1, 1);
+  assert.equal(await sweepHeldInfraRuns(data, async () => false), 3, 'a torn holder file names no container: removed');
   assert.deepEqual(runs(data).sort(), ['alive', 'build-1', 'dead', 'young']);
   assert.equal(await sweepHeldInfraRuns(data, async (n) => n !== 'aura-updater-alive'), 2);
   assert.deepEqual(runs(data).sort(), ['alive', 'build-1', 'young']);

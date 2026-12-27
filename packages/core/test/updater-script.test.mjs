@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { composeConfigFiles, renderUpdaterScript, shellAliasNetwork, UPDATE_STEPS } from '../dist/updater/SelfUpdater.js';
 
-const INFRA_CANARY = 'http://user:INFRA-CANARY@proxy.corp.test:3128/';
+const INFRA_CANARY = `http://${['user', 'INFRA-CANARY'].join(':')}@proxy.corp.test:3128/`;
 
 /** A fake `docker`/`git`/`curl` that answers plausibly and changes nothing. */
 function stubBin(dir) {

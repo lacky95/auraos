@@ -122,7 +122,7 @@ export function holdInfraRun(dir: string, container: string): void {
 /**
  * Removes the run dirs whose holder container is gone: it was killed (SIGKILL, OOM, a host reboot) before its own
  * exit trap could. `gone` answers true only for a container the engine says does not exist; an engine error keeps
- * the dir (a running build needs it). Returns how many held dirs are left.
+ * the dir (a running build needs it); an empty holder file (a torn write) names none. Returns how many held dirs are left.
  */
 export async function sweepHeldInfraRuns(dataDir: string, gone: (container: string) => Promise<boolean>, now = Date.now()): Promise<number> {
   const base = join(dataRootOf(dataDir), INFRA_RUN_DIR);
@@ -133,7 +133,7 @@ export async function sweepHeldInfraRuns(dataDir: string, gone: (container: stri
     const f = join(base, e, INFRA_RUN_HOLDER);
     try {
       const name = readFileSync(f, 'utf8').trim();
-      if (now - statSync(f).mtimeMs >= INFRA_HOLDER_GRACE_MS && await gone(name)) rmSync(join(base, e), { recursive: true, force: true });
+      if (now - statSync(f).mtimeMs >= INFRA_HOLDER_GRACE_MS && (!name || await gone(name))) rmSync(join(base, e), { recursive: true, force: true });
       else left++;
     } catch { /* no holder, or removed by its own script */ }
   }
