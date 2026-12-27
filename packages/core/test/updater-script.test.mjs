@@ -19,6 +19,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { composeConfigFiles, renderUpdaterScript, shellAliasNetwork, UPDATE_STEPS } from '../dist/updater/SelfUpdater.js';
 
+const INFRA_CANARY = 'http://user:INFRA-CANARY@proxy.corp.test:3128/';
+
 /** A fake `docker`/`git`/`curl` that answers plausibly and changes nothing. */
 function stubBin(dir) {
   mkdirSync(dir, { recursive: true });
@@ -44,6 +46,13 @@ case "$*" in
   *"inspect -f {{.State.Running}}"*) echo true ;;
   *"inspect -f {{.State.StartedAt}}"*) [ -f /tmp/restarted ] && echo 2026-01-01T00:00:01Z || echo 2026-01-01T00:00:00Z ;;
   *"compose version"*)             echo 2.40.3 ;;
+  # D94: the build with the per-job override. STUB_BUILD_FAILS: how many builds fail; the secret must be there.
+  *" build aura-base aura-os")
+    echo "$*" >> "$STUB_ARGS"; echo "secret=$(cat "$STUB_WORK"/infra-run/infra-secrets/infra_proxy 2>/dev/null | wc -c)" >> "$STUB_WORK/build-saw"
+    [ -n "\${STUB_BUILD_HANGS:-}" ] && { touch "$STUB_WORK/hanging"; sleep 30; }
+    n=$(grep -c . "$STUB_WORK/build-saw"); [ "$n" -gt "\${STUB_BUILD_FAILS:-0}" ] || { echo "build failed"; exit 1; } ;;
+  "image inspect"*)                [ -z "\${STUB_PULLS:-}" ] ;;
+  "pull -q"*)                      [ "\${STUB_PULLS:-}" != fail ] ;;
   *"compose"*up*)                  touch /tmp/rebuilt; [ -n "\${STUB_ARGS:-}" ] && echo "$*" >> "$STUB_ARGS"; echo "Container aura-shell Recreated" ;;
   *restart*)                       touch /tmp/restarted; echo aura-shell ;;
   *logs*)                          echo "some build output" ;;
@@ -73,7 +82,7 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
   // The checkout's shared upgrade floor check (owner D9 D #2): os/release/floor.mjs and what it imports, and the
   // texts the stub git shows for HEAD and the fetched revision (`floor` null: the fetched revision has no floor file).
@@ -109,7 +118,19 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
     log: [],
   }, null, 2));
 
+  // D94: the job's run dir as developerBuildInfra() leaves it, and what the script reads of the checkout.
+  const infraDir = join(work, 'infra-run');
+  if (infra) {
+    mkdirSync(join(infraDir, 'infra-secrets'), { recursive: true });
+    writeFileSync(join(infraDir, 'infra-secrets', 'infra_proxy'), INFRA_CANARY, { mode: 0o400 });
+    writeFileSync(join(infraDir, 'inputs.json'), JSON.stringify({ v: 1, buildArgs: { DOCKER_IO_REGISTRY: 'registry.corp.test/docker' } }));
+    if (infra !== 'lost') writeFileSync(join(infraDir, 'compose.build.yml'), 'services: {}\n');
+    copyFileSync(new URL('../../../os/release/images.mjs', import.meta.url), join(work, 'os/release/images.mjs'));
+    copyFileSync(new URL('../../../Dockerfile', import.meta.url), join(work, 'Dockerfile'));
+  }
+
   const script = renderUpdaterScript({
+    ...(infra ? { infra: { file: join(infraDir, 'compose.build.yml'), dir: infraDir } } : {}),
     jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun, composeFiles,
     ...(shellContainer ? { shellContainer } : {}),
     workDir: work,
@@ -123,9 +144,14 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   for (const f of ['/tmp/rebuilt', '/tmp/restarted', '/tmp/rebased', '/tmp/updated', '/tmp/limits-updates']) rmSync(f, { force: true });
   const bin = stubBin(join(work, 'bin'));
   let status = 0;
+  // killWhenBuilding: SIGTERM (docker stop) to the script while its build runs.
+  const argv = killWhenBuilding
+    ? ['-c', `bash "$1" & p=$!; until [ -e "$2" ]; do sleep 0.1; done; kill -TERM $p; wait $p`, 'kill', scriptFile, join(work, 'hanging')]
+    : [scriptFile];
+  const started = Date.now();
   try {
-    execFileSync('bash', [scriptFile], {
-      stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
+    execFileSync('bash', argv, {
+      stdio: ['ignore', 'ignore', 'ignore'], timeout: 60_000,
       env: { ...process.env, STUB_LABEL: composeFiles.join(','), STUB_ARGS: argsFile, STUB_DOCKER_LOG: dockerLog, STUB_WORK: work, ...(shellContainer ? { STUB_SHELL: shellContainer } : {}), STUB_ACCESS: access({}), STUB_LIMITS: '10737418240 10737418240 0 0', ...env, PATH: `${bin}:${process.env.PATH}` },
     });
   } catch (err) {
@@ -138,9 +164,15 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
   try { dockerCalls = readFileSync(dockerLog, 'utf-8'); } catch { /* docker never ran */ }
   let limitUpdates = '';
   try { limitUpdates = readFileSync('/tmp/limits-updates', 'utf-8'); } catch { /* none */ }
+  const tookMs = Date.now() - started;
+  let buildSaw = '';
+  try { buildSaw = readFileSync(join(work, 'build-saw'), 'utf-8'); } catch { /* no infra build */ }
+  let transcript = '';
+  try { transcript = readFileSync(logFile, 'utf-8'); } catch { /* none */ }
+  const infraLeft = existsSync(infraDir);
   const dotEnv = existsSync(join(work, '.env')) ? readFileSync(join(work, '.env'), 'utf-8') : null;
   rmSync(work, { recursive: true, force: true });
-  return { status, job, composeFiles, composeArgs, limitUpdates, dockerCalls, dotEnv, step: (k) => job.steps.find((s) => s.key === k) };
+  return { status, job, script, work, buildSaw, transcript, infraLeft, tookMs, composeFiles, composeArgs, limitUpdates, dockerCalls, dotEnv, step: (k) => job.steps.find((s) => s.key === k) };
 }
 
 for (const mode of ['update', 'rebuild', 'restart']) {
@@ -387,4 +419,86 @@ test('the updater joins the network on which the shell answers as aura-shell, ne
   assert.equal(shellAliasNetwork({ 'aura-89def3fe-inst-x': { Aliases: null, DNSNames: ['aura-89def3fe-shell'] } }), null);
   assert.equal(shellAliasNetwork(undefined), null);
   assert.equal(shellAliasNetwork({}), null);
+});
+
+// D94: with an infrastructure config the Developer update/rebuild builds with the per-job override, then recreates from
+// the recorded compose files alone (developerBuild.ts). Without one the program is the one it always was.
+const buildLine = (r) => `compose -p aura ${r.composeFiles.map((f) => `-f ${f}`).join(' ')} -f ${r.work}/infra-run/compose.build.yml --project-directory ${r.work} build aura-base aura-os`;
+const upLine = (r) => `compose -p aura ${r.composeFiles.map((f) => `-f ${f}`).join(' ')} --project-directory ${r.work} up -d --no-build aura-os`;
+const composeRuns = (r) => r.composeArgs.split('\n').filter(Boolean);
+const noSecret = (r) => assert.doesNotMatch(r.script + r.dockerCalls + r.transcript + JSON.stringify(r.job), /INFRA-CANARY/);
+
+test('infra: without a config the program has no trace of it: one `up -d --build` with the recorded files', () => {
+  for (const mode of ['update', 'rebuild']) {
+    const r = runMode(mode);
+    assert.deepEqual(composeRuns(r), [`compose -p aura ${r.composeFiles.map((f) => `-f ${f}`).join(' ')} --project-directory ${r.work} up -d --build aura-os`]);
+    assert.doesNotMatch(r.script, /infra_|INFRA_|rt_|trap /);
+  }
+  const o = { jobFile: '/j', logFile: '/l', fetchUrl: 'u', mode: 'update', branch: 'main', dryRun: false };
+  assert.equal(renderUpdaterScript({ ...o, infra: null }), renderUpdaterScript(o));
+});
+
+for (const mode of ['update', 'rebuild']) {
+  test(`infra: ${mode} builds with the override, recreates without it (the recorded list stays), removes the secrets`, () => {
+    const r = runMode(mode, { infra: true });
+    assert.equal(r.status, 0, r.transcript);
+    assert.deepEqual(composeRuns(r), [buildLine(r), upLine(r)]);
+    assert.equal(r.step('recreate').status, 'done');
+    assert.equal(r.buildSaw, `secret=${INFRA_CANARY.length}\n`, 'the secret file was there during the build');
+    assert.equal(r.infraLeft, false);
+    noSecret(r);
+  });
+}
+
+test('infra: the registry bases are pulled by the daemon first, through the configured mirror; a failed pull builds nothing', () => {
+  const r = runMode('rebuild', { infra: true, env: { STUB_PULLS: '1' } });
+  assert.equal(r.status, 0, r.transcript);
+  const calls = r.dockerCalls.split('\n');
+  const pulls = calls.filter((c) => c.startsWith('pull -q '));
+  assert.ok(pulls.length >= 3 && pulls.every((c) => c.startsWith('pull -q registry.corp.test/docker/')), pulls.join('\n'));
+  assert.ok(calls.lastIndexOf(pulls.at(-1)) < calls.indexOf(buildLine(r)));
+  const f = runMode('rebuild', { infra: true, env: { STUB_PULLS: 'fail' } });
+  assert.equal(f.status, 1);
+  assert.deepEqual(composeRuns(f), []);
+  assert.equal(f.step('build').status, 'failed');
+  assert.equal(f.infraLeft, false);
+});
+
+test('infra: a failed build fails the rebuild and removes the secrets; nothing is recreated', () => {
+  const r = runMode('rebuild', { infra: true, env: { STUB_BUILD_FAILS: '1' } });
+  assert.equal(r.status, 1);
+  assert.deepEqual(composeRuns(r), [buildLine(r)]);
+  assert.equal(r.infraLeft, false);
+  noSecret(r);
+});
+
+test('infra: the rollback after a failed update build uses the same inputs, then removes them', () => {
+  const r = runMode('update', { infra: true, env: { STUB_BUILD_FAILS: '1' } });
+  assert.equal(r.status, 1);
+  assert.equal(r.job.phase, 'rolled-back');
+  assert.deepEqual(composeRuns(r), [buildLine(r), buildLine(r), upLine(r)]);
+  assert.equal(r.buildSaw, `secret=${INFRA_CANARY.length}\n`.repeat(2));
+  assert.equal(r.infraLeft, false);
+  noSecret(r);
+});
+
+test('infra: the rollback after a failed gate uses the same inputs, then removes them', () => {
+  const r = runMode('update', { infra: true, env: { STUB_ACCESS: access({ value: 'report' }), STUB_ANON: '200' } });
+  assert.equal(r.status, 1);
+  assert.deepEqual(composeRuns(r), [buildLine(r), upLine(r), buildLine(r), upLine(r)]);
+  assert.equal(r.infraLeft, false);
+});
+
+test('infra: inputs that are gone when the script runs refuse the build, never build without them', () => {
+  const r = runMode('rebuild', { infra: 'lost' });
+  assert.equal(r.status, 1);
+  assert.deepEqual(composeRuns(r), []);
+  assert.match(r.transcript, /refusing to build without them/);
+});
+
+test('infra: a SIGTERM during the build removes the secrets at once (docker stop kills after 10 s)', () => {
+  const r = runMode('rebuild', { infra: true, killWhenBuilding: true, env: { STUB_BUILD_HANGS: '1' } });
+  assert.equal(r.status, 143);
+  assert.equal(r.infraLeft, false);
+  assert.ok(r.tookMs < 8_000, `${r.tookMs} ms`);
 });

@@ -15,6 +15,7 @@ export interface OsInfra {
   render: any;
   secrets: any;
   adapters: any;
+  compose: any;
 }
 
 /** Where `os/infra` is: the tree this core was built from, else the workspace (`/workspace`). */
@@ -40,10 +41,10 @@ export function loadOsInfra(): Promise<OsInfra> {
     const dir = osInfraDir();
     if (!dir) throw Object.assign(new Error('os/infra is not in this installation'), { code: 'infra-unavailable' });
     const imp = (f: string) => import(pathToFileURL(join(dir, f)).href);
-    const [config, store, render, secrets, adapters] = await Promise.all(
-      ['config.mjs', 'store.mjs', 'render.mjs', 'secrets.mjs', 'adapters/index.mjs'].map(imp),
+    const [config, store, render, secrets, adapters, compose] = await Promise.all(
+      ['config.mjs', 'store.mjs', 'render.mjs', 'secrets.mjs', 'adapters/index.mjs', 'compose.mjs'].map(imp),
     );
-    resolved = { config, store, render, secrets, adapters };
+    resolved = { config, store, render, secrets, adapters, compose };
     return resolved;
   })();
   loaded.catch(() => { loaded = null; });

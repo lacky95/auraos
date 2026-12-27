@@ -48,9 +48,9 @@
  * detached container.
  */
 import { artifactUrl } from '../infra/index.js';
-import { InfraPropagationError, loadedOsInfra, loadOsInfra, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork } from '../infra/index.js';
+import { holdInfraRun, InfraPropagationError, loadedOsInfra, loadOsInfra, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork, watchHeldInfraRuns } from '../infra/index.js';
 import type { InfraSpawnView } from '../infra/types.js';
-import { containerHolderShellOps, containerInfraArgs, launchHolderContainer } from '../runtimes/index.js';
+import { baseImageDaemonOps, containerBuildShellOps, containerHolderShellOps, containerInfraArgs, holderContainerGone, launchHolderContainer } from '../runtimes/index.js';
 import { ownershipMetadata, type OwnershipInput } from '../runtimes/ownership.js';
 import { localSystemId } from '../system/systemIdentity.js';
 import { execFileSync } from 'node:child_process';
@@ -60,6 +60,8 @@ import { join } from 'node:path';
 import { layout, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
+import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
+import { developerBuildInfra, infraConfigured, type DeveloperBuildInfra } from './developerBuild.js';
 
 /**
  * Docker Compose plugin version the updater installs when running from an
@@ -246,6 +248,10 @@ export interface StartOptions {
   dryRun?: boolean;
   /** `to-normal`: the composition of the first release (default desktop); D94 build inputs (as startBuild). */
   composition?: 'desktop' | 'server';
+  /**
+   * `update`/`rebuild`: what `prepareBuild()` returned (`file`: the per-job compose override; null: no config needs
+   * any). Not given, or null while a config is rendered: refused, never built without the configured inputs.
+   */
   infra?: { file: string; dir: string } | null;
   /** `release`: the built release to switch to. */
   releaseId?: string;
@@ -733,6 +739,19 @@ export class SelfUpdater {
   }
 
   /**
+   * D94: the infrastructure inputs of an `update` or `rebuild`, for `start({ infra })`. Null without a config. Throws
+   * when a config exists and its inputs can't be prepared (names refs and paths only): the caller refuses. The
+   * caller removes `dir` when `start()` did not launch.
+   */
+  async prepareBuild(): Promise<DeveloperBuildInfra | null> {
+    if (!infraConfigured(this.dataDir)) return null;
+    const probed = this.probe();
+    if (!probed.ok) throw new Error(probed.reason);
+    const { resolvConf } = baseImageDaemonOps({ pullTimeoutMs: BASE_IMAGE_BUILD_TIMEOUT_MS });
+    return developerBuildInfra({ dataDir: this.dataDir, probeImage: probed.image, resolvConf });
+  }
+
+  /**
    * Launch the updater. Returns the job id immediately — the work outlives
    * this process, so there is nothing to await.
    */
@@ -746,6 +765,12 @@ export class SelfUpdater {
     }
     if (this.isRunning()) return { ok: false, reason: 'An update is already running.' };
     this.settleAbandoned();
+    const dryRun = opts.dryRun === true;
+    const builds = !dryRun && (mode === 'update' || mode === 'rebuild');
+    if (builds && !opts.infra && (opts.infra === undefined ? infraConfigured(this.dataDir) : renderDigest(this.dataDir) !== null)) {
+      return { ok: false, code: 'infra-inputs', reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
+    }
+    const infra = builds ? opts.infra ?? null : null;
     const probed = this.probe();
     if (!probed.ok) return { ok: false, reason: probed.reason };
     // Git preconditions apply to `update` only. A rebuild deliberately builds
@@ -760,7 +785,6 @@ export class SelfUpdater {
       if (pre.blockers.length) return { ok: false, reason: pre.blockers[0]! };
     }
 
-    const dryRun = opts.dryRun === true;
     // Timestamped id: sorts chronologically, so "latest job" is a plain sort.
     const id = new Date().toISOString().replace(/[:.]/g, '-');
     const job: UpdateJob = {
@@ -800,8 +824,11 @@ export class SelfUpdater {
       composeFiles: probed.composeFiles,
       workDir: probed.workDir,
       shellContainer: probed.container,
+      infra,
     });
+    if (infra) holdInfraRun(infra.dir, `${UPDATER_NAME}-${id}`);
     const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    if (launched.ok && infra) watchHeldInfraRuns(this.dataDir, holderContainerGone);
     return launched.ok ? { ok: true, job } : launched;
   }
 
@@ -1277,6 +1304,7 @@ fail() {
 export function renderUpdaterScript(o: {
   jobFile: string; logFile: string; fetchUrl: string; mode: UpdateMode; branch: string; dryRun: boolean;
   project?: string; composeFiles?: string[]; workDir?: string; composeUrl?: string | null; shellContainer?: string;
+  infra?: DeveloperBuildInfra | null;
 }): string {
   return updaterScript({
     composeUrl: COMPOSE_PLUGIN_URL,
@@ -1299,10 +1327,12 @@ function updaterScript(o: {
   shellContainer?: string;
   /** The compose plugin URL without its architecture suffix; null = refused (infra-public-fallback=deny). */
   composeUrl: string | null;
+  /** D94 (developerBuild.ts): the per-job build override and its run dir; without one the script is as it always was. */
+  infra?: DeveloperBuildInfra | null;
 }): string {
   const dry = o.dryRun ? '1' : '0';
   return `
-set -uo pipefail
+set -uo pipefail${o.infra ? infraBuildSetup(o.infra) : ''}
 JOB=${o.jobFile}
 LOGFILE=${o.logFile}
 WS=${JSON.stringify(o.workDir)}
@@ -1464,11 +1494,7 @@ ensure_compose() {
   chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
   docker compose version >/dev/null 2>&1
 }
-rebuild() {
-  # Full build output to the transcript, last lines to the job summary.
-  docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --build aura-os 2>&1 \
-    | tee -a "$LOGFILE" | tail -5
-}
+${o.infra ? INFRA_REBUILD : REBUILD}
 # Final "it worked" line, phrased for the mode that ran: only an update has a
 # revision to name.
 finish_ok() {
@@ -1690,6 +1716,55 @@ fi
 exit 1
 `;
 }
+
+/**
+ * D94, first lines of the updater script: the job's build inputs (secret files included) go when it ends, on every
+ * path: bash runs the EXIT trap on a SIGTERM too, at once (a TERM trap of its own would wait for the running build and
+ * lose to `docker stop`'s SIGKILL). A SIGKILL is the shell's to clean up (infra/build.ts watchHeldInfraRuns).
+ */
+const infraBuildSetup = (infra: DeveloperBuildInfra): string => `
+INFRA_DIR=${shq(infra.dir)}
+INFRA_OVERRIDE=${shq(infra.file)}
+trap 'rm -rf "$INFRA_DIR"' EXIT
+${containerHolderShellOps()}
+${containerBuildShellOps()}`;
+
+/** rebuild(): build and recreate in one compose call. */
+const REBUILD = `rebuild() {
+  # Full build output to the transcript, last lines to the job summary.
+  docker compose -p "$PROJECT" "\${COMPOSE_ARGS[@]}" --project-directory "$WS" up -d --build aura-os 2>&1 \
+    | tee -a "$LOGFILE" | tail -5
+}`;
+
+/**
+ * rebuild() with an infrastructure config, for the update, the rebuild and the rollback alike: the registry bases by
+ * the daemon (the release builder's own parser, from the checkout as it is now), the images with the per-job
+ * override, then the recreate from the recorded compose files only. Missing inputs fail, nothing builds without them.
+ */
+const INFRA_REBUILD = `infra_bases() {
+  node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    const [ws, inputs] = process.argv.slice(1);
+    const { registryBases } = await import(ws + "/os/release/images.mjs");
+    const { buildArgs } = JSON.parse(readFileSync(inputs, "utf8"));
+    console.log(registryBases(readFileSync(ws + "/Dockerfile", "utf8"), ["aura-base", "development"], buildArgs).join("\\n"));
+  ' "$WS" "$INFRA_DIR/inputs.json"
+}
+infra_rebuild() {
+  local bases
+  if [ ! -r "$INFRA_OVERRIDE" ] || [ ! -r "$INFRA_DIR/inputs.json" ]; then
+    echo "the infrastructure build inputs of this job are gone: refusing to build without them"; return 1
+  fi
+  bases=$(infra_bases) || { echo "the base images cannot be read from $WS/Dockerfile: refusing to build"; return 1; }
+  # shellcheck disable=SC2086
+  rt_pull_missing $bases || { echo "the Docker daemon could not pull a base image (its proxy, mirror and registry login are the daemon's own)"; return 1; }
+  rt_compose_build "$WS" "$PROJECT" "$INFRA_OVERRIDE" "\${COMPOSE_ARGS[@]}" || return 1
+  rt_compose_up_no_build "$WS" "$PROJECT" aura-os "\${COMPOSE_ARGS[@]}"
+}
+rebuild() {
+  # Full build output to the transcript, last lines to the job summary.
+  infra_rebuild 2>&1 | tee -a "$LOGFILE" | tail -5
+}`;
 
 // ── release activation and rollback (Normal mode, Phase 6 U) ───────────────
 

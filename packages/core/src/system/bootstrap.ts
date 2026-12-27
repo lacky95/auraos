@@ -60,7 +60,7 @@ import { migrateUserData } from '../users/userData.js';
 import { loadInfrastructure } from '../infra/kernel.js';
 import { seedInfraPolicy } from '../infra/policy.js';
 import { importBootstrapCredentials } from '../infra/credentials.js';
-import { baseImageBuildInfra, sweepInfraRuns } from '../infra/build.js';
+import { baseImageBuildInfra, sweepInfraRuns, watchHeldInfraRuns } from '../infra/build.js';
 import { infraValidatedRecord } from '../infra/validated.js';
 import {
   commitIdentityKey, defaultIdentityKeyFile, ensureIdentityKey, identityKeyStatus, nextIdentityKeyFile,
@@ -75,7 +75,7 @@ import { AdminAudit } from '../auth/AdminAudit.js';
 import { runUserIdMigrationAtBoot, userIdMigrationReidentifyRefusal } from '../auth/userIdMigration.js';
 import { SecurityPolicyStore } from '../security/SecurityPolicyStore.js';
 import { RuntimeSettingsStore } from '../runtimes/settingsStore.js';
-import { baseImageDaemonOps } from '../runtimes/index.js';
+import { baseImageDaemonOps, holderContainerGone } from '../runtimes/index.js';
 import { RuntimeRegistry } from '../runtimes/registry.js';
 import { removeSessionSecrets } from '../runtimes/spawn/sessionArgs.js';
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
@@ -329,6 +329,7 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
     // D94: the install seed (policy, O2) and the bootstrap credentials (O3) into their stores; never blocks boot.
     // A crashed build's secret files (infra/run) never outlive it (D94 §6.3).
     try { sweepInfraRuns(dataDir); } catch { /* none */ }
+    watchHeldInfraRuns(dataDir, holderContainerGone);
     if (st.infra?.configured) {
       try {
         const auth = getAuthServices();

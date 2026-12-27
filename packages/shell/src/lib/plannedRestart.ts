@@ -16,6 +16,7 @@
  */
 // Namespace import: the running shell may cache a core build without newer exports.
 import * as core from '@aura/core';
+import { rmSync } from 'node:fs';
 import { defaultKv } from '@aura/kv-store';
 import { flushAndFreeze, restoreSettingOn, RESTART_DAEMON_KEY, SKIP_KEY, unfreeze } from './desktopSession.js';
 
@@ -28,7 +29,7 @@ export interface PlannedRestartOpts {
   /** `rollback`: also restore the data snapshot (Q35); the advisories a security rollback confirmed. */
   restoreData?: boolean;
   confirmInsecure?: string;
-  /** `to-normal` (Developer → Normal): the first release's composition and its D94 build inputs. */
+  /** `to-normal` (Developer → Normal): the first release's composition and its D94 build inputs (`update` and `rebuild` prepare their own). */
   composition?: 'desktop' | 'server';
   infra?: { file: string; dir: string };
   /** Bring the desktop (activities, workspaces, layouts) back after the restart (default true). */
@@ -56,7 +57,27 @@ async function clearFlags(): Promise<void> {
   finally { await kv.close().catch(() => undefined); }
 }
 
+/**
+ * `update` and `rebuild` build images: with an infrastructure config (D94) their inputs are prepared first, before
+ * the desktop is touched, and a config whose inputs can't be prepared refuses the run. The run dir (secret files)
+ * is the updater's once it launched; until then every way out removes it.
+ */
 export async function plannedRestart(opts: PlannedRestartOpts = {}): Promise<PlannedRestartResult> {
+  if (opts.dryRun || (opts.mode !== 'update' && opts.mode !== 'rebuild')) return restartWith(opts);
+  let built: { file: string; dir: string } | null = null;
+  let launched = false;
+  try {
+    const res = await restartWith(opts, async (updater) => (built = await updater.prepareBuild()));
+    launched = res.ok;
+    return res;
+  } finally {
+    if (built && !launched) rmSync((built as { dir: string }).dir, { recursive: true, force: true });
+  }
+}
+
+async function restartWith(
+  opts: PlannedRestartOpts, prepareBuild?: (updater: core.SelfUpdater) => Promise<{ file: string; dir: string } | null>,
+): Promise<PlannedRestartResult> {
   const updater = new core.SelfUpdater(dataDir());
   const probed = updater.probe();
   if (!probed.ok) return { ok: false, error: probed.reason ?? 'restart is not available on this machine' };
@@ -67,6 +88,16 @@ export async function plannedRestart(opts: PlannedRestartOpts = {}): Promise<Pla
   if ((opts.mode ?? 'restart') === 'update') {
     const pf = updater.preflight(opts.branch ?? 'main') as { blockers?: string[] };
     if (pf.blockers?.length) return { ok: false, error: pf.blockers.join('; ') };
+  }
+
+  let infra: { file: string; dir: string } | null | undefined = opts.infra;
+  if (prepareBuild) {
+    try { infra = await prepareBuild(updater); }
+    catch (err) {
+      // Names refs and paths only (core infra/propagate.ts), never a value.
+      const e = err as Error & { code?: string; fix?: string };
+      return { ok: false, code: e.code ?? 'infra-inputs', error: `the infrastructure inputs of the build could not be prepared, nothing was changed: ${e.message}${e.fix ? ` (${e.fix})` : ''}` };
+    }
   }
 
   const restore = opts.restore !== false;
@@ -100,7 +131,7 @@ export async function plannedRestart(opts: PlannedRestartOpts = {}): Promise<Pla
     ...(opts.restoreData ? { restoreData: true } : {}),
     ...(opts.confirmInsecure ? { confirmInsecure: opts.confirmInsecure } : {}),
     ...(opts.composition ? { composition: opts.composition } : {}),
-    ...(opts.infra ? { infra: opts.infra } : {}),
+    ...(infra !== undefined ? { infra } : {}),
     // D94 IC-6: the updater's compose download follows infra-public-fallback.
     publicFallback: await core.readInfraPolicy().then((p) => p.publicFallback, () => 'deny' as const),
     drained: true,

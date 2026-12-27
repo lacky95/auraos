@@ -4,7 +4,8 @@
  * non-secret env, the build args (the Docker Hub mirror prefix), the rendered dir as the named
  * build context, the corporate CA and the git config, and the BuildKit secret files of this build
  * (buildSecrets: every credential resolved, 0400) under `/data/aura/infra/run/<runId>/` (0700).
- * The build's script removes that dir when it ends; a leftover is swept at boot. No config: null
+ * The build's script removes that dir when it ends; a leftover is swept at boot, and one held by a
+ * container that was killed as soon as that container is gone (watchHeldInfraRuns). No config: null
  * (the builder runs exactly as today).
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
@@ -107,6 +108,43 @@ async function restrictedByPolicy(): Promise<boolean> {
   try { p = await readInfraPolicy(); } catch (err) { throw new InfraPolicyUnavailableError((err as Error).message || String(err)); }
   if (p.unavailable) throw new InfraPolicyUnavailableError(p.unavailable);
   return p.publicFallback === 'deny';
+}
+
+/** In a run dir: the name of the container that builds with it (written before its launch). */
+export const INFRA_RUN_HOLDER = 'holder';
+/** A holder container younger than this may not exist yet (`docker run` is asynchronous). */
+const INFRA_HOLDER_GRACE_MS = 90_000;
+
+export function holdInfraRun(dir: string, container: string): void {
+  writeFileSync(join(dir, INFRA_RUN_HOLDER), `${container}\n`, { mode: 0o600 });
+}
+
+/**
+ * Removes the run dirs whose holder container is gone: it was killed (SIGKILL, OOM, a host reboot) before its own
+ * exit trap could. `gone` answers true only for a container the engine says does not exist; an engine error keeps
+ * the dir (a running build needs it). Returns how many held dirs are left.
+ */
+export async function sweepHeldInfraRuns(dataDir: string, gone: (container: string) => Promise<boolean>, now = Date.now()): Promise<number> {
+  const base = join(dataRootOf(dataDir), INFRA_RUN_DIR);
+  let left = 0;
+  let entries: string[] = [];
+  try { entries = readdirSync(base); } catch { return 0; }
+  for (const e of entries) {
+    const f = join(base, e, INFRA_RUN_HOLDER);
+    try {
+      const name = readFileSync(f, 'utf8').trim();
+      if (now - statSync(f).mtimeMs >= INFRA_HOLDER_GRACE_MS && await gone(name)) rmSync(join(base, e), { recursive: true, force: true });
+      else left++;
+    } catch { /* no holder, or removed by its own script */ }
+  }
+  return left;
+}
+
+/** Sweeps now and every `everyMs` until no held run dir is left (at boot, and after an updater was launched). */
+export function watchHeldInfraRuns(dataDir: string, gone: (container: string) => Promise<boolean>, everyMs = 60_000): void {
+  void sweepHeldInfraRuns(dataDir, gone).then((left) => {
+    if (left) setTimeout(() => watchHeldInfraRuns(dataDir, gone, everyMs), everyMs).unref();
+  }, () => undefined);
 }
 
 /** Boot: remove run dirs of builds that can't still be running (older than INFRA_RUN_MAX_AGE_MS). */

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -38,6 +38,39 @@ rt_compose_up_no_build() {
 }`;
 }
 
+/**
+ * The image build of a Developer-layout update or rebuild with an infrastructure config (D94), embedded only then:
+ *   rt_pull_missing <ref>...                pulls each image the engine does not have, by the DAEMON (its proxy,
+ *                                           mirrors and login, D94 6.5), as the release builder before its build.
+ *   rt_compose_build <dir> <project> <override> [compose file args...]
+ *                                           builds the AuraOS images (aura-base, aura-os) of the project with the
+ *                                           per-job override on top. Only the build reads the override: the start
+ *                                           (rt_compose_up_no_build) names the recorded files alone, so the
+ *                                           recreated container's config_files label stays as it was.
+ */
+export function containerBuildShellOps(): string {
+  return `# ── container runtime: image build with an infrastructure config (core/src/runtimes/container/holderOps.ts) ──
+rt_pull_missing() {
+  local ref
+  for ref in "$@"; do
+    docker image inspect "$ref" >/dev/null 2>&1 && continue
+    echo "pull $ref (by the daemon)"
+    docker pull -q "$ref" || return 1
+  done
+}
+rt_compose_build() {
+  local dir="$1" project="$2" override="$3"; shift 3
+  (cd "$dir" && docker compose -p "$project" "$@" -f "$override" --project-directory "$dir" build aura-base aura-os)
+}`;
+}
+
+/** True only when the engine answers that no container `name` exists (any state); an engine error is false. */
+export function holderContainerGone(name: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('docker', ['container', 'ls', '-a', '--format', '{{.Names}}'], { timeout: 15_000 },
+      (err, stdout) => resolve(!err && !stdout.split('\n').some((l) => l.split(',').includes(name))));
+  });
+}
 
 /**
  * Launches a holder container (the updater, the release builder) from the kernel: `docker <runArgs>`, detached, so

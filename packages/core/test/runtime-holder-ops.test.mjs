@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, tmp } from './release-fixtures.mjs';
-import { containerHolderShellOps, launchHolderContainer } from '../dist/runtimes/index.js';
+import { containerHolderShellOps, holderContainerGone, launchHolderContainer } from '../dist/runtimes/index.js';
 import { renderReleaseScript, RELEASE_STEPS } from '../dist/updater/SelfUpdater.js';
 
 /** A fake docker: logs its argv; `ps -q` lists c1 c2 c3, `inspect` prints the mounts in RUNNING (one line each). */
@@ -167,4 +167,18 @@ test('G1-ARI-1: SelfUpdater launches holders only through the container runtime 
   const src = readFileSync(join(ROOT, 'packages/core/src/updater/SelfUpdater.ts'), 'utf8');
   assert.doesNotMatch(src, /spawn\(\s*['"`]docker/);
   assert.match(src, /launchHolderContainer\(args, watch\)/);
+});
+
+test('holderContainerGone: only the engine\'s complete answer without the name; an error or a longer name is not "gone"', async () => {
+  const dir = tmp('aura-holder-gone-');
+  const PATH = process.env.PATH;
+  const docker = (body) => { writeFileSync(join(dir, 'docker'), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, 'docker'), 0o755); };
+  process.env.PATH = `${dir}:${PATH}`;
+  try {
+    docker('printf "aura-updater-1x\\nother\\n"');
+    assert.equal(await holderContainerGone('aura-updater-1'), true);
+    assert.equal(await holderContainerGone('aura-updater-1x'), false);
+    docker('exit 1');
+    assert.equal(await holderContainerGone('aura-updater-1'), false);
+  } finally { process.env.PATH = PATH; }
 });

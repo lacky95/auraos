@@ -36,6 +36,7 @@ import {
   networkFor, networkView, resolveNetwork,
 } from '../infra/config.mjs';
 import { INFRA_ROOT, oci, proxy, renderInfra, trust } from '../infra/adapters/index.mjs';
+import { composeBuild, composeSecrets } from '../infra/compose.mjs';
 import { renderTree, writeTree } from '../infra/render.mjs';
 import { CredentialError, bootstrapName, checkConfigCredentials, knownSecretValues, readBootstrapCredential, redactSecrets, renderBuildSecrets } from '../infra/secrets.mjs';
 import { importSeedIfAbsent, infraDir, readStore, stageConfig, writeSeed } from '../infra/store.mjs';
@@ -77,10 +78,7 @@ function dnsOf(cfg) {
 }
 
 /** The compose image builds' host mappings (BuildKit RUN steps: `build.extra_hosts`; servers are the daemon's). */
-function buildHostsOf(cfg) {
-  const { apply } = networkFor(networkView(cfg), 'release-image');
-  return apply.hosts.length ? { extra_hosts: apply.hosts.map((h) => `${h.name}:${h.ip}`) } : {};
-}
+const buildHostsOf = (cfg) => networkFor(networkView(cfg), 'release-image').apply.hosts;
 
 /**
  * compose.infra.yml: non-secret only (the named build context with the
@@ -90,11 +88,7 @@ function buildHostsOf(cfg) {
  */
 export function renderInfraOverride(cfg, { publicDir, hasCorporateCa }) {
   const env = proxyEnv(cfg);
-  const build = {};
-  const args = oci.buildArgs(cfg);
-  if (Object.keys(args).length) build.args = args;
-  build.additional_contexts = { 'aura-infra-public': publicDir };
-  Object.assign(build, buildHostsOf(cfg));
+  const build = composeBuild({ buildArgs: oci.buildArgs(cfg), publicDir, hosts: buildHostsOf(cfg) });
   const os = { build: { ...build } };
   const runtimeEnv = { ...env };
   if (hasCorporateCa) runtimeEnv.NODE_EXTRA_CA_CERTS = '/etc/aura/infra-install/corporate-ca.pem';
@@ -124,9 +118,9 @@ export function renderReleaseOverride(cfg) {
 }
 
 /** compose.secrets.yml: BuildKit secret declarations for install-time builds only. */
-export function renderSecretsOverride(ids, secretsDir) {
-  if (!ids.length) return null;
-  const secrets = Object.fromEntries(ids.map((id) => [id, { file: join(secretsDir, id) }]));
+export function renderSecretsOverride(names, secretsDir) {
+  if (!names.length) return null;
+  const { ids, secrets } = composeSecrets(Object.fromEntries(names.map((id) => [id, join(secretsDir, id)])));
   return '# Rendered by install.sh: BuildKit secrets for this install\'s build only (D94 §6.3).\n'
     + toYaml({ services: { 'aura-base': { build: { secrets: ids } }, 'aura-os': { build: { secrets: ids } } }, secrets });
 }

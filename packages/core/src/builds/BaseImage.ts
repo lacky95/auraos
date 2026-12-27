@@ -48,7 +48,7 @@ import { pathToFileURL } from 'node:url';
  */
 import { nodeMismatch, requiredNodeNextTo } from './nodeRequirement.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from './timeouts.js';
-import type { BaseImageInfra, BuildInfraInputs } from '../infra/types.js';
+import type { BaseImageInfra, BuildInfraInputs, InfraNetworkShare } from '../infra/types.js';
 
 export const BASE_IMAGE = process.env['AURA_BASE_IMAGE'] ?? 'aura-base';
 export const BASE_IMAGE_TARGET = 'aura-base';
@@ -111,6 +111,38 @@ async function registryBasesOf(dockerfile: string, buildArgs: Record<string, str
 }
 
 const tail = (out: string, n: number) => out.trim().split('\n').slice(-n).join(' / ');
+const codedError = (code: string, message: string) => Object.assign(new Error(`${message} (${code})`), { code });
+
+/**
+ * The build's `release-image` share (host mappings to set, resolver to verify), or null when the config sets no
+ * name resolution. A refused share, or name resolution without that share, throws (D94-DNS-1, fail closed).
+ */
+export function releaseImageShare(inputs: BuildInfraInputs): InfraNetworkShare | null {
+  if (!inputs.network) return null;
+  const share = inputs.network.shares['release-image'];
+  if (!share) throw new Error('the build\'s name resolution has no release-image share: rebuild its inputs');
+  if (share.refused) throw new Error(`${share.refused.message}: ${share.refused.fix} (${share.refused.code})`);
+  return share;
+}
+
+/**
+ * D94-DNS-1, as the release builder's checkBuildResolver: when the release-image share names servers/search or the
+ * profile is restricted, the daemon's resolver (read by `resolvConf` from a default-bridge container of `probe`)
+ * must carry it. Throws (fail closed); returns the evidence line, or null when there is nothing to check.
+ */
+export async function checkDaemonResolver(
+  infra: BaseImageInfra, probe: string | undefined, resolvConf: (ref: string) => Promise<{ ok: boolean; out: string }>,
+): Promise<string | null> {
+  const net = infra.inputs.network;
+  const share = net?.shares['release-image'];
+  if (!net || !share || (!share.verify.servers.length && !share.verify.search.length && !net.restricted)) return null;
+  if (!probe) throw codedError('infra-dns-unverifiable', 'the image build needs the daemon\'s resolver checked (D94-DNS-1) but no base image is there to read it from');
+  const r = await resolvConf(probe);
+  if (!r.ok) throw codedError('infra-dns-unverifiable', `the Docker daemon's resolver could not be read (${tail(r.out, 2)}): the configured name resolution is required for the image build, so it is not built on an unknown resolver`);
+  const p = infra.checkResolver(share, { consumer: 'release-image', resolvConf: r.out, restricted: net.restricted, configuredServers: net.view.servers });
+  if (p.length) throw Object.assign(new Error(`${p.map((x) => x.message).join('; ')} (${p[0]!.code})`), { code: p[0]!.code, fix: p[0]!.fix });
+  return `D94-DNS-1 the daemon's resolver carries the configured name resolution (servers ${share.verify.servers.join(',') || '-'}, search ${share.verify.search.join(',') || '-'}, restricted ${net.restricted})`;
+}
 
 /**
  * The D94 inputs as `docker buildx build` flags, exactly as os/release/builder.mjs renders them for
@@ -123,12 +155,7 @@ export function infraBuildFlags(inputs: BuildInfraInputs): string[] {
   for (const [k, v] of Object.entries(inputs.buildArgs)) args.push('--build-arg', `${k}=${v}`);
   for (const sid of Object.keys(inputs.secrets).sort()) args.push('--secret', `id=${sid},src=${inputs.secrets[sid as keyof typeof inputs.secrets]}`);
   if (inputs.publicContext) args.push('--build-context', `aura-infra-public=${inputs.publicContext}`);
-  if (inputs.network) {
-    const share = inputs.network.shares['release-image'];
-    if (!share) throw new Error('the build\'s name resolution has no release-image share: rebuild its inputs');
-    if (share.refused) throw new Error(`${share.refused.message}: ${share.refused.fix} (${share.refused.code})`);
-    for (const h of share.apply.hosts) args.push('--add-host', `${h.name}:${h.ip}`);
-  }
+  for (const h of releaseImageShare(inputs)?.apply.hosts ?? []) args.push('--add-host', `${h.name}:${h.ip}`);
   return args;
 }
 
@@ -276,7 +303,7 @@ export class BaseImage {
    * share. Throws (fail closed) with the builder's codes: image-pull, infra-dns-unverifiable, or the check's own.
    */
   private async prepareDaemon(infra: BaseImageInfra, note: (l: string) => void): Promise<void> {
-    const err = (code: string, message: string) => Object.assign(new Error(`${message} (${code})`), { code });
+    const err = codedError;
     if (!this.deps.pull || !this.deps.resolvConf) throw err('infra-dns-unverifiable', 'this image provider cannot pull by the daemon or read its resolver');
     let bases: string[];
     try { bases = await registryBasesOf(this.dockerfile, infra.inputs.buildArgs); } catch (e) {
@@ -287,16 +314,8 @@ export class BaseImage {
       const p = await this.deps.pull(ref);
       if (!p.ok) throw err('image-pull', `the Docker daemon could not pull the base image ${ref}: ${tail(p.out, 3)} (its proxy, mirror and registry login are the daemon's own: D94 §6.5)`);
     }
-    const net = infra.inputs.network;
-    const share = net?.shares['release-image'];
-    if (!net || !share || (!share.verify.servers.length && !share.verify.search.length && !net.restricted)) return;
-    const probe = bases[0];
-    if (!probe) throw err('infra-dns-unverifiable', 'the image build needs the daemon\'s resolver checked (D94-DNS-1) but no base image is there to read it from');
-    const r = await this.deps.resolvConf(probe);
-    if (!r.ok) throw err('infra-dns-unverifiable', `the Docker daemon's resolver could not be read (${tail(r.out, 2)}): the configured name resolution is required for the image build, so it is not built on an unknown resolver`);
-    const p = infra.checkResolver(share, { consumer: 'release-image', resolvConf: r.out, restricted: net.restricted, configuredServers: net.view.servers });
-    if (p.length) throw Object.assign(new Error(`${p.map((x) => x.message).join('; ')} (${p[0]!.code})`), { code: p[0]!.code, fix: p[0]!.fix });
-    note(`[aura] D94-DNS-1 the daemon's resolver carries the configured name resolution (servers ${share.verify.servers.join(',') || '-'}, search ${share.verify.search.join(',') || '-'}, restricted ${net.restricted})`);
+    const checked = await checkDaemonResolver(infra, bases[0], this.deps.resolvConf);
+    if (checked) note(`[aura] ${checked}`);
   }
 
   /** Why the present image's Node does not meet `engines.node` (records both on the state), or null. */

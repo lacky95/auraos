@@ -8,4 +8,4 @@ export { artifactUrl, infraSpawnView, readInfraPolicy, refusePublic } from './po
 export { InfraPropagationError, infraExecEnv, readInfraManifest, renderDigest, renderedSubpath, resolveInfraNetwork } from './propagate.js';
 export { loadedOsInfra, loadOsInfra } from './osInfra.js';
 export { infraNoProxyExtra } from './kernel.js';
-export { baseImageBuildInfra } from './build.js';
+export { baseImageBuildInfra, holdInfraRun, watchHeldInfraRuns } from './build.js';
