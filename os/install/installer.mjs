@@ -416,7 +416,8 @@ export function buildInputs({ stateDir, config }) {
   // D94-DNS-1: the build's name resolution (restricted from the config's own policy seed: install time, before D64).
   const network = resolveNetwork(networkView(staged.config), ['release-image', 'release-deps'], { restricted: staged.config.policy?.publicFallback === 'deny' });
   if (network) out.network = network;
-  out.buildArgs = proxyEnv(staged.config);
+  // The docker.io mirror prefix too: the builder pulls the Dockerfile's base images by these args (registryBases).
+  out.buildArgs = { ...proxyEnv(staged.config), ...oci.buildArgs(staged.config) };
   out.env = proxyEnv(staged.config);
   const secDir = join(S, 'rendered', 'secrets');
   if (existsSync(secDir)) for (const id of readdirSync(secDir).sort()) out.secrets[id] = join(secDir, id);

@@ -103,6 +103,20 @@ test('equivalence: bootstrap:X and system:INFRA_X give the same infraDigest, bef
   assert.equal(P.infraDigest(s.data), s.staged.digest);
 });
 
+test("install.sh's build inputs name the base images through the docker.io mirror, never docker.io itself", async () => {
+  const { registryBases } = await import(join(ROOT, 'os/release/images.mjs'));
+  const s = stored();
+  const dockerfile = readFileSync(join(ROOT, 'Dockerfile'), 'utf8');
+  const { buildArgs } = INST.buildInputs({ stateDir: tmp('aura-idg-state-'), config: s.file });
+  for (const target of ['development', 'release']) {
+    const bases = registryBases(dockerfile, ['aura-base', target], buildArgs);
+    assert.ok(bases.length > 0);
+    assert.deepEqual(bases.filter((b) => !b.startsWith('artifactory.corp.example/docker-remote/')), []);
+  }
+  // Without a config: the public default, as before.
+  assert.deepEqual(INST.buildInputs({ stateDir: tmp('aura-idg-state-') }).buildArgs, {});
+});
+
 test('distinct configs stay distinct: one negative per field class', () => {
   const s = stored();
   const files = STORE.readStore(s.dir).files;
