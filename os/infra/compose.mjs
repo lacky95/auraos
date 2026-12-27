@@ -27,11 +27,15 @@ export function composeSecrets(files) {
 /**
  * The override of ONE update or rebuild job: build keys only (no runtime key), from the release build's inputs
  * (core infra/build.ts releaseBuildInfra). It is passed to `docker compose build` alone, never to `up`, so it is
- * never recorded in the shell's config_files label.
+ * never recorded in the shell's config_files label. The recorded files may hold the build keys of an OLDER config
+ * (install.sh's compose.infra.yml), so this one decides every D94 key: compose would keep a missing arg and append
+ * extra_hosts, hence the explicit public default and `!override` (an empty list removes them).
  */
 export function renderBuildOverride({ buildArgs, publicContext, hosts, secrets }) {
   const s = composeSecrets(secrets);
-  const build = { ...composeBuild({ buildArgs, publicDir: publicContext, hosts }), ...(s.ids.length ? { secrets: s.ids } : {}) };
+  const args = { DOCKER_IO_REGISTRY: 'docker.io', ...buildArgs };
+  const build = { ...composeBuild({ buildArgs: args, publicDir: publicContext, hosts }), extra_hosts: hosts.map((h) => `${h.name}:${h.ip}`), ...(s.ids.length ? { secrets: s.ids } : {}) };
   return '# Rendered for one AuraOS update or rebuild (D94); removed when the job ends.\n'
-    + toYaml({ services: Object.fromEntries(BUILD_SERVICES.map((n) => [n, { build }])), ...(s.ids.length ? { secrets: s.secrets } : {}) });
+    + toYaml({ services: Object.fromEntries(BUILD_SERVICES.map((n) => [n, { build }])), ...(s.ids.length ? { secrets: s.secrets } : {}) })
+      .replace(/^( +extra_hosts:)/gm, '$1 !override');
 }

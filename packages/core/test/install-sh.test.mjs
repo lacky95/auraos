@@ -460,8 +460,11 @@ test('Developer layout: verified checkout, first-boot handoff, then compose up',
   const sid = /^AURA_SYSTEM_ID=([0-9a-f-]{36})$/m.exec(id)?.[1];
   const sc = /^AURA_SCOPE=([0-9a-f]{8})$/m.exec(id)?.[1];
   assert.ok(readFileSync(join(dir, '.env'), 'utf8').startsWith(id), 'the checkout\'s compose reads the identity from its .env');
-  const up = lines.findIndex((l) => new RegExp(`^docker compose -p aura-${sc} --project-directory \\S+ -f \\S+/docker-compose\\.yml -f \\S+/docker-compose\\.no-proot\\.yml -f .*compose\\.infra\\.yml -f .*compose\\.secrets\\.yml up -d --build$`).test(l));
-  assert.ok(handoff >= 0 && up > handoff, r.calls);
+  const compose = (rest) => lines.findIndex((l) => new RegExp(`^docker compose -p aura-${sc} --project-directory \\S+ -f \\S+/docker-compose\\.yml -f \\S+/docker-compose\\.no-proot\\.yml -f \\S+compose\\.infra\\.yml ${rest}$`).test(l));
+  // The build alone reads the per-build secrets file: the `up` would record it on the shell, and it is deleted.
+  const build = compose('-f \\S+compose\\.secrets\\.yml build');
+  const up = compose('up -d --no-build');
+  assert.ok(handoff >= 0 && build > handoff && up > build, r.calls);
   // D117.6/D117.7 (owner option 1): the unattended choice is in the checkout's gitignored .env, before the compose up.
   const env = readFileSync(join(dir, '.env'), 'utf8');
   assert.match(env, /^AURA_BIND=127\.0\.0\.1$/m);

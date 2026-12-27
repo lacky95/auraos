@@ -61,7 +61,7 @@ import { layout, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
-import { developerBuildInfra, infraConfigured, type DeveloperBuildInfra } from './developerBuild.js';
+import { buildsWithoutInfra, developerBuildInfra, infraConfigured, type DeveloperBuildInfra } from './developerBuild.js';
 
 /**
  * Docker Compose plugin version the updater installs when running from an
@@ -250,7 +250,7 @@ export interface StartOptions {
   composition?: 'desktop' | 'server';
   /**
    * `update`/`rebuild`: what `prepareBuild()` returned (`file`: the per-job compose override; null: no config needs
-   * any). Not given, or null while a config is rendered: refused, never built without the configured inputs.
+   * any). Not given, or null while a config needs them: refused, never built without the configured inputs.
    */
   infra?: { file: string; dir: string } | null;
   /** `release`: the built release to switch to. */
@@ -357,6 +357,9 @@ export function upgradeFloorCheck(ws: string, texts: { FROM_PKG: string; TO_PKG:
   if (!r || typeof r.message !== 'string') return refused('The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.');
   return { code: r.code ?? 'min-from', message: r.message, from: r.from ?? null, minFrom: r.minFrom ?? null };
 }
+
+/** buildsWithoutInfra(), an unreadable config counted as needing its inputs (start() refuses, never throws). */
+const infraNotNeeded = (dataDir: string): boolean => { try { return buildsWithoutInfra(dataDir); } catch { return false; } };
 
 const UPDATER_NAME = 'aura-updater';
 /** A docker container name the scripts may embed (the shell's own, from docker inspect). */
@@ -767,7 +770,7 @@ export class SelfUpdater {
     this.settleAbandoned();
     const dryRun = opts.dryRun === true;
     const builds = !dryRun && (mode === 'update' || mode === 'rebuild');
-    if (builds && !opts.infra && (opts.infra === undefined ? infraConfigured(this.dataDir) : renderDigest(this.dataDir) !== null)) {
+    if (builds && !opts.infra && (opts.infra === undefined ? infraConfigured(this.dataDir) : !infraNotNeeded(this.dataDir))) {
       return { ok: false, code: 'infra-inputs', reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
     }
     const infra = builds ? opts.infra ?? null : null;
@@ -826,8 +829,14 @@ export class SelfUpdater {
       shellContainer: probed.container,
       infra,
     });
-    if (infra) holdInfraRun(infra.dir, `${UPDATER_NAME}-${id}`);
-    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    let launched: { ok: true } | { ok: false; reason: string };
+    try {
+      if (infra) holdInfraRun(infra.dir, `${UPDATER_NAME}-${id}`);
+      launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    } catch (err) {
+      // e.g. the updater's name-resolution share refused, as in startBuild: a refusal, not a crash.
+      launched = { ok: false, reason: `could not start the updater: ${(err as Error).message}` };
+    }
     if (launched.ok && infra) watchHeldInfraRuns(this.dataDir, holderContainerGone);
     return launched.ok ? { ok: true, job } : launched;
   }

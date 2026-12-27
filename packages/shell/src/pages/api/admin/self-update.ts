@@ -101,7 +101,7 @@ export const POST: APIRoute = async (ctx) => {
   // it back after (lib/plannedRestart.ts).
   const res = await plannedRestart({ mode, branch, restore });
   await auditOwner(actor, 'os.self-update', { outcome: res.ok ? 'ok' : 'failed', detail: { mode, branch: branch ?? null, restore } });
-  if (!res.ok) return res.code === 'min-from' ? floorRefused(res.error) : json({ ok: false, error: res.error }, 409);
+  if (!res.ok) return res.code === 'min-from' ? floorRefused(res.error) : json({ ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) }, 409);
   return json({ ok: true, job: res.job, activities: res.activities }, 202);
 };
 

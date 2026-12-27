@@ -13,7 +13,7 @@
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkDaemonResolver, releaseImageShare } from '../builds/index.js';
-import { baseImageBuildInfra, InfraPropagationError, loadOsInfra, renderDigest } from '../infra/index.js';
+import { baseImageBuildInfra, InfraPropagationError, loadedOsInfra, loadOsInfra, renderDigest, UPDATE_RUN_PREFIX } from '../infra/index.js';
 import { INFRA_DIR, INFRA_ROOT, type BaseImageInfra } from '../infra/types.js';
 
 /** `file`: the per-job compose override; `dir`: the job's run dir (secrets), removed when the job ends. */
@@ -22,6 +22,18 @@ export interface DeveloperBuildInfra { file: string; dir: string }
 /** True when an infrastructure config is stored or rendered: a build then needs its prepared inputs. */
 export const infraConfigured = (dataDir: string): boolean =>
   renderDigest(dataDir) !== null || existsSync(join(dataDir, INFRA_DIR, 'config.yaml'));
+
+/**
+ * True when a build needs no infrastructure inputs: no config, or one that renders to nothing (e.g. policy only).
+ * A config stored but not rendered is false, and so is one that can't be told (os/infra not loaded yet).
+ */
+export function buildsWithoutInfra(dataDir: string): boolean {
+  if (!infraConfigured(dataDir)) return true;
+  const osi = loadedOsInfra();
+  if (renderDigest(dataDir) !== null || !osi) return false;
+  const store = osi.store.readStore(osi.store.infraDir(dataDir)) as { config: unknown; files: Record<string, string> } | null;
+  return !store || osi.adapters.isEmptyRender(osi.adapters.renderInfra(store.config, { root: INFRA_ROOT, files: store.files, systemBundle: osi.adapters.trust.readSystemBundle() }));
+}
 
 export async function developerBuildInfra(o: {
   dataDir: string;
@@ -35,11 +47,9 @@ export async function developerBuildInfra(o: {
 }): Promise<DeveloperBuildInfra | null> {
   if (!infraConfigured(o.dataDir)) return null;
   const osi = await loadOsInfra();
-  const infra = await (o.prepare ?? baseImageBuildInfra)({ runId: o.runId ?? `update-${Date.now()}`, dataDir: o.dataDir });
+  const infra = await (o.prepare ?? baseImageBuildInfra)({ runId: o.runId ?? `${UPDATE_RUN_PREFIX}${Date.now()}`, dataDir: o.dataDir });
   if (!infra) {
-    // Stored but not rendered: fine only when it renders to nothing (e.g. policy only).
-    const store = osi.store.readStore(osi.store.infraDir(o.dataDir)) as { config: unknown; files: Record<string, string> } | null;
-    if (store && !osi.adapters.isEmptyRender(osi.adapters.renderInfra(store.config, { root: INFRA_ROOT, files: store.files, systemBundle: osi.adapters.trust.readSystemBundle() }))) {
+    if (!buildsWithoutInfra(o.dataDir)) {
       throw new InfraPropagationError('the stored infrastructure config is not rendered: run `aura admin infra doctor`');
     }
     return null;

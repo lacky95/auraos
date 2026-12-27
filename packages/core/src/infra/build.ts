@@ -147,7 +147,13 @@ export function watchHeldInfraRuns(dataDir: string, gone: (container: string) =>
   }, () => undefined);
 }
 
-/** Boot: remove run dirs of builds that can't still be running (older than INFRA_RUN_MAX_AGE_MS). */
+/** Run ids of a Developer update or rebuild (updater/developerBuild.ts): held by a container once launched. */
+export const UPDATE_RUN_PREFIX = 'update-';
+
+/**
+ * Boot: remove run dirs of builds that can't still be running: older than INFRA_RUN_MAX_AGE_MS, or prepared by a
+ * shell that died before it launched the updater (no holder). A held dir is sweepHeldInfraRuns' alone.
+ */
 export function sweepInfraRuns(dataDir?: string, now = Date.now()): number {
   const base = join(dataRootOf(dataDir), INFRA_RUN_DIR);
   let n = 0;
@@ -155,7 +161,8 @@ export function sweepInfraRuns(dataDir?: string, now = Date.now()): number {
   try { entries = readdirSync(base); } catch { return 0; }
   for (const e of entries) {
     try {
-      if (now - statSync(join(base, e)).mtimeMs < INFRA_RUN_MAX_AGE_MS) continue;
+      if (existsSync(join(base, e, INFRA_RUN_HOLDER))) continue;
+      if (!e.startsWith(UPDATE_RUN_PREFIX) && now - statSync(join(base, e)).mtimeMs < INFRA_RUN_MAX_AGE_MS) continue;
       rmSync(join(base, e), { recursive: true, force: true });
       n++;
     } catch { /* gone */ }

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { ROOT, tmp } from './release-fixtures.mjs';
 import { CANARY, EXAMPLE, exampleFixture } from './infra-fixtures.mjs';
-import { INFRA_RUN_DIR, holdInfraRun, releaseBuildInfra, sweepHeldInfraRuns } from '../dist/infra/build.js';
+import { INFRA_RUN_DIR, holdInfraRun, releaseBuildInfra, sweepHeldInfraRuns, sweepInfraRuns } from '../dist/infra/build.js';
 import { loadOsInfra } from '../dist/infra/osInfra.js';
 import { developerBuildInfra } from '../dist/updater/developerBuild.js';
 import { SelfUpdater } from '../dist/updater/SelfUpdater.js';
@@ -70,10 +70,41 @@ test('a config: the release build\'s inputs as a build-only override; secrets 04
   assert.deepEqual(o.secrets, Object.fromEntries(ids.map((id) => [id, { file: inputs.secrets[id] }])));
   for (const id of ids) assert.equal(statSync(inputs.secrets[id]).mode & 0o777, 0o400);
   for (const v of Object.values(CANARY)) assert.ok(!text.includes(v.split(':').pop()));
+  assert.equal(text.match(/extra_hosts: !override\n/g).length, 2, 'replaces the hosts of a recorded older config');
   // The same build keys install.sh renders for its own build.
   const cfg = STORE.readStore(d.dir).config;
   const inst = YAML.parse(INST.renderInfraOverride(cfg, { publicDir: inputs.publicContext, hasCorporateCa: true })).services['aura-base'].build;
   assert.deepEqual({ ...inst, secrets: ids }, o.services['aura-base'].build);
+});
+
+test('a config without a mirror or host mappings still decides those keys over a recorded older config', async () => {
+  const d = stored('version: 1\nnetwork:\n  proxy: { https: "http://proxy.corp.example:3128" }\n');
+  const r = await developerBuildInfra({ dataDir: d.data, probeImage: 'x', resolvConf: noProbe, prepare: prepareFrom(d.creds) });
+  const text = readFileSync(r.file, 'utf8');
+  assert.equal(text.match(/^ {6}extra_hosts: !override \[\]$/gm).length, 2, text);
+  assert.equal(text.match(/^ {8}DOCKER_IO_REGISTRY: docker\.io$/gm).length, 2, text);
+});
+
+test('start(): null is accepted for a config that sets nothing, refused for one stored but not rendered', async () => {
+  await loadOsInfra();
+  const empty = stored('version: 1\npolicy:\n  publicFallback: allow\n');
+  const code = (data) => updater(data).start({ mode: 'rebuild', infra: null }).code;
+  const rendered = R.applyGenerated(empty.dir).digest;
+  assert.equal(code(empty.data), rendered ? 'infra-inputs' : undefined);
+  assert.equal(code(stored(EXAMPLE, { render: false }).data), 'infra-inputs');
+});
+
+test('boot sweep: an update prepared but never launched goes at once; a held one and a young release build stay', () => {
+  const data = tmp('aura-devbuild-boot-');
+  const old = Date.now() / 1000 - 7 * 3600;
+  for (const [n, held, aged] of [['update-1', false, false], ['update-2', true, true], ['build-1', false, false], ['build-2', false, true]]) {
+    const dir = join(data, INFRA_RUN_DIR, n);
+    mkdirSync(dir, { recursive: true });
+    if (held) holdInfraRun(dir, 'aura-updater-x');
+    if (aged) utimesSync(dir, old, old);
+  }
+  assert.equal(sweepInfraRuns(data), 2);
+  assert.deepEqual(runs(data).sort(), ['build-1', 'update-2']);
 });
 
 test('inputs that can\'t be prepared refuse and leave no run dir: a credential, a broken render, a config never rendered', async () => {

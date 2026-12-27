@@ -813,8 +813,20 @@ ok "deployment settings in $DIR/.env (gitignored): port $BIND, PRoot $([ "$PROOT
 write_data
 ok "first-boot handoff written (system-mode developer, source.json${CONFIG:+, infrastructure seed})"
 say "Building and starting AuraOS (docker compose; BuildKit)"
+BUILD=--build
+if [ -f "$STATE_DIR/compose.secrets.yml" ]; then
+  # Build secrets (D94): only the build reads compose.secrets.yml. Compose records every -f file of the `up` on the
+  # shell (config_files), and an update refuses when a recorded one is gone: the shell starts without it.
+  # shellcheck disable=SC2046
+  if ! AURA_HOST_WORKSPACE="$DIR" AURA_SYSTEM_ID="$SYSTEM_ID" AURA_SCOPE="$SCOPE" DOCKER_BUILDKIT=1 logged docker compose -p "$P" --project-directory "$DIR" $(compose_files "$DIR") build; then
+    tail -30 "$LOG"
+    die 1 "docker compose build failed (see above)"
+  fi
+  rm -rf "$STATE_DIR/rendered/secrets" "$STATE_DIR/compose.secrets.yml"
+  BUILD=--no-build
+fi
 # shellcheck disable=SC2046
-if ! AURA_HOST_WORKSPACE="$DIR" AURA_SYSTEM_ID="$SYSTEM_ID" AURA_SCOPE="$SCOPE" DOCKER_BUILDKIT=1 logged docker compose -p "$P" --project-directory "$DIR" $(compose_files "$DIR") up -d --build; then
+if ! AURA_HOST_WORKSPACE="$DIR" AURA_SYSTEM_ID="$SYSTEM_ID" AURA_SCOPE="$SCOPE" DOCKER_BUILDKIT=1 logged docker compose -p "$P" --project-directory "$DIR" $(compose_files "$DIR") up -d $BUILD; then
   tail -30 "$LOG"
   die 1 "docker compose up failed (see above)"
 fi
