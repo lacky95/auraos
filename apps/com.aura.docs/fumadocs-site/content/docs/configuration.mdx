@@ -41,7 +41,7 @@ says which is which and links the reference for each; it does not repeat them.
 | `--patches DIR\|GIT-URL` | Install with system patches: the series is validated, shown and authorized before anything is built ([System patches](/docs/system-patches)). Normal layout only. |
 | `--patches-ref COMMIT` | The pinned series commit (40 hex) for a git URL. |
 | `--accept-patches DIGEST` | Unattended: the series digest the operator authorized. |
-| `--node-image IMAGE` | The Node image the installer's helpers run in when the host has no Node 20 or newer. |
+| `--node-image IMAGE` | The Node image of the installer's helpers and of the release builder's runner. Default: `node:22.23.5-bookworm` from Docker Hub; behind a mirror, its name there. |
 | `--check-only` | Run the preflight and stop; nothing is written. |
 | `--print-requirements` | List what a restricted network must mirror, then stop. |
 | `--yes`, `--unattended` | Never ask; refuse instead of prompting. Also the default without a terminal. |

@@ -35,7 +35,8 @@
 #   --check-only             run the preflight and stop (no writes)
 #   --print-requirements     list what a restricted network must mirror, then stop
 #   --keep-bootstrap-credentials   keep <state-dir>/credentials after the install (D94 O3)
-#   --node-image IMAGE       the Node image the helpers run in when the host has no node >= 20
+#   --node-image IMAGE       the Node image of the helpers and of the release builder's runner (default
+#                            node:22.23.5-bookworm from Docker Hub; behind a mirror: <mirror>/library/node:22.23.5-bookworm)
 #   --bind ADDR              where the shell's port 3000 is published (D117.6): loopback (127.0.0.1, this host
 #                            only), all (0.0.0.0, the network: other devices, an iPad) or an IPv4 address. Asked
 #                            when interactive; unattended without it: loopback. Both layouts (Developer: the
@@ -222,6 +223,12 @@ pull_diagnosis() {
   esac
 }
 
+# The Node image is pulled before the config is read, so its mirrors can't apply: the ways out (D94 §6.5).
+node_image_fix() {
+  tail -5 "$LOG" > "$TMP/pull"
+  echo "$(pull_diagnosis "$TMP/pull"); or name it on your mirror: --node-image <your mirror>/library/${NODE_IMAGE##*/} (this pull happens before --config applies: registries.oci.mirrors does not reach it, a registry mirror of the Docker daemon does)"
+}
+
 # ── 1. preflight ─────────────────────────────────────────────────────────────
 preflight() {
   say "AuraOS installer: preflight"
@@ -267,15 +274,14 @@ preflight() {
     if docker image inspect "$NODE_IMAGE" >/dev/null 2>&1 || logged docker pull "$NODE_IMAGE"; then
       ok "helper runtime: $NODE_IMAGE (no network)"
     else
-      tail -5 "$LOG" > "$TMP/pull"
-      check_fail registry "docker pull $NODE_IMAGE" "$(pull_diagnosis "$TMP/pull"); or install node >= 20 on the host"
+      check_fail registry "docker pull $NODE_IMAGE" "$(node_image_fix)"
       return 0
     fi
   fi
   if [ "$NODE_MODE" = host ] && ! docker image inspect "$NODE_IMAGE" >/dev/null 2>&1; then
     # The daemon pull check (D94 §6.5) with the base image the build needs anyway.
     if logged docker pull "$NODE_IMAGE"; then ok "Docker daemon pulls $NODE_IMAGE"
-    else tail -5 "$LOG" > "$TMP/pull"; check_fail registry "docker pull $NODE_IMAGE" "$(pull_diagnosis "$TMP/pull")"; fi
+    else check_fail registry "docker pull $NODE_IMAGE" "$(node_image_fix)"; fi
   fi
 
   if [ -n "$CONFIG" ]; then

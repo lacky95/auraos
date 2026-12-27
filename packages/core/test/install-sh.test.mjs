@@ -194,6 +194,44 @@ test('preflight failures name the category, the endpoint and the fix', () => {
   assert.match(r2.out, /FAIL +\[git\] file:\/\/\/nonexistent/);
 });
 
+/** A `node` the installer finds too old for its helpers (everything else runs the real one). */
+function oldHostNode(fake) {
+  writeFileSync(join(fake.bin, 'node'), `#!/bin/sh\ncase "$*" in *process.versions.node.split*) exit 1 ;; esac\nexec '${process.execPath}' "$@"\n`);
+  chmodSync(join(fake.bin, 'node'), 0o755);
+  return Object.assign(fake, { oldNode: true });
+}
+
+test('the Node image can not be pulled: the failure names --node-image on a mirror and the daemon mirror', () => {
+  const src = signedSource();
+  for (const fake of [fakeBin(), oldHostNode(fakeBin())]) {
+    const r = install(['--check-only', '--source', src.url], { fake, env: { FAKE_FAIL_PULL: '1' } });
+    assert.equal(r.status, 2, r.out);
+    assert.match(r.out, /FAIL +\[registry\] docker pull node:22\.23\.5-bookworm\n +fix: .*--node-image <your mirror>\/library\/node:22\.23\.5-bookworm .*registries\.oci\.mirrors does not reach it, a registry mirror of the Docker daemon does/);
+  }
+});
+
+test('--node-image on a mirror: the whole Normal install (helpers, runner, write-data, base images) names nothing on Docker Hub', () => {
+  const key = throwawayKey();
+  const src = auraSource(key, { extra: (d) => write(d, 'Dockerfile', readFileSync(join(ROOT, 'Dockerfile'), 'utf8')) });
+  const keyFile = join(tmp(), 'release.pub');
+  writeFileSync(keyFile, key.pem);
+  const f = exampleFixture(EXAMPLE.replace('publicFallback: deny', 'publicFallback: allow'));
+  const mirror = 'artifactory.corp.example/docker-remote';
+  const image = `${mirror}/library/node:22.23.5-bookworm`;
+  for (const fake of [fakeBin(), oldHostNode(fakeBin())]) {
+    const r = install(['--config', f.file, '--credentials-dir', f.creds, '--source', `file://${src.dir}`, '--trusted-key', keyFile, '--node-image', image], { fake });
+    assert.equal(r.status, 0, r.out);
+    const lines = r.calls.split('\n');
+    assert.ok(lines.includes(`docker pull ${image}`), r.calls);
+    assert.ok(lines.some((l) => l.startsWith('docker run ') && l.includes(` ${image} node `) && l.includes(' write-data ')), 'write-data');
+    assert.ok(lines.some((l) => l.includes(` --build-arg NODE_IMAGE=${image} --build-arg DOCKER_CLI_IMAGE=${mirror}/library/docker:`)), 'the runner');
+    assert.equal(lines.some((l) => l.startsWith('docker run --rm -i ') && l.includes(` ${image} node `)), fake.oldNode === true, 'the helpers');
+    const pulls = lines.filter((l) => l.startsWith('docker pull '));
+    assert.ok(pulls.length > 3 && pulls.every((l) => l.split(' ').pop().startsWith(`${mirror}/`)), pulls.join('\n'));
+    assert.doesNotMatch(r.calls, /[ =](docker\.io\/\S+|node:22\S*|docker:\d\S*)/);
+  }
+});
+
 test('an invalid config stops before any download, build or fetch', () => {
   const src = signedSource();
   const f = exampleFixture(EXAMPLE.replace('http://proxy.corp.example:3128        #', 'http://u:p@proxy.corp.example:3128 #'));
