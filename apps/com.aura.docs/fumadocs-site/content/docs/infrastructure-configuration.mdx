@@ -147,6 +147,9 @@ network:
   are refused.
 - Both fields are part of the [config digest](#the-config-digest-infradigest): changing them means
   rebuilding a release before it can be activated.
+- An update or rebuild in the Developer layout (Settings → About, `aura restart os --rebuild`) builds its
+  images with the stored config: proxy, CA, mirrors, host mappings and build credentials. If they can't be
+  prepared, it is refused before anything changes.
 
 ### Who gets what
 
@@ -158,7 +161,7 @@ its share according to what its runtime can do:
 | The shell (compose) | `dns`, `dns_search` in the install's compose override | `extra_hosts` |
 | Apps, OS sidecars, the app dependency builder, the updater container | `--dns`, `--dns-search` (Docker's embedded DNS keeps the internal names) | `--add-host` |
 | The release builder's dependency step | `--dns`, `--dns-search` | `--add-host` |
-| Image builds (release builder, `install.sh`) | **The Docker daemon's.** BuildKit has no per-build DNS, so the builder checks the daemon's resolver before the first image build and refuses when it lacks the configured servers or search domains | `--add-host` (compose: `build.extra_hosts`) |
+| Image builds (release builder, `install.sh`, updates and rebuilds in the Developer layout) | **The Docker daemon's.** BuildKit has no per-build DNS, so the builder checks the daemon's resolver before the first image build and refuses when it lacks the configured servers or search domains | `--add-host` (compose: `build.extra_hosts`) |
 | PRoot apps | The shell's resolver (they share its network) | The shell's hosts file, bound in; the start is refused if the shell doesn't have the mappings |
 
 A sidecar template that sets its own `dns` keeps it. With `infra-inherit=none`, apps get no
