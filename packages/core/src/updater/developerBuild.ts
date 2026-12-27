@@ -39,7 +39,7 @@ export async function developerBuildInfra(o: {
   if (!infra) {
     // Stored but not rendered: fine only when it renders to nothing (e.g. policy only).
     const store = osi.store.readStore(osi.store.infraDir(o.dataDir)) as { config: unknown; files: Record<string, string> } | null;
-    if (store && !osi.adapters.isEmptyRender(osi.adapters.renderInfra(store.config, { root: INFRA_ROOT, files: store.files }))) {
+    if (store && !osi.adapters.isEmptyRender(osi.adapters.renderInfra(store.config, { root: INFRA_ROOT, files: store.files, systemBundle: osi.adapters.trust.readSystemBundle() }))) {
       throw new InfraPropagationError('the stored infrastructure config is not rendered: run `aura admin infra doctor`');
     }
     return null;
