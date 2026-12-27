@@ -1811,7 +1811,10 @@ let initialTimeZone: string = '';
     color: var(--aura-color-primary); font-family: var(--aura-font-mono); font-size: 0.7rem; letter-spacing: 0.04em; outline: none;
     box-shadow: var(--aura-glow-subtle); -webkit-user-select: text; user-select: text;
   }
-  .ws-rename { flex: 1; text-transform: uppercase; }
+  .ws-rename { flex: 1; }
+  /* Workspace names as typed, never forced to capitals (owner, 2026-12-27):
+     the selector, the menu rows, the rename field and the layout menu head. */
+  #statusbar .ws-selector .tb-select-name, .ws-row-name, .ws-rename, .lm-head-ws { text-transform: none; letter-spacing: 0.02em; }
   #statusbar .tb-ok { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); }
   #statusbar .tb-ok:hover { color: var(--aura-color-bg); }
   #statusbar .tb-danger-fill { color: var(--aura-color-bg); background: var(--aura-color-danger); border-color: var(--aura-color-danger); }
