@@ -140,7 +140,9 @@ export async function applyToStaging({ staging, mirror, commit, patches }) {
     writeFileSync(join(gd, 'objects', 'info', 'alternates'), `${join(mirror, 'objects')}\n`);
     gitOk(staging, ['update-ref', 'HEAD', commit], { env });
     gitOk(staging, ['reset', '-q'], { env });
-    return L.amApply(staging, patches, { gitArgs: ['-c', `safe.directory=${staging}`], env });
+    // `named`: the components, the image check and the approval all read the paths a patch names.
+    const check = (content, changes) => L.refusedChanges(content, changes, { target: { kind: 'system' }, named: true }).map((f) => f.message).join('; ') || null;
+    return L.amApply(staging, patches, { gitArgs: ['-c', `safe.directory=${staging}`], env, check });
   } finally {
     rmSync(gd, { recursive: true, force: true });
   }

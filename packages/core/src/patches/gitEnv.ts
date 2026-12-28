@@ -8,12 +8,12 @@
  * of the infrastructure configuration (os/infra/adapters), so a fetch still
  * works in a restricted network. A leaf: node builtins only.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync, chownSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 
 const KEPT = [
   'PATH', 'HOME', 'XDG_CONFIG_HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
@@ -101,6 +101,33 @@ function withView<T>(as: GitUser, objects: string, head: string, sha256: boolean
   }
 }
 
+/**
+ * Whether git would wait for ever on a file of the repository: a fifo in an object store (`-L`: or a link to one; the
+ * stores its alternates name as well), or as the attributes or ignore file of `dir` or of a directory above it in the
+ * work tree `top`. Asked before git runs. One that is made later ends at the time limit of the git call.
+ */
+function wouldHang(as: GitUser, objects: string, top: string, dir: string): boolean {
+  const fifo = (args: string[]): boolean => {
+    const r = spawnSync('find', [...args, '-print', '-quit'], { ...as, cwd: '/', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 });
+    return r.signal !== null || (r.stdout?.length ?? 0) > 0;
+  };
+  const stores = [objects];
+  for (let i = 0; i < stores.length; i++) {
+    if (i > 8) return true;
+    for (const l of dataFile(join(stores[i]!, 'info', 'alternates'), as.uid).split('\n')) {
+      const store = resolve(stores[i]!, l);
+      if (l && !l.startsWith('#') && !stores.includes(store)) stores.push(store);
+    }
+  }
+  const names = ['.gitattributes', '.gitignore'];
+  const above: string[] = [];
+  for (let d = resolve(dir); d !== resolve(top) && !relative(resolve(top), d).startsWith('..');) above.push(d = dirname(d));
+  const special = (file: string): boolean => { try { return lstatSync(file).isFIFO(); } catch { return false; } };
+  return above.some((d) => names.some((n) => special(join(d, n))))
+    || fifo(['-L', ...stores.filter((s) => existsSync(s)), '-maxdepth', '3', '-type', 'p'])
+    || fifo([resolve(dir), '-type', 'p', '(', '-name', names[0]!, '-o', '-name', names[1]!, ')']);
+}
+
 /** Where a view of withGitView has its index, relative to it. */
 export const VIEW_INDEX = 'work/index';
 
@@ -119,6 +146,7 @@ export function withGitView<T>(dir: string, fn: (gitDir: string) => T, as = auth
   // A `.git` file or link names a repository elsewhere.
   const head = existsSync(own) && lstatSync(own).isDirectory() ? headOf(own).commit : null;
   if (!head) throw new Error(`${dir} is not a git repository with a commit`);
+  if (wouldHang(as, join(own, 'objects'), dir, dir)) throw new Error(`${dir} has a fifo where git reads a file`);
   return withView(as, join(own, 'objects'), head, head.length === 64, '', (view) => {
     mkdirSync(dirname(join(view, VIEW_INDEX)));
     if (as.uid !== undefined) for (const p of ['objects', dirname(VIEW_INDEX)]) chownSync(join(view, p), as.uid, as.gid!);
@@ -201,8 +229,8 @@ export function withAuthorGit<T>(dir: string, fn: (as: GitUser, repo: AuthorRepo
   const { top, gitDir, commonDir } = found;
   const config = new Map<string, string>();
   try {
-    // Read as text on stdin: git runs nothing for it, and follows no include.
-    const out = execFileSync('git', ['config', '--file', '-', '-z', '--get-regexp', `^(remote\\.origin\\.url|extensions\\.objectformat|core\\.(${VALUES.join('|')}))$`],
+    // Read as text on stdin, without its includes: git runs nothing for it.
+    const out = execFileSync('git', ['config', '--no-includes', '--file', '-', '-z', '--get-regexp', `^(remote\\.origin\\.url|extensions\\.objectformat|core\\.(${VALUES.join('|')}))$`],
       { ...as, cwd: '/', input: dataFile(join(commonDir, 'config'), as.uid), stdio: ['pipe', 'pipe', 'ignore'], timeout: 10_000 }).toString();
     for (const e of out.split('\0').filter(Boolean)) {
       const [key = '', ...value] = e.split('\n');
@@ -211,8 +239,9 @@ export function withAuthorGit<T>(dir: string, fn: (as: GitUser, repo: AuthorRepo
     }
   } catch { /* none of them set, or no readable config */ }
   const { ref, commit } = headOf(gitDir, commonDir, as.uid);
+  const special = (file: string): boolean => { try { return !statSync(resolve(top, file)).isFile(); } catch { return false; } };
   const values = VALUES.map((k) => [k, config.get(`core.${k}`)] as const)
-    .filter(([, v]) => v !== undefined && !/[\x00-\x1f]/.test(v)).map(([k, v]) => `\t${k} = "${v!.replace(/["\\]/g, '\\$&')}"\n`).join('');
+    .filter(([k, v]) => v !== undefined && !(k === 'excludesfile' && special(v)) && !/[\x00-\x1f]/.test(v)).map(([k, v]) => `\t${k} = "${v!.replace(/["\\]/g, '\\$&')}"\n`).join('');
   return withView(as, join(commonDir, 'objects'), commit ?? `ref: ${ref ?? 'refs/heads/none'}`, config.get('extensions.objectformat') === 'sha256', values, (view) => {
     const copy = (from: string, to: string): void => {
       if (!readable(from, as.uid)) return;
@@ -226,7 +255,9 @@ export function withAuthorGit<T>(dir: string, fn: (as: GitUser, repo: AuthorRepo
     copy(join(gitDir, 'index'), 'index');
     // A split index keeps most of its entries in a second file.
     for (const f of readdirSync(gitDir)) if (/^sharedindex\.[0-9a-f]+$/.test(f)) copy(join(gitDir, f), f);
-    return fn({ ...as, env: { ...as.env, GIT_DIR: view, GIT_WORK_TREE: top } },
+    // Unreadable then, not absent: every git call fails, and what is known of the repository stays.
+    const hangs = wouldHang(as, join(commonDir, 'objects'), top, realpathSync(dir));
+    return fn({ ...as, env: { ...as.env, GIT_DIR: hangs ? '/nonexistent' : view, GIT_WORK_TREE: top } },
       {
         top, origin: config.get('remote.origin.url') || null, commit, refs: () => refsOf(commonDir, as.uid),
         stashes: () => dataFile(join(commonDir, 'logs', 'refs', 'stash'), as.uid).split('\n').filter(Boolean).length,

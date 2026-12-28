@@ -132,7 +132,7 @@ export {
 export * from './identity/types.js';
 export { type IdentityRegistryCheck } from './identity/LinuxIdentityStore.js';
 export { type OwnershipRowSpec, type OwnershipReport, buildOwnershipReport } from './identity/ownershipReport.js';
-export { SOURCE_TREE_EXCLUDE, appOwnershipSpecs, chownTree } from './identity/appOwnership.js';
+export { SOURCE_TREE_EXCLUDE, appOwnershipSpecs, chownTree, removeTree } from './identity/appOwnership.js';
 export {
   type OwnershipApplyResult, OwnershipApplyError, selectApplyRows, restoreJournalEntries, ownershipJournalPath,
   revertOwnershipJournal, newOwnershipJournal, runOwnershipApply,

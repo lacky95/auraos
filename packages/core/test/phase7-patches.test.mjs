@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
@@ -199,6 +199,93 @@ test('save and apply refuse a refused patch (validate on save and before every a
   execFileSync('git', ['clone', '-q', u.repo, work]);
   assert.throws(() => applySeries(work, [{ ...evil, enabled: true }]), SeriesError);
   assert.equal(git(work, 'rev-parse', 'HEAD'), u.base, 'nothing applied');
+});
+
+/** A repo of files and one symlink, and what `git apply` makes of a patch there: null, or the changed names. */
+function applyWorld() {
+  const dir = mkdtempSync(join(tmpdir(), 'aura-p7-apply-'));
+  const key = Array.from({ length: 20 }, (_, i) => `key line ${i + 1}\n`).join('');
+  put(join(dir, 'a.txt'), 'one\ntwo\n');
+  put(join(dir, 'package.json'), '{}\n');
+  put(join(dir, 'os', 'release-keys', 'k.pub'), key);
+  mkdirSync(join(dir, 'deep', 'er'), { recursive: true });
+  symlinkSync('../../a.txt', join(dir, 'deep', 'er', 'link'));
+  symlinkSync('a.txt', join(dir, 'link'));
+  initRepo(dir, 'base');
+  const base = git(dir, 'rev-parse', 'HEAD');
+  const applies = (content) => {
+    git(dir, 'read-tree', base);
+    const r = spawnSync('git', ['-C', dir, 'apply', '--cached', '--whitespace=nowarn', '-'], { input: content });
+    return r.status === 0 ? git(dir, 'diff-index', '--cached', '--name-only', '--no-renames', base).split('\n') : null;
+  };
+  return { dir, base, applies, keyBlob: git(dir, 'rev-parse', 'HEAD:os/release-keys/k.pub') };
+}
+
+const mail = (body, head = '') => `From ${'0'.repeat(40)} Mon Sep 17 00:00:00 2001\nFrom: T <t@t>\nDate: Mon, 1 Jan 2026 00:00:00 +0000\nSubject: [PATCH] t\n${head}\n${body}`;
+const SECTION = 'diff --git a/a.txt b/a.txt\nindex 1111111..2222222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+ONE\n two\n';
+const LINK_PAIR = '--- a/link\n+++ b/link\n@@ -1 +1 @@\n-a.txt\n\\ No newline at end of file\n+/etc/passwd\n\\ No newline at end of file\n';
+
+test('validatePatch refuses every diff git apply takes and the patch format does not have', () => {
+  const w = applyWorld();
+  const verdict = (content, target = { kind: 'system' }) => validatePatch(content, { target });
+  assert.deepEqual([verdict(mail(`---\n${SECTION}`)).refused, w.applies(mail(`---\n${SECTION}`))], [[], ['a.txt']]);
+  const cases = {
+    'a pair without diff --git, alone': [mail(LINK_PAIR), 'link'],
+    'the same after a section': [mail(`---\n${SECTION}${LINK_PAIR}`), 'link'],
+    'the same before a section': [mail(`---\n${LINK_PAIR}${SECTION}`), 'link'],
+    'the same after the signature': [mail(`---\n${SECTION}-- \n2.43.0\n\n${LINK_PAIR}`), 'link'],
+    'a release key': [mail(`---\n${SECTION}--- /dev/null\n+++ b/os/release-keys/x.pub\n@@ -0,0 +1 @@\n+evil\n`), 'os/release-keys/x.pub'],
+    'package.json without its flag': [mail(`---\n${SECTION}--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-{}\n+{"scripts":{}}\n`), 'package.json'],
+    'a hunk that says less than it has': [mail(`---\n${SECTION}-- \n--- a/package.json\n+++ b/package.json\n@@ -1 +1 @@\n-{}\n+{"a":1}\n`), 'package.json'],
+    'a symlink without its mode': [mail(`---\ndiff --git a/link b/link\n${LINK_PAIR}`), 'link'],
+    'a symlink through a name that can be a symlink': [mail('---\ndiff --git a/l2 b/l2\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/l2\n@@ -0,0 +1 @@\n+deep/er/../../..\n\\ No newline at end of file\n'), 'l2'],
+    'another path in the header than in the names': [mail(`---\n${SECTION.replace('diff --git a/a.txt b/a.txt', 'diff --git a/b.txt b/b.txt')}`), 'a.txt'],
+    'a prefix that is not a/ and b/': [mail(`---\n${SECTION.replaceAll('a/a.txt', 'x/a.txt')}`), 'a.txt'],
+  };
+  for (const [what, [content, file]] of Object.entries(cases)) {
+    const names = w.applies(content);
+    // Some git versions refuse one of them too; what counts is that none is taken by git and by the validator.
+    if (names) assert.ok(names.includes(file), `${what}: git changes ${file}`);
+    const v = verdict(content);
+    assert.equal(v.ok, false, `${what}: refused`);
+    assert.equal(verdict(content, APP).ok, false, `${what}: refused for an app`);
+  }
+  assert.ok(['a pair without diff --git, alone', 'a release key', 'the same after the signature'].every((k) => w.applies(cases[k][0])), 'git takes the pairs');
+});
+
+test('validatePatch: the mail around the diff is plain, one message, and holds no diff of its own', () => {
+  const codes = (content) => validatePatch(content, { target: APP }).refused.map((f) => f.code);
+  const utf8 = 'MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n';
+  assert.deepEqual(codes(mail(`Größe - text\n\nFrom 2026 on: a note\n---\n a.txt | 2 +-\n\n${SECTION}-- \n2.39.5 (Apple Git-154)\n\n`, utf8)), []);
+  for (const head of ['Content-Transfer-Encoding: base64\n', 'Content-Transfer-Encoding:\n quoted-printable\n', 'Content-Type: text/plain;\n format=flowed; delsp=yes\n',
+    'Content-Type: text/plain; charset=UTF-7\n', 'Content-Type: multipart/mixed; boundary=x\n', '>From x\nContent-Transfer-Encoding: base64\n']) {
+    assert.deepEqual(codes(mail(`---\n${SECTION}`, head)), ['unreadable'], head);
+  }
+  assert.deepEqual(codes(mail(`a\n\nFrom ${'0'.repeat(40)} Mon Sep 17 00:00:00 2001\n\nb\n---\n${SECTION}`)), ['unreadable'], 'a second mail');
+  assert.deepEqual(codes(`# HG changeset patch\n${mail(SECTION)}`).slice(0, 1), ['unreadable'], 'another format');
+  assert.ok(codes(mail(`diff -u is what I used\n---\n${SECTION}`)).includes('unreadable'));
+  // What a removed line that begins with "-- " looks like is still a line of its hunk.
+  const sql = 'diff --git a/q.sql b/q.sql\nindex 1111111..2222222 100644\n--- a/q.sql\n+++ b/q.sql\n@@ -1,3 +1,3 @@\n--- note\n+++ note\n select 1;\n-a\n+b\n';
+  const v = validatePatch(mail(`---\n${sql}`), { target: APP });
+  assert.deepEqual([v.refused, v.files.map((f) => [f.path, f.added, f.removed])], [[], [['q.sql', 2, 2]]]);
+});
+
+test('apply checks what a patch changed: --3way may not put it into a file with another name', () => {
+  const w = applyWorld();
+  // The base has the key's content under the name docs/x: git takes the key for the renamed docs/x.
+  const moved = mail(`---\ndiff --git a/docs/x b/docs/x\nindex ${w.keyBlob}..1111111 100644\n--- a/docs/x\n+++ b/docs/x\n@@ -1,4 +1,4 @@\n-key line 1\n+EVIL\n key line 2\n key line 3\n key line 4\n`);
+  const patch = { file: 'patches/0001-docs.patch', subject: 'docs', enabled: true, content: moved };
+  const system = { kind: 'system' };
+  assert.deepEqual(validatePatch(moved, { target: system }).refused, [], 'the patch itself names docs/x only');
+  const r = applySeries(w.dir, [patch], { target: system });
+  assert.deepEqual([r.ok, r.applied, r.failed?.file], [false, 0, patch.file]);
+  assert.match(r.message, /os\/release-keys\/k\.pub: the release trust anchor/);
+  assert.equal(git(w.dir, 'rev-parse', 'HEAD'), w.base, 'backed out');
+  assert.match(readFileSync(join(w.dir, 'os', 'release-keys', 'k.pub'), 'utf8'), /^key line 1\n/);
+  // A rename shows no target: moved up, the same link points out of the tree.
+  const link = mail('---\ndiff --git a/deep/er/link b/up\nsimilarity index 100%\nrename from deep/er/link\nrename to up\n');
+  assert.match(applySeries(w.dir, [{ ...patch, content: link }]).message ?? '', /up: a symlink to \.\.\/\.\.\/a\.txt, outside the tree/);
+  assert.equal(git(w.dir, 'rev-parse', 'HEAD'), w.base);
 });
 
 test('safeDirectoryArgs trusts the system patch store root (7b)', () => {

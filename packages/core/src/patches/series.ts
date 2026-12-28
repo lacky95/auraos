@@ -42,7 +42,7 @@ import { formatSeriesText, LEGACY_SERIES_FILE, normalizeSeriesDoc, PATCHES_DIR, 
 
 export { LEGACY_SERIES_FILE, PATCHES_DIR, SERIES_FILE };
 import type { ApplyResult, PatchTarget, Series, SeriesBase, SeriesPatch } from './types.js';
-import { validatePatch, type PatchValidation } from './validate.js';
+import { refusedChanges, validatePatch, type PatchValidation } from './validate.js';
 
 /** The app a series patches, or null for a system series. */
 export const seriesAppId = (s: Series): string | null => (s.target.kind === 'app' ? s.target.appId : null);
@@ -356,8 +356,12 @@ export function applySeries(
 ): ApplyResult {
   // Disabled patches stay in the series but are not applied; the rest are validated first.
   const active = patches.map((p, index) => ({ p, index })).filter(({ p }) => p.enabled !== false);
-  assertPatchesValid(opts.target ?? { kind: 'app', appId: '' }, active.map(({ p }) => p));
-  return amApply(workTree, patches, { keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: localEnv() });
+  const target = opts.target ?? { kind: 'app', appId: '' };
+  assertPatchesValid(target, active.map(({ p }) => p));
+  return amApply(workTree, patches, {
+    keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: localEnv(),
+    check: (content, changes) => refusedChanges(content, changes, { target }).map((f) => f.message).join('; ') || null,
+  });
 }
 
 /**

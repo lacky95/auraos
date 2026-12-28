@@ -315,14 +315,15 @@ async function activate(ctx: RouteCtx, deps: SystemPatchDeps, release: ReleaseIn
     ...(sessions.length ? [{ item: `Active Terminal sessions end when this activates (${sessions.join(', ')})`, why: when === 'now' ? 'you chose to activate now' : 'it activates on the next start unless you choose now (D35)', added: true }] : []),
     { item: 'Locally modified AuraOS', why: 'the running release will no longer be the maintainer-signed one (D71)', added: true },
   ];
+  const { diff, notes } = E.seriesApprovalDiff(deps.dataDir, rev);
   const actor = await ownerAction(ctx, {
     action: 'system.patch.activate',
     payload: { ...binding, when },
     level: 'fresh',
     title: `Activate ${view.patches.filter((p) => p.enabled).length} system patch(es) on AuraOS ${binding.version ?? 'main'}`,
-    details: E.approvalDetails(binding, view),
+    details: [...notes, ...E.approvalDetails(binding, view)],
     highRisk,
-    diff: E.seriesDiff(deps.dataDir, rev),
+    diff,
     // A desktop session alone never activates: the dialog with the password, or the host operator (D68).
     confirmed: { where: 'Activate from the System Terminal (aura system patch activate) and approve in the dialog with your password, or on the host.' },
   }, deps.owner);

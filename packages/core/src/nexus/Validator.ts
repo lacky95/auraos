@@ -3,7 +3,7 @@
  * before anything touches `apps/`. Single throwing entry point so callers
  * (Installer, Resolver's preview path) get one shape of error.
  */
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
@@ -33,6 +33,8 @@ export function validateStagedDir(stagingDir: string): AppManifest {
       '<root>: no app.manifest.json at the top of the app',
     ]);
   }
+  // A fifo would hang the shell.
+  if (!statSync(manifestPath).isFile()) throw new NexusValidationError(['<root>: app.manifest.json is not a file']);
   const text = readFileSync(manifestPath, 'utf-8');
   let parsed: unknown;
   try {

@@ -19,9 +19,6 @@ import { join } from 'node:path';
 import * as core from '@aura/core';
 import type { PatchBinding } from '@aura/core';
 
-/** The diff shown in the dialog is clipped to this many characters. */
-export const DIALOG_DIFF_LIMIT = 256 * 1024;
-
 export interface PreparedSeries {
   binding: PatchBinding;
   /** Dialog lines: base, revision, the ordered patches with flags, the diffstat. */
@@ -84,16 +81,8 @@ function takeObjects(repo: Repo, commits: string[], baseCommit: string, basePath
 
 /** `+added -removed` of one patch's hunks. */
 export function diffstat(content: string): { added: number; removed: number; files: number } {
-  let added = 0, removed = 0, inHunk = false;
-  for (const l of content.split('\n')) {
-    if (l.startsWith('diff --git ')) { inHunk = false; continue; }
-    if (l.startsWith('@@')) { inHunk = true; continue; }
-    if (!inHunk) continue;
-    if (l === '-- ') { inHunk = false; continue; }
-    if (l.startsWith('+')) added++;
-    else if (l.startsWith('-')) removed++;
-  }
-  return { added, removed, files: core.patchFiles(content).length };
+  const files = core.patchFiles(content);
+  return { added: files.reduce((n, f) => n + f.added, 0), removed: files.reduce((n, f) => n + f.removed, 0), files: files.length };
 }
 
 type EnabledPatch = { content: string; file: string };
@@ -141,6 +130,9 @@ function verifyCommits(tree: Repo, series: core.Series, enabled: EnabledPatch[])
   for (let i = 0; i < n; i++) {
     const applied = tryGit(tree, ['apply', '--cached', '--allow-empty', '--whitespace=nowarn', '-'], enabled[i]!.content) === null ? null : tryGit(tree, ['write-tree']);
     if (!applied || applied !== treeOf(`HEAD~${n - i - 1}^{tree}`)) return `commit ${i + 1} of the prepared tree is not ${enabled[i]!.file}`;
+    const changes = core.changedFiles((args) => git(tree, args), `HEAD~${n - i}^{tree}`, `HEAD~${n - i - 1}^{tree}`);
+    const refused = core.refusedChanges(enabled[i]!.content, changes, { target: series.target, named: true });
+    if (refused.length) return `refused patch content: ${enabled[i]!.file}: ${refused.map((f) => f.message).join('; ')}`;
   }
   return null;
 }
@@ -155,8 +147,11 @@ function verifyFiles(tree: Repo, copied: boolean): string | null {
   const same = (bytes: Buffer, id: string) => createHash(id.length === 64 ? 'sha256' : 'sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex') === id;
   const walk = (rel: string): void => {
     for (const e of readdirSync(join(tree.dir, rel), { withFileTypes: true })) {
+      if (wrong.length >= 3) return;
       const path = rel ? `${rel}/${e.name}` : e.name;
       if (path === '.git') continue;
+      // Bytes that are no UTF-8 read as U+FFFD: which file it is cannot be told.
+      if (e.name.includes('\ufffd')) { wrong.push(path); continue; }
       const file = join(tree.dir, path);
       const entry = want.get(path);
       if (e.isDirectory()) {
@@ -191,7 +186,9 @@ function verifyFiles(tree: Repo, copied: boolean): string | null {
  * checked against `tree`, as the binding and dialog of its activation.
  */
 export function preparedSeries(opts: {
-  dataDir: string; installationId: string; rev: unknown; appId: string; scope: 'global' | 'user'; tree: string; upstreamCommit?: string | null;
+  dataDir: string; installationId: string; rev: unknown; appId: string; scope: 'global' | 'user'; tree: string;
+  /** The commit the installed version was built from; null when that is not known. */
+  upstreamCommit?: string | null;
 }): PreparedSeries | SeriesError {
   if (typeof opts.rev !== 'string' || !/^[0-9a-f]{7,64}$/.test(opts.rev)) {
     return { error: 'invalid-revision', message: 'pass rev: the patch repository revision the tree was built from', status: 400 };
@@ -222,31 +219,35 @@ export function preparedSeries(opts: {
 
   const binding = core.patchBinding({ target: series.target, base: series.base, patches }, rev, { target });
   const lines: string[] = [];
+  const subject = (p: { subject: string }) => (p.subject.length > 200 ? `${p.subject.slice(0, 200)}...` : p.subject);
   const up = opts.upstreamCommit;
-  lines.push(`Base: ${series.base.commit.slice(0, 12)}${series.base.path ? `:${series.base.path}` : ''}${
-    up ? (up === series.base.commit ? ' (the installed upstream)' : ` (NOT the installed upstream ${up.slice(0, 12)})`) : ''}`);
+  if (up && up === series.base.commit && !series.base.path) lines.push(`Base: ${up.slice(0, 12)} (the installed upstream)`);
+  else {
+    // The commit is checked, its repository is not. The install record names no directory of a repository.
+    const { repository, commit, path } = series.base;
+    lines.push(`Base: ${commit}${path ? `, directory ${path}` : ''}, NOT known to be the installed version. Repository, as the series names it: ${repository ? core.withoutCredentials(repository) : 'none'}`);
+    lines.push(`Installed upstream: ${up ? up.slice(0, 12) : 'unknown'}. The differences between the installed version and this base are NOT in the diff below.`);
+  }
   lines.push(`Series revision: ${rev.slice(0, 12)} (digest ${digest.slice(0, 12)})`);
   lines.push(`Patches, applied in this order: ${enabled.length}${patches.length > enabled.length ? ` (${patches.length - enabled.length} disabled)` : ''}`);
   let total = { added: 0, removed: 0, files: 0 };
   let k = 0;
-  const shown: string[] = [];
+  const shown: core.ShownPatch[] = [];
   for (const p of patches) {
-    if (!p.enabled) { lines.push(`  – ${p.subject} [${p.sha256.slice(0, 8)}] (disabled, not applied)`); continue; }
+    if (!p.enabled) { lines.push(`  - ${subject(p)} [${p.sha256.slice(0, 8)}] (disabled, not applied)`); continue; }
     const st = diffstat(p.content);
     total = { added: total.added + st.added, removed: total.removed + st.removed, files: total.files + st.files };
     // The checked change itself, under the patch's own message: a patch file can name another line than the one it changes.
     const change = checked.diffs[k]!;
-    const at = p.content.indexOf('\ndiff --git ');
-    shown.push(`${at < 0 ? p.content : p.content.slice(0, at + 1)}${change}`);
-    const binary = [...change.matchAll(/^Binary files (.*) differ$/gm)].map((m) => m[1]!);
+    shown.push({ file: p.file, content: p.content, change });
+    const binary = [...change.matchAll(/^Binary files ([^\n]*) differ$/gm)].map((m) => m[1]!);
     const flags = results[k++]!.flags.map((f) => f.message);
-    lines.push(`  ${k}. ${p.subject} [${p.sha256.slice(0, 8)}] ${st.files} file${st.files === 1 ? '' : 's'}, +${st.added} −${st.removed}${flags.length ? `; flagged: ${flags.join('; ')}` : ''}`);
+    lines.push(`  ${k}. ${subject(p)} [${p.sha256.slice(0, 8)}] ${st.files} file${st.files === 1 ? '' : 's'}, +${st.added} −${st.removed}${flags.length ? `; flagged: ${flags.join('; ')}` : ''}`);
     for (const b of binary) lines.push(`     binary, its content is not shown: ${b}`);
   }
   lines.push(`Diffstat: ${total.files} file change${total.files === 1 ? '' : 's'}, +${total.added} −${total.removed}`);
-  const full = shown.join('\n');
-  const diff = full.length > DIALOG_DIFF_LIMIT ? `${full.slice(0, DIALOG_DIFF_LIMIT)}\n… (clipped: ${full.length} characters in all; the series is in the patch repository at ${rev.slice(0, 12)})` : full;
-  return { binding, lines, diff, patches: enabled.length, check: (dir) => verifyPreparedTree(dir, series, enabled, true) };
+  const { diff, notes } = core.approvalDiff(shown, `The whole series is in the patch repository at ${rev.slice(0, 12)}.`);
+  return { binding, lines: [...notes, ...lines], diff, patches: enabled.length, check: (dir) => verifyPreparedTree(dir, series, enabled, true) };
 }
 
 export const isSeriesError = (x: PreparedSeries | SeriesError): x is SeriesError => 'error' in x;

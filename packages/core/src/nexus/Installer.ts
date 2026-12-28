@@ -20,7 +20,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  closeSync, cpSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
+  closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync,
   renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -30,6 +30,7 @@ import type { ScopeId } from '../scopes/types.js';
 import { APP_ID_PATTERN, isOriginId, readOriginId } from '../app-manager/index.js';
 import { readPublishMarker, type AppSourceInfo, type SourceMode } from './AppSource.js';
 import { isRuntimeDataEntry } from './PublishFiles.js';
+import { removeTree } from '../identity/index.js';
 import type { FaultPoint } from '../release/faults.js';
 
 /** The helper as the image builds it (Dockerfile, os/rename-exchange). */
@@ -224,7 +225,7 @@ export class Installer {
     if (j.hadTarget && existsSync(j.tmp)) {
       if (readdirSafe(j.tmp).length === 0) {
         // Only data was left (an uninstall keeps it): nothing to keep in trash.
-        rmSync(j.tmp, { recursive: true, force: true });
+        removeTree(j.tmp);
       } else {
         mkdirSync(dirname(j.trash), { recursive: true });
         moveOrCopy(j.tmp, j.trash);
@@ -268,7 +269,7 @@ export class Installer {
             if (existsSync(from) && !existsSync(to) && existsSync(j.target)) renameSync(from, to);
           }
           if (existsSync(j.target)) fsyncDir(j.target);
-          rmSync(j.tmp, { recursive: true, force: true });
+          removeTree(j.tmp);
           fsyncDir(dirname(j.tmp));
         }
         this.dropJournal(j.appId);
@@ -509,7 +510,7 @@ export function removeContained(root: string, name: string): boolean {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw err;
   }
-  rmSync(target, { recursive: true, force: true });
+  removeTree(target);
   return true;
 }
 
@@ -570,16 +571,13 @@ function moveOrSync(src: string, dst: string): void {
   try { renameSync(src, dst); }
   catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err;
-    rsyncOrCp(src, dst);
+    copyTree(src, dst);
   }
 }
 
-function rsyncOrCp(src: string, dst: string): void {
-  try {
-    execFileSync('rsync', ['-a', `${src}/`, `${dst}/`], { stdio: ['ignore', 'ignore', 'pipe'] });
-  } catch {
-    cpSync(src, dst, { recursive: true });
-  }
+/** `src` as `dst` (missing), as it is: owners, modes, special files, and links with the target they have. */
+function copyTree(src: string, dst: string): void {
+  execFileSync('/bin/cp', ['-a', '--', src, dst], { stdio: ['ignore', 'ignore', 'pipe'] });
 }
 
 /** Move a directory, falling back to copy+delete when `rename(2)` fails
@@ -590,8 +588,8 @@ function moveOrCopy(src: string, dst: string): void {
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'EXDEV' || code === 'EBUSY' || code === 'EPERM') {
-      cpSync(src, dst, { recursive: true });
-      rmSync(src, { recursive: true, force: true });
+      copyTree(src, dst);
+      removeTree(src);
     } else {
       throw err;
     }

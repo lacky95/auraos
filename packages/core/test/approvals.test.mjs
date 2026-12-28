@@ -14,7 +14,7 @@ import {
   APPROVAL_ACTIONS, APPROVAL_CLASS, APPROVAL_STATES, APPROVAL_TTL_MS, APPROVAL_USES, HOLD_TTL_MS, MAX_DENIAL_FEEDBACK,
   MAX_PENDING_PER_REQUESTER, approvalClassOf, denialFeedback,
   approvalDecider, approvalRequester, canonicalJson, effectiveApprovalState, isApprovalId,
-  newApprovalId, newApprovalRecord, payloadHash, PAYLOAD_HASH_RE, requesterKey, sameRequester,
+  approvalDiff, newApprovalId, newApprovalRecord, payloadHash, PAYLOAD_HASH_RE, requesterKey, sameRequester,
   transitionApproval, SYSTEM_PRINCIPAL,
 } from '../dist/index.js';
 
@@ -35,6 +35,49 @@ function record(over = {}) {
   };
 }
 const claim = (over = {}) => ({ requester: TERMINAL, action: 'nexus.install', payloadHash: payloadHash(PAYLOAD), ...over });
+
+// ── what the dialog shows ───────────────────────────────────────────────────
+
+test('a record shows every character that hides or reorders text, and changes nothing else', () => {
+  const evil = 'a\r\u2028\u2029\u202e\u2066\u200b\u200d\u00ad\u061c\ufeff\u00a0\u3164\u0007\u{e0041}\ud800b';
+  const seen = 'a\\r<U+2028><U+2029><U+202E><U+2066><U+200B><U+200D><U+00AD><U+061C><U+FEFF><U+00A0><U+3164><U+0007><U+E0041><U+D800>b';
+  const display = {
+    title: evil, details: [evil, 'plain'], requestedBy: evil, reason: evil, highRisk: [{ item: evil, why: evil, added: true }], diff: `+${evil}\n\t-x\n`,
+    choices: { items: [{ id: evil, label: evil }] },
+  };
+  const r = newApprovalRecord({ requester: TERMINAL, action: 'nexus.install', payloadHash: payloadHash(PAYLOAD), display, level: 'session' }, 'apr_AAAAAAAAAAAAAAAAAAAAAA', T0);
+  assert.deepEqual(r.display, {
+    title: seen, details: [seen, 'plain'], requestedBy: seen, reason: seen, highRisk: [{ item: seen, why: seen, added: true }], diff: `+${seen}\n\t-x\n`,
+    choices: { items: [{ id: evil, label: seen }] },
+  });
+  assert.equal(display.title, evil, 'the request itself is not changed');
+  const plain = 'Größe: 日本語 → “x” 🚀 ⚠️ é - 1…';
+  assert.equal(newApprovalRecord({ ...r, display: { ...display, title: plain } }, r.id, T0).display.title, plain);
+});
+
+test('the diff of an approval: a message is no diff and cannot push the change away; what is missing is said', () => {
+  const change = (name, body) => `diff --git a/${name} b/${name}\nindex 1..2 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+${body}\n`;
+  const long = `From x\nSubject: s\n\n${' diff --git a/fake b/fake\n'.repeat(20_000)}---\n${change('real', 'evil')}`;
+  const one = approvalDiff([{ file: 'patches/1', content: long }], 'See there.');
+  assert.deepEqual(one.notes, []);
+  assert.match(one.diff, /^\+evil$/m);
+  assert.ok(one.diff.length < 10_000);
+  assert.match(one.diff, /^# \(the message is cut here: \d+ characters in all\)$/m);
+  assert.deepEqual(one.diff.split('\n').filter((l) => l.includes('fake') && !l.startsWith('# ')), []);
+  // The change that is really made stands in for the one the file claims.
+  assert.match(approvalDiff([{ file: 'p', content: long, change: change('checked', 'x') }], '').diff, /checked/);
+  assert.doesNotMatch(approvalDiff([{ file: 'p', content: long, change: change('checked', 'x') }], '').diff, /real/);
+
+  const big = change('big', 'x'.repeat(300 * 1024));
+  const cut = approvalDiff([{ file: 'p1', content: change('ok', '1') }, { file: 'p2', content: big }, { file: 'p3', content: change('last', 'evil') }], 'See there.');
+  assert.equal(cut.notes.length, 1);
+  assert.match(cut.notes[0], /^NOT COMPLETE: .* patch 2 only in part, and patch 3 not at all\. See there\.$/);
+  assert.ok(cut.diff.endsWith(cut.notes[0]));
+  // Nothing far to the right.
+  const wide = approvalDiff([{ file: 'p', content: change('w', `ok${' '.repeat(5000)}evil()`) }, { file: 'q', content: change('t', `ok${'\t'.repeat(200)}evil()`) }], '').diff;
+  assert.ok(wide.split('\n').every((l) => [...l].reduce((n, c) => n + (c === '\t' ? 8 : 1), 0) <= 402));
+  assert.equal(wide.replaceAll('\n~ ', '').split('evil()').length, 3, 'nothing is left out');
+});
 
 // ── constants ───────────────────────────────────────────────────────────────
 
