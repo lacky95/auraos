@@ -466,3 +466,25 @@ test('series step: a change that --3way puts into a file the patch does not name
   assert.match(r.message, /packages\.ts: changed by a patch that does not name it/);
   assert.equal(readFileSync(join(staging, 'packages.ts'), 'utf8'), text, 'the tree is as before');
 });
+
+test('series step: a release that has one of the patches already is built with the rest', async () => {
+  const src = tmp('aura-series-src-');
+  git(src, 'init', '-q');
+  git(src, 'config', 'user.email', 't@example.invalid');
+  git(src, 'config', 'user.name', 't');
+  write(src, 'one.ts', 'a\n'); write(src, 'two.ts', 'a\n'); write(src, 'VERSION', '1\n');
+  commitAll(src, 'base');
+  const base = git(src, 'rev-parse', 'HEAD').trim();
+  const [one, two] = makePatches(src, base, [['one', (d) => write(d, 'one.ts', 'b\n')], ['two', (d) => write(d, 'two.ts', 'b\n')]])
+    .map((p, i) => ({ ...p, subject: `p${i}`, enabled: true }));
+  write(src, 'one.ts', 'b\n'); write(src, 'VERSION', '2\n');
+  commitAll(src, 'release with patch one');
+  const commit = git(src, 'rev-parse', 'HEAD').trim();
+  for (const [patches, second] of [[[one], 'a\n'], [[one, two], 'b\n'], [[two, one], 'b\n']]) {
+    const staging = tmp('aura-series-staging-');
+    write(staging, 'one.ts', 'b\n'); write(staging, 'two.ts', 'a\n'); write(staging, 'VERSION', '2\n');
+    const r = await SLOT.applyToStaging({ staging, mirror: join(src, '.git'), commit, patches });
+    assert.equal(r.ok, true, r.message);
+    assert.deepEqual(['one.ts', 'two.ts', 'VERSION'].map((f) => readFileSync(join(staging, f), 'utf8')), ['b\n', second, '2\n']);
+  }
+});

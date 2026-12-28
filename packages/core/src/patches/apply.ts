@@ -24,15 +24,27 @@ export interface AmOptions {
   check?: (content: string, changes: ChangedFile[]) => string | null;
 }
 
-/** What `to` changed since `from`, by git's own list. `run`: git in that repository. */
-export function changedFiles(run: (args: string[]) => string, from: string, to: string): ChangedFile[] {
-  const out: ChangedFile[] = [];
-  const raw = run(['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', from, to]).split('\0');
+/** What `to` changed since `from`, by git's own list. `run`: git in that repository. Two git processes, however many links there are. */
+export function changedFiles(run: (args: string[], input?: string) => Buffer, from: string, to: string): ChangedFile[] {
+  const out: Array<ChangedFile & { id: string }> = [];
+  const raw = run(['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', from, to]).toString().split('\0');
   for (let i = 0; i + 1 < raw.length; i += 2) {
     const [, mode = '', , id = ''] = raw[i]!.split(' ');
-    out.push({ path: raw[i + 1]!, mode, ...(mode === '120000' ? { link: run(['cat-file', 'blob', id]) } : {}) });
+    out.push({ path: raw[i + 1]!, mode, id });
   }
-  return out;
+  const links = new Map(out.filter((f) => f.mode === '120000').map((f) => [f.id, '']));
+  if (links.size) {
+    const blobs = run(['cat-file', '--batch'], [...links.keys(), ''].join('\n'));
+    let at = 0;
+    for (const id of links.keys()) {
+      const end = blobs.indexOf(10, at);
+      const [name, type, size] = blobs.toString('latin1', at, end).split(' ');
+      if (name !== id || type !== 'blob') throw new Error(`git has no content for ${id}`);
+      links.set(id, blobs.toString('utf8', end + 1, at = end + 1 + Number(size)));
+      at++;
+    }
+  }
+  return out.map(({ id, ...f }) => (f.mode === '120000' ? { ...f, link: links.get(id)! } : f));
 }
 
 const BASE_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
@@ -50,9 +62,10 @@ function lastLines(err: unknown): string {
  */
 export function amApply(workTree: string, patches: Array<SeriesPatch & { content: string }>, opts: AmOptions = {}): ApplyResult {
   const env = opts.env ?? BASE_ENV();
-  const run = (args: string[]): string => execFileSync('git', [...(opts.gitArgs ?? []), '-C', workTree, ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 120_000, env, maxBuffer: 64 * 1024 * 1024,
-  }).toString();
+  const bytes = (args: string[], input = ''): Buffer => execFileSync('git', [...(opts.gitArgs ?? []), '-C', workTree, ...args], {
+    input, stdio: ['pipe', 'pipe', 'pipe'], timeout: opts.timeout ?? 120_000, env, maxBuffer: 64 * 1024 * 1024,
+  });
+  const run = (args: string[]): string => bytes(args).toString();
   const tryRun = (args: string[]): string | null => { try { return run(args); } catch { return null; } };
   const id = tryRun(['config', 'user.email'])?.trim() ? [] : ['-c', 'user.name=Aura', '-c', 'user.email=aura@aura.local'];
   const active = patches.map((p, index) => ({ p, index })).filter(({ p }) => p.enabled !== false);
@@ -62,6 +75,7 @@ export function amApply(workTree: string, patches: Array<SeriesPatch & { content
       const { p, index } = active[n]!;
       const file = join(dir, basename(p.file));
       writeFileSync(file, p.content);
+      const before = run(['rev-parse', 'HEAD']).trim();
       try {
         run([...id, 'am', '-q', '--3way', '--keep-cr', file]);
       } catch (err) {
@@ -71,9 +85,11 @@ export function amApply(workTree: string, patches: Array<SeriesPatch & { content
         const { content: _c, ...meta } = p;
         return { ok: false, applied: n, failed: { ...meta, index }, conflicts, message, inProgress: !!opts.keepConflict };
       }
-      const refused = opts.check?.(p.content, changedFiles(run, 'HEAD~1', 'HEAD'));
+      // The tree has the change already: git says so, succeeds and makes no commit.
+      if (run(['rev-parse', 'HEAD']).trim() === before) continue;
+      const refused = opts.check?.(p.content, changedFiles(bytes, before, 'HEAD'));
       if (refused) {
-        run(['reset', '-q', '--hard', 'HEAD~1']);
+        run(['reset', '-q', '--hard', before]);
         const { content: _c, ...meta } = p;
         return { ok: false, applied: n, failed: { ...meta, index }, conflicts: [], message: refused, inProgress: false };
       }

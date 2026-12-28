@@ -9,6 +9,7 @@ import { prootContextBinds } from '../runtimes/index.js';
 import { infraEnvFor, prootInfraBinds } from '../runtimes/index.js';
 import { prootIdentityLaunch, requireProotIdentity, writeIdentityFiles } from '../runtimes/index.js';
 import { WORKSPACE_ROOT_FILES } from '../runtimes/index.js';
+import { removeTree } from '../system/privateDir.js';
 import type { SpawnIdentity } from '../identity/types.js';
 import type { RuntimeCapabilities, RuntimeSettings } from '../runtimes/types.js';
 import type { SandboxExecOpts, SandboxRunner, SandboxRunnerOpts } from './SandboxRunner.js';
@@ -317,7 +318,7 @@ export class ProotRunner implements SandboxRunner {
    */
   private instanceTmpDir(instanceId: string, identity: SpawnIdentity): string {
     const dir = join(this.dataDir, 'aura', 'runtime', instanceId, 'tmp');
-    rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     chownSync(dir, identity.uid, identity.gid);

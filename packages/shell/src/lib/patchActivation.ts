@@ -130,7 +130,7 @@ function verifyCommits(tree: Repo, series: core.Series, enabled: EnabledPatch[])
   for (let i = 0; i < n; i++) {
     const applied = tryGit(tree, ['apply', '--cached', '--allow-empty', '--whitespace=nowarn', '-'], enabled[i]!.content) === null ? null : tryGit(tree, ['write-tree']);
     if (!applied || applied !== treeOf(`HEAD~${n - i - 1}^{tree}`)) return `commit ${i + 1} of the prepared tree is not ${enabled[i]!.file}`;
-    const changes = core.changedFiles((args) => git(tree, args), `HEAD~${n - i}^{tree}`, `HEAD~${n - i - 1}^{tree}`);
+    const changes = core.changedFiles((args, input) => gitBytes(tree, args, input), `HEAD~${n - i}^{tree}`, `HEAD~${n - i - 1}^{tree}`);
     const refused = core.refusedChanges(enabled[i]!.content, changes, { target: series.target, named: true });
     if (refused.length) return `refused patch content: ${enabled[i]!.file}: ${refused.map((f) => f.message).join('; ')}`;
   }

@@ -21,11 +21,12 @@
  * Access is server-internal only; the public `/api/kv/...` proxy rejects the
  * `context:*` namespace, so volumes are reachable only via `/api/os/volumes`.
  */
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { defaultKv, type KvNamespace } from '@aura/kv-store';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import { APP_HOME_PATH } from '../homes/types.js';
+import { removeTree } from '../system/privateDir.js';
 
 const VOLUMES_NS: KvNamespace = 'context:volumes';
 
@@ -168,7 +169,7 @@ export class VolumeStore {
     try {
       const removed = await kv.del(VOLUMES_NS, name);
       if (removed) {
-        try { rmSync(join(this.volumesDir, name), { recursive: true, force: true }); } catch { /* already gone */ }
+        try { removeTree(join(this.volumesDir, name)); } catch { /* already gone */ }
         OsEventBus.emit('context:volumes:changed', { name, deleted: true });
       }
       return removed;

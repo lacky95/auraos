@@ -113,10 +113,9 @@ function wouldHang(as: GitUser, objects: string, top: string, dir: string): bool
   };
   const stores = [objects];
   for (let i = 0; i < stores.length; i++) {
-    if (i > 8) return true;
     for (const l of dataFile(join(stores[i]!, 'info', 'alternates'), as.uid).split('\n')) {
       const store = resolve(stores[i]!, l);
-      if (l && !l.startsWith('#') && !stores.includes(store)) stores.push(store);
+      if (l && !l.startsWith('#') && !stores.includes(store) && stores.push(store) > 9) return true;
     }
   }
   const names = ['.gitattributes', '.gitignore'];

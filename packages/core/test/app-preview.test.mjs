@@ -9,7 +9,7 @@
 //   node tools/run-tests.mjs --only=core
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -100,6 +100,7 @@ function fakeManager() {
   slots.set(APP, 'shop');
   put(join(scope.dataDir, 'apps', APP, APP, 'orders.json'), '[42]');
   put(join(scope.dataDir, 'apps', APP, APP, '.mnt', 'other', 'x'), 'a mount root');
+  symlinkSync('orders.json', join(scope.dataDir, 'apps', APP, APP, 'latest'));
   // The user's workspace (a prepared tree).
   const workspace = 'aura/workspaces/default/inst-1/2';
   const tree = join(root, 'data', workspace);
@@ -127,7 +128,9 @@ test('a preview starts as a separate instance with its own slot and address, on 
   assert.equal(ctx.instanceDataDir, dataDir);
   assert.equal(readFileSync(join(dataDir, 'orders.json'), 'utf-8'), '[42]', 'a copy of the user\'s data');
   assert.equal(existsSync(join(dataDir, '.mnt')), false, 'mount roots are not copied');
-  writeFileSync(join(dataDir, 'orders.json'), '[]');
+  // Through the copied link: it must lead to the copy.
+  writeFileSync(join(dataDir, 'latest'), '[]');
+  assert.equal(readFileSync(join(dataDir, 'orders.json'), 'utf-8'), '[]');
   assert.equal(readFileSync(join(scope.dataDir, 'apps', APP, APP, 'orders.json'), 'utf-8'), '[42]', 'the real data is untouched');
   assert.ok(fake.instances.has(APP), 'the running app is untouched');
   assert.deepEqual(fake.registered, { interfaces: [], providers: [] }, 'never a content provider or an interface');

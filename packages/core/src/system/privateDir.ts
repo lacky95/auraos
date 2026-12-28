@@ -1,5 +1,6 @@
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, mkdirSync, openSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 /**
  * A directory only its owner (the shell, root) may enter, such as
@@ -45,4 +46,18 @@ export function repairStateDirMode(dataDir: string, ownerUid = 0): 'repaired' | 
   } catch {
     return 'failed';
   } finally { try { closeSync(fd); } catch { /* never throws */ } }
+}
+
+/**
+ * Remove `dir`, in a directory an app or a user can write. `rmSync` walks by path: a directory exchanged for a link
+ * on the way makes a root shell delete elsewhere. `rm` walks by directory handles, and runs as the owner of the
+ * directory `dir` is in; only what that user could not remove (files of another user) is then removed as the caller.
+ */
+export function removeTree(dir: string): void {
+  const gone = (): boolean => { try { lstatSync(dir); return false; } catch { return true; } };
+  if (gone()) return;
+  const rm = (as: { uid?: number; gid?: number }): void => { execFileSync('/bin/rm', ['-rf', '--', resolve(dir)], { ...as, env: { PATH: '/usr/bin:/bin' }, cwd: '/', stdio: ['ignore', 'ignore', 'pipe'] }); };
+  const { uid, gid } = statSync(dirname(resolve(dir)));
+  if (process.getuid?.() === 0 && uid !== 0) try { rm({ uid, gid }); } catch { /* the rest below */ }
+  if (!gone()) rm({});
 }

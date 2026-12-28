@@ -30,7 +30,7 @@ import type { ScopeId } from '../scopes/types.js';
 import { APP_ID_PATTERN, isOriginId, readOriginId } from '../app-manager/index.js';
 import { readPublishMarker, type AppSourceInfo, type SourceMode } from './AppSource.js';
 import { isRuntimeDataEntry } from './PublishFiles.js';
-import { removeTree } from '../identity/index.js';
+import { removeTree } from '../system/privateDir.js';
 import type { FaultPoint } from '../release/faults.js';
 
 /** The helper as the image builds it (Dockerfile, os/rename-exchange). */

@@ -95,14 +95,17 @@ const UNSEEN = /(?![\n\t ])(?!(?<=\p{Extended_Pictographic})\ufe0f)[\p{C}\p{Z}\p
 export const shownText = (raw: string): string =>
   raw.replace(UNSEEN, (c) => (c === '\r' ? '\\r' : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`));
 
+/** The same for a text that is one line: a line break in it would print as a fact of its own (aura-cli `approvalLines`). */
+const shownLine = (raw: string): string => shownText(raw).replaceAll('\n', '\\n');
+
 /** What the dialog shows, from whatever manifest, series or repository it came. (An `explanation` is cleaned where it is taken.) */
 function shownDisplay(d: ApprovalDisplay): ApprovalDisplay {
   return {
-    ...d, title: shownText(d.title), details: d.details.map(shownText), requestedBy: shownText(d.requestedBy),
-    ...(d.reason !== undefined ? { reason: shownText(d.reason) } : {}),
-    ...(d.highRisk ? { highRisk: d.highRisk.map((r) => ({ ...r, item: shownText(r.item), why: shownText(r.why) })) } : {}),
+    ...d, title: shownLine(d.title), details: d.details.map(shownLine), requestedBy: shownLine(d.requestedBy),
+    ...(d.reason !== undefined ? { reason: shownLine(d.reason) } : {}),
+    ...(d.highRisk ? { highRisk: d.highRisk.map((r) => ({ ...r, item: shownLine(r.item), why: shownLine(r.why) })) } : {}),
     ...(d.diff !== undefined ? { diff: shownText(d.diff) } : {}),
-    ...(d.choices?.items ? { choices: { ...d.choices, items: d.choices.items.map((x) => ({ ...x, label: shownText(x.label) })) } } : {}),
+    ...(d.choices?.items ? { choices: { ...d.choices, items: d.choices.items.map((x) => ({ ...x, label: shownLine(x.label) })) } } : {}),
   };
 }
 
@@ -122,23 +125,28 @@ const LINE_WIDTH = 400;
  * approval must say about it, when it is not complete.
  */
 export function approvalDiff(patches: ShownPatch[], where: string): { diff: string; notes: string[] } {
-  const parts = patches.map(({ file, content, change }, i) => {
+  const parts: string[] = [];
+  let length = -1;
+  // Only what can be shown is worked on: writing a character out never makes the text shorter.
+  for (let i = 0; i < patches.length && length <= DIALOG_DIFF_LIMIT; i++) {
+    const { file, content, change } = patches[i]!;
     const at = content.startsWith('diff --git ') ? 0 : content.indexOf('\ndiff --git ') + 1 || content.length;
-    const message = shownText(content.slice(0, at)).trimEnd();
+    const message = shownText(content.slice(0, Math.min(at, MESSAGE_CHARS))).trimEnd();
     const short = message.slice(0, MESSAGE_CHARS).split('\n').slice(0, MESSAGE_LINES);
-    const cut = short.join('\n').length < message.length;
-    return [
+    const cut = at > MESSAGE_CHARS || short.join('\n').length < message.length;
+    const part = [
       `# Patch ${i + 1} of ${patches.length}: ${shownText(file)}`, ...short.map((l) => `# ${l}`),
-      ...(cut ? [`# (the message is cut here: ${message.length} characters in all)`] : []), '',
-      shownText(change ?? content.slice(at)),
+      ...(cut ? [`# (the message is cut here: ${at} characters in all)`] : []), '',
+      shownText((change ?? content.slice(at)).slice(0, DIALOG_DIFF_LIMIT + 1)),
     ].join('\n').split('\n').map(folded).join('\n');
-  });
+    parts.push(part);
+    length += part.length + 1;
+  }
   const diff = parts.join('\n');
-  if (diff.length <= DIALOG_DIFF_LIMIT) return { diff, notes: [] };
-  let end = 0;
-  const first = parts.findIndex((p) => (end += p.length + 1) > DIALOG_DIFF_LIMIT);
-  const missing = first + 1 < parts.length ? `, and patch ${first + 2}${first + 2 < parts.length ? ` to ${parts.length}` : ''} not at all` : '';
-  const note = `NOT COMPLETE: the diff below shows ${DIALOG_DIFF_LIMIT} of ${diff.length} characters: patch ${first + 1} only in part${missing}. ${where}`;
+  if (length <= DIALOG_DIFF_LIMIT) return { diff, notes: [] };
+  const last = parts.length;
+  const missing = last < patches.length ? `, and patch ${last + 1}${last + 1 < patches.length ? ` to ${patches.length}` : ''} not at all` : '';
+  const note = `NOT COMPLETE: the diff below ends after ${DIALOG_DIFF_LIMIT} characters: it shows patch ${last} only in part${missing}. ${where}`;
   return { diff: `${diff.slice(0, DIALOG_DIFF_LIMIT)}\n# ${note}`, notes: [note] };
 }
 
