@@ -466,6 +466,15 @@ export async function newSession(sessionId: string, cols: number, rows: number):
     ...sessionEnvArgs(sessionId),
     ...shellArgv(shell),
   ], { env: sessionEnv() });
+  // tmux (`window-size latest`) gives a new detached session the size of a view
+  // attached to ANOTHER session and ignores -x/-y. Set the size once more, then
+  // drop the fixed size `resize-window` leaves, so a window attached later
+  // still sizes the session. The session exists by now: a failure here costs
+  // its size, never the session.
+  await tmux([
+    'resize-window', '-t', tmuxName(sessionId), '-x', String(cols), '-y', String(rows),
+    ';', 'set-option', '-wu', '-t', tmuxName(sessionId), 'window-size',
+  ]).catch((err: Error) => console.warn(`[terminal] ${sessionId}: opened, but not at ${cols}x${rows}: ${err.message}`));
 }
 
 /**
