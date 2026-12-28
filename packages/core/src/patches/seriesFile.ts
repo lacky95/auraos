@@ -26,6 +26,8 @@ export const PATCHES_DIR = 'patches';
 const COMMIT_RE = /^[0-9a-f]{7,64}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const PATCH_FILE_RE = /^patches\/[^/]+\.patch$/;
+/** In a file name: it would break the line that names the patch. */
+const CONTROL_RE = /[\p{Cc}\u2028\u2029]/u;
 
 type Issue = string;
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -60,6 +62,7 @@ function patches(doc: unknown, issues: Issue[], v1: boolean): SeriesPatch[] {
     if (!isObj(p)) { issues.push(`${at}: an object`); return { file: '', subject: '', enabled: true }; }
     const out: SeriesPatch = { file: '', subject: '', enabled: true };
     if (!isStr(p['file']) || !PATCH_FILE_RE.test(p['file'])) issues.push(`${at}.file: patches/<name>.patch`);
+    else if (CONTROL_RE.test(p['file'])) issues.push(`${at}.file: a control character or line break in the name ${JSON.stringify(p['file'])}`);
     else out.file = p['file'];
     if (!isStr(p['subject'])) issues.push(`${at}.subject: a string`);
     else out.subject = p['subject'];

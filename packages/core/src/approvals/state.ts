@@ -135,7 +135,7 @@ export function approvalDiff(patches: ShownPatch[], where: string): { diff: stri
     const short = message.slice(0, MESSAGE_CHARS).split('\n').slice(0, MESSAGE_LINES);
     const cut = at > MESSAGE_CHARS || short.join('\n').length < message.length;
     const part = [
-      `# Patch ${i + 1} of ${patches.length}: ${shownText(file)}`, ...short.map((l) => `# ${l}`),
+      `# Patch ${i + 1} of ${patches.length}: ${shownLine(file)}`, ...short.map((l) => `# ${l}`),
       ...(cut ? [`# (the message is cut here: ${at} characters in all)`] : []), '',
       shownText((change ?? content.slice(at)).slice(0, DIALOG_DIFF_LIMIT + 1)),
     ].join('\n').split('\n').map(folded).join('\n');
