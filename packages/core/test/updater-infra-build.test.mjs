@@ -94,16 +94,16 @@ test('start(): null is accepted for a config that sets nothing, refused for one 
   assert.equal(code(stored(EXAMPLE, { render: false }).data), 'infra-inputs');
 });
 
-test('boot sweep: an update prepared but never launched goes at once; a held one and a young release build stay', () => {
+test('boot sweep: an update prepared but never launched and a question to the release source go at once; a held one and a young release build stay', () => {
   const data = tmp('aura-devbuild-boot-');
   const old = Date.now() / 1000 - 7 * 3600;
-  for (const [n, held, aged] of [['update-1', false, false], ['update-2', true, true], ['build-1', false, false], ['build-2', false, true]]) {
+  for (const [n, held, aged] of [['update-1', false, false], ['update-2', true, true], ['lines-1-abcd', false, false], ['build-1', false, false], ['build-2', false, true]]) {
     const dir = join(data, INFRA_RUN_DIR, n);
     mkdirSync(dir, { recursive: true });
     if (held) holdInfraRun(dir, 'aura-updater-x');
     if (aged) utimesSync(dir, old, old);
   }
-  assert.equal(sweepInfraRuns(data), 2);
+  assert.equal(sweepInfraRuns(data), 3);
   assert.deepEqual(runs(data).sort(), ['build-1', 'update-2']);
 });
 

@@ -16,6 +16,7 @@ import type { AdminRequest, OwnerActor } from '../src/lib/approvals/admin.ts';
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const FX = await import(join(ROOT, 'packages/core/test/release-fixtures.mjs')) as any;
 const LF = await import(join(ROOT, 'packages/core/test/release-lines-fixtures.mjs')) as any;
+const INFRA = await import(join(ROOT, 'packages/core/dist/infra/build.js')) as { sweepInfraRuns(dataDir: string): number };
 const A = await import(join(ROOT, 'os/release/activate.mjs')) as ActivationModule;
 const JOB = '2026-12-28T12-00-00-000Z';
 const RC10 = '0.1.0-alpha.rc.10', RC10_1 = '0.1.0-alpha.rc.10.1', RC11 = '0.2.0-alpha.rc.11', REL = '0.1.0-alpha.release';
@@ -339,6 +340,9 @@ test('the source is read with the build\'s infrastructure inputs (list and updat
   assert.equal(f.asked.length, 1);
   assert.equal(new Set(dirs).size, 3, 'each question has its own');
   assert.deepEqual(dirs.filter((d) => existsSync(d)), []);
+  // A shell killed in the middle: the next boot removes them at once.
+  for (const d of dirs) mkdirSync(d, { recursive: true });
+  assert.equal(INFRA.sweepInfraRuns(f.data), 3);
   assert.equal(digest(f.data), before, 'byte for byte');
   // A failed read cleans up too.
   FX.git(f.src.dir, 'checkout', '-q', '--detach');

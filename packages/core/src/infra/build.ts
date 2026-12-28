@@ -149,10 +149,14 @@ export function watchHeldInfraRuns(dataDir: string, gone: (container: string) =>
 
 /** Run ids of a Developer update or rebuild (updater/developerBuild.ts): held by a container once launched. */
 export const UPDATE_RUN_PREFIX = 'update-';
+/** Run ids of a question to the release source (shell lib/release/releaseUpdate.ts): used only while the shell that asks runs. */
+export const LINES_RUN_PREFIX = 'lines-';
 
 /**
  * Boot: remove run dirs of builds that can't still be running: older than INFRA_RUN_MAX_AGE_MS, or prepared by a
- * shell that died before it launched the updater (no holder). A held dir is sweepHeldInfraRuns' alone.
+ * shell that died before it launched the updater (no holder) or while it asked the release source. Requests are served
+ * only after this boot, so none of those is this shell's. A detached release build has no holder: its run id must have
+ * neither prefix. A held dir is sweepHeldInfraRuns' alone.
  */
 export function sweepInfraRuns(dataDir?: string, now = Date.now()): number {
   const base = join(dataRootOf(dataDir), INFRA_RUN_DIR);
@@ -162,7 +166,7 @@ export function sweepInfraRuns(dataDir?: string, now = Date.now()): number {
   for (const e of entries) {
     try {
       if (existsSync(join(base, e, INFRA_RUN_HOLDER))) continue;
-      if (!e.startsWith(UPDATE_RUN_PREFIX) && now - statSync(join(base, e)).mtimeMs < INFRA_RUN_MAX_AGE_MS) continue;
+      if (!e.startsWith(UPDATE_RUN_PREFIX) && !e.startsWith(LINES_RUN_PREFIX) && now - statSync(join(base, e)).mtimeMs < INFRA_RUN_MAX_AGE_MS) continue;
       rmSync(join(base, e), { recursive: true, force: true });
       n++;
     } catch { /* gone */ }

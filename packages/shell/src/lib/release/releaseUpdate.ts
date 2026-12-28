@@ -49,7 +49,7 @@ async function askSource(ctx: Pick<RouteCtx, 'request'>, deps: ReleaseAdminDeps,
   let infra: { file: string; dir: string } | null = null;
   try {
     // Its own name for each question: two at once never share (or remove) a run dir.
-    infra = (await deps.buildInfra?.(`lines-${Date.now()}-${randomUUID().slice(0, 8)}`)) ?? null;
+    infra = (await deps.buildInfra?.(`${core.LINES_RUN_PREFIX}${Date.now()}-${randomUUID().slice(0, 8)}`)) ?? null;
   } catch (err) {
     return failureResponse(ctx, err, { status: 409, error: 'infra-inputs', what: 'the infrastructure inputs for reading the release source' });
   }
