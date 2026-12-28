@@ -553,6 +553,10 @@ export interface RuntimeMigrationReport {
   checks: RuntimeMigrationCheck[];
   ok: boolean;
   ambiguous: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: string; why: string; state?: string; decisions: AmbiguousDecision[] }>;
+  /** What ran before the switch and is not back (absent in reports from before these fields). `undetermined`: maybe only an idle pool member runs. */
+  notRunning?: Array<{ app: string; have: number; want: number }>;
+  undetermined?: Array<{ app: string; have: number; want: number; unsure: number }>;
+  notRecreated?: Array<{ id: string; name: string; reason: string }>;
   /** `runtimeOwnershipDigest` of every other field: what the owner's approval binds. */
   reportDigest: string;
 }

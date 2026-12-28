@@ -50,7 +50,8 @@
 // Rollback R-a (before acceptance only): newest step first — stop the new shell and remove the new
 // installation's workloads (else the old code, which still adopts by `aura-` prefix, would take them),
 // remove the new shell, give the legacy shell its name back, untag, remove the new volumes, start the
-// legacy shell and the workloads that ran. The legacy volumes were never written: lossless.
+// legacy shell and the workloads that ran. The legacy volumes were never written, so the state of the switch comes back
+// exactly; every change made on the new installation since then is lost (`plan` and the accept dialog say so).
 //
 // Acceptance (OQ-11 (a), never inferred): `report` verifies completion, integrity, ownership, readiness
 // and rollback availability and lists every ambiguous resource with its identity, evidence and reason, and every
@@ -66,7 +67,7 @@
 //                                                                    the target's supported upgrade floor: floor.mjs, code min-from)
 //   migrate-d121.mjs run      --data D --id J --plan-digest P         run or resume (holds the activation lock)
 //   migrate-d121.mjs status   --data D [--id J]
-//   migrate-d121.mjs rollback --data D --id J                         R-a; refused once accepted
+//   migrate-d121.mjs rollback --data D --id J                         R-a; refused once accepted. Loses every change made since the switch
 //   migrate-d121.mjs report   --data D --id J                         the acceptance report (written to the new volume)
 //   migrate-d121.mjs finalize --data D --id J                         only after the kernel's acceptance record
 import { createHash } from 'node:crypto';
@@ -208,6 +209,9 @@ export function notRecreated(plan, ran) {
     return reason ? [{ id: w.id, name: w.name, reason }] : [];
   });
 }
+/** Printed with every plan, before anything moves (not part of the plan or its digest). */
+export const ROLLBACK_NOTICE = 'Until the owner accepts the result, the switch can be rolled back. A rollback restores the state from before the switch: every change made after it is lost.';
+
 /** What did not come back, for the owner who reads the report: which apps, that their data is kept, what to do. */
 export function ownerNotes({ left, notRunning, undetermined }) {
   const count = (x) => `${x.app} (${x.have} of ${x.want} running)`;
@@ -1314,7 +1318,7 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
           inspect: (cid) => inspected.get(cid) ?? null,
           nodeModulesVolume: nm && await inspect(ops, 'volume', nm) ? nm : null,
         });
-        print(savePlan(dataDir, made));
+        print({ ...savePlan(dataDir, made), notice: ROLLBACK_NOTICE });
         return 0;
       }
       case 'run': print(await run(dataDir, { id, planDigest: flag(argv, '--plan-digest'), ops })); return 0;

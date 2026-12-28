@@ -115,11 +115,12 @@ test('D121 ownership routes: owner reads in the manifest', () => {
 
 test('D121 O11 migration acceptance (D124): checked before asking, then the owner boundary (fresh, runtime.migration.accept, bound to report + decisions), then the runtime; acceptance and each decision audited', async () => {
   const J = 'd121-0123456789ab';
-  const DIG = 'b'.repeat(32);
   const { d, seen } = deps();
   const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
-  const report = { v: 1, journalId: J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true,
-    checks: [{ id: 'completion', ok: true, detail: '' }], ambiguous: [{ ref: 'container:zz', name: 'aura-old', kind: 'instance', reason: 'unlabelled', why: 'w', decisions: ['adopt', 'manual-removal'] }], reportDigest: DIG } as core.RuntimeMigrationReport;
+  const body0 = { v: 1, journalId: J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true,
+    checks: [{ id: 'completion', ok: true, detail: '' }], ambiguous: [{ ref: 'container:zz', name: 'aura-old', kind: 'instance', reason: 'unlabelled', why: 'w', decisions: ['adopt', 'manual-removal'] }] };
+  const DIG = core.runtimeOwnershipDigest(body0);
+  const report = { ...body0, reportDigest: DIG } as core.RuntimeMigrationReport;
   group.migrations = async () => [{ journalId: J, state: 'applied', planDigest: 'p'.repeat(32), steps: [], report, acceptance: null }];
   group.acceptMigration = async (req) => { seen.push({ op: 'accept', arg: req }); return { v: 1, journalId: J, planDigest: 'p'.repeat(32), reportDigest: req.reportDigest, acceptedAt: 't', actor: req.actor, permission: 'runtime.migration.accept', decisions: req.decisions }; };
   const got = await (await getMigrations(ctx(), d)).json() as { runtimes: Array<{ runtime: string; migrations: unknown[] }> };
@@ -145,4 +146,47 @@ test('D121 O11 migration acceptance (D124): checked before asking, then the owne
   // The runtime's refusal code is answered, never a 500.
   group.acceptMigration = async () => { throw Object.assign(new Error('the report has failed checks'), { code: 'runtime-migration-not-ready' }); };
   assert.equal((await postMigrationAccept(ctx(body), allowing)).status, 409);
+});
+
+test('D121 migration acceptance dialog: names what is not back, from the verified report only; an old report displays; a report that does not match its digest is refused before asking', async () => {
+  const J = 'd121-0123456789ab';
+  const ask = async (extra: Record<string, unknown>, o: { tamper?: Record<string, unknown>; request?: Record<string, unknown> } = {}) => {
+    const { d } = deps();
+    const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
+    const body = { v: 1, journalId: J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true, checks: [{ id: 'ownership', ok: true, detail: '' }], ambiguous: [], ...extra };
+    const reportDigest = core.runtimeOwnershipDigest(body);
+    const report = { ...body, reportDigest, ...o.tamper } as unknown as core.RuntimeMigrationReport;
+    group.migrations = async () => [{ journalId: J, state: 'applied', planDigest: 'p'.repeat(32), steps: [], report, acceptance: null }];
+    group.acceptMigration = async () => { throw new Error('not reached'); };
+    const asked: Array<{ details: string[] }> = [];
+    const asking = { ...d, ownerAction: async (_c: unknown, req: { details: string[] }) => { asked.push(req); return new Response('{}', { status: 202 }); }, audit: async () => {} } as unknown as OwnershipDeps;
+    const res = await postMigrationAccept(ctx({ journalId: J, reportDigest, decisions: {}, ...o.request }), asking);
+    return { status: res.status, lines: asked[0]?.details ?? null };
+  };
+  const notBack = (l: string[] | null) => (l ?? []).filter((x) => x.startsWith('Not back'));
+
+  const full = await ask({
+    notRunning: [{ app: 'io.x.gone', have: 0, want: 1 }], undetermined: [{ app: 'com.aura.terminal', have: 0, want: 1, unsure: 1 }],
+    notRecreated: [{ id: 'c1', name: 'aura-io.x.odd-1', reason: 'app unknown: x' }],
+  }, { request: { notRunning: [{ app: 'io.evil', have: 0, want: 1 }], details: ['All apps are back.'] } });
+  assert.equal(full.status, 202);
+  assert.deepEqual(notBack(full.lines), ['Not back after the switch: io.x.gone, com.aura.terminal (not certain), aura-io.x.odd-1. Their data is kept.']);
+  assert.doesNotMatch(full.lines!.join('\n'), /io\.evil|All apps are back|[\u2013\u2014]/, 'nothing of the requester\'s text');
+  assert.equal(full.lines!.filter((l) => /loses every change made since the switch/.test(l)).length, 1);
+
+  // A report from before the fields, and one with nothing to name.
+  for (const extra of [{}, { notRunning: [], undetermined: [], notRecreated: [] }]) {
+    const r = await ask(extra);
+    assert.deepEqual([r.status, notBack(r.lines)], [202, []]);
+  }
+
+  // Many: the line stays under the dialog's 400 characters and says how many it leaves out.
+  const many = notBack((await ask({ notRunning: Array.from({ length: 40 }, (_, i) => ({ app: `io.example.application${i}`, have: 0, want: 1 })) })).lines)[0]!;
+  assert.ok(many.length <= 400);
+  const shown = many.match(/io\.example\.application\d+/g)!.length;
+  assert.ok(many.includes(` and ${40 - shown} more (aura runtime migration lists all). Their data is kept.`));
+
+  // Changed on the volume after it was written: the owner is not asked on it.
+  const bad = await ask({ notRunning: [{ app: 'io.x.gone', have: 0, want: 1 }] }, { tamper: { notRunning: [] } });
+  assert.deepEqual([bad.status, bad.lines], [409, null]);
 });

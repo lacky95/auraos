@@ -35,6 +35,7 @@
 import * as core from '@aura/core';
 import type { ownerAction } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
+import { visibleText } from './approvals/visibleText.ts';
 import { failureResponse } from './appResponse.ts';
 import { liveRuntimesDeps, type RuntimesDeps } from './runtimes.ts';
 
@@ -167,6 +168,26 @@ const MIGRATION_ERRORS: Record<string, number> = {
   'runtime-migration-decisions': 400, 'runtime-migration-accepted': 409, 'runtime-migration-guard': 409,
 };
 
+/** The names a dialog line holds before it says "and N more" (the dialog clips a line at 400 characters, unmarked). */
+const NOT_BACK_CHARS = 240;
+
+/**
+ * The accept dialog's line on what is not back after the switch, or none. Only from the verified report (never the
+ * requester's text); a report from before these fields has none.
+ */
+export function notBackLines(report: core.RuntimeMigrationReport): string[] {
+  const names = [
+    ...(report.notRunning ?? []).map((x) => x.app),
+    ...(report.undetermined ?? []).map((x) => `${x.app} (not certain)`),
+    ...(report.notRecreated ?? []).map((x) => x.name),
+  ].map((n) => visibleText(n).replace(/\s+/g, ' ').slice(0, 160));
+  if (!names.length) return [];
+  let shown = 1;
+  while (shown < names.length && names.slice(0, shown + 1).join(', ').length <= NOT_BACK_CHARS) shown++;
+  const more = names.length - shown;
+  return [`Not back after the switch: ${names.slice(0, shown).join(', ')}${more ? ` and ${more} more (aura runtime migration lists all)` : ''}. Their data is kept.`];
+}
+
 /**
  * POST migration: `{journalId, reportDigest, decisions: {<ref>: 'adopt'|'manual-removal'}, runtime?}` — the owner
  * accepts exactly the report they reviewed. Checks first (nothing asked for a report that cannot be accepted),
@@ -188,12 +209,17 @@ export async function postMigrationAccept(ctx: Ctx, deps: OwnershipDeps = liveRu
   const st = (await target.group.migrations!()).find((m) => m.journalId === journalId);
   if (!st) return json({ error: 'runtime-migration-unknown', message: `no switch journal ${journalId} on this installation` }, 404);
   if (st.report?.reportDigest !== reportDigest) return json({ error: 'runtime-migration-report-changed', message: 'the acceptance report is not the one you reviewed: run aura runtime migration again' }, 409);
+  // The dialog quotes the report, so it must be the bytes its digest names before the owner is asked (the runtime checks again).
+  const { reportDigest: _digest, ...reportBody } = st.report;
+  if (core.runtimeOwnershipDigest(reportBody) !== reportDigest) return json({ error: 'runtime-migration-report-changed', message: 'the acceptance report does not match its digest: run the switch job\'s report again and review it' }, 409);
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', level: 'fresh',
     payload: { runtimeMigration: { permission: core.RUNTIME_OWNERSHIP_PERMISSIONS.migrationAccept, journalId, reportDigest, decisions: decided } },
     title: `Accept the runtime migration ${journalId}`,
     details: [
       `Report ${reportDigest.slice(0, 12)}: ${st.report.checks.map((c) => `${c.id} ${c.ok ? 'ok' : 'FAILED'}`).join(', ')}.`,
+      ...notBackLines(st.report),
+      'Until you accept, the upgrade can still be rolled back, but that loses every change made since the switch.',
       'After acceptance there is no rollback to the legacy installation: fixes roll forward, a D70 restore is the last resort.',
       `Ambiguous resources: ${Object.entries(decided as Record<string, string>).map(([r, d]) => `${r} → ${d}`).join(', ') || 'none'}.`,
     ],
