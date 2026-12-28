@@ -6,14 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readRespawnRecord } from '../dist/runtimes/respawn.js';
 import {
   DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, composeFilesOf, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
   scopedVolumeName, helperName,
-  holderContainerGone, removeContainer, RM_GONE_POLLS,
+  holderContainerGone, removeContainer, RM_GONE_POLLS, dockerOps, writeToVolume,
 } from '../../../os/release/migrate-d121.mjs';
 
 const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
@@ -45,6 +46,30 @@ function fakeDocker() {
     return { digest: hex(lines.join('\n')), entries: lines.length, xattrBlocks: 0 };
   };
   let seq = 0;
+  st.shells = new Map();
+  // The new shell's start. Normal: release-entry.sh holds without a readable pointer, and tries again. The kernel then
+  // respawns what its record names, read by the kernel's own reader (anything it cannot read is no entry).
+  const boot = (id) => {
+    const sh = st.shells.get(id);
+    if (!sh || sh.booted) return sh?.booted ?? true;
+    const files = st.volumes.get(sh.volume).files;
+    if (sh.normal) { try { if (!JSON.parse(files.get('aura/release/pointer.json')).current) return false; } catch { return false; } }
+    sh.booted = true;
+    const at = mkdtempSync(join(tmpdir(), 'd121-kernel-'));
+    if (files.has('aura/runtime-respawn.json')) { mkdirSync(join(at, 'aura')); writeFileSync(join(at, 'aura/runtime-respawn.json'), files.get('aura/runtime-respawn.json')); }
+    const rec = readRespawnRecord(at);
+    rmSync(at, { recursive: true, force: true });
+    const own = (app, logical) => ({ 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'instance', 'aura.app': app, 'aura.logical': logical });
+    // As the kernel does: a disabled or blocked app is skipped; every spawn is labelled with its owner (no owner named:
+    // the owner's id), a warm-pool member handed out for a start is not.
+    for (const e of rec.entries) {
+      if (st.skips?.has(e.appId)) continue;
+      if (st.proot?.has(e.appId)) { (st.prootLive ??= []).push({ installationId: null, appId: e.appId, formerInstanceId: `${e.appId}-${++seq}`, state: 'resumed', owner: e.owner ?? 'default' }); continue; }
+      c(`ni${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-x${seq}`, { mounts: sh.mounts, labels: { ...own(e.appId, `${e.appId}-${seq}`), ...(st.fromPool?.has(e.appId) ? {} : { 'aura.owner': e.owner ?? 'default' }) } });
+    }
+    for (const app of st.pools ?? []) c(`np${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-p${seq}`, { mounts: sh.mounts, labels: own(app, `${app}-idle`) });
+    return true;
+  };
   const docker = (args, { input } = {}) => {
     st.calls++;
     if (st.calls === st.crashAt) throw new Crash(`crash at docker call ${st.calls}`);
@@ -52,7 +77,7 @@ function fakeDocker() {
     const [a0, a1] = args;
     if (a0 === 'container' && a1 === 'inspect') {
       const x = byRef(args[2]);
-      return x ? ok(JSON.stringify([{ Id: x.id, Name: `/${x.name}`, State: { Running: x.running }, Config: { Labels: x.labels, Env: x.env }, Mounts: x.mounts }])) : no();
+      return x ? ok(JSON.stringify([{ Id: x.id, Name: `/${x.name}`, State: { Running: x.running, StartedAt: x.startedAt ?? '2020-01-01T00:00:00Z' }, Config: { Labels: x.labels, Env: x.env }, Mounts: x.mounts }])) : no();
     }
     if (a0 === 'volume' && a1 === 'inspect') { const v = st.volumes.get(args[2]); return v ? ok(JSON.stringify([{ Name: args[2], Labels: v.labels }])) : no(); }
     if (a0 === 'image' && a1 === 'inspect') {
@@ -72,7 +97,7 @@ function fakeDocker() {
       if (!st.volumes.has(args.at(-1))) vol(args.at(-1), {}, labels);
       return ok();
     }
-    if (a0 === 'volume' && a1 === 'rm') { st.volumes.delete(args[2]); return ok(); }
+    if (a0 === 'volume' && a1 === 'rm') { if ([...st.containers.values()].some((x) => x.mounts.some((m) => m.Name === args[2]))) return no('volume is in use'); st.volumes.delete(args[2]); return ok(); }
     // Docker 29 (containerd image store), as probed on vm6: a plain tag moves and the old image stays dangling; rmi of the
     // last tag deletes the image; `image prune` deletes every untagged image.
     if (a0 === 'tag') { const src = [...st.images.keys()].find((id) => id === args[1] || st.images.get(id).has(args[1])); if (!src) return no('No such image'); for (const t of st.images.values()) t.delete(args[2]); st.images.get(src).add(args[2]); return ok(); }
@@ -105,17 +130,30 @@ function fakeDocker() {
       }
       if (!st.networks.has(`aura-${env.AURA_SCOPE}-net`)) return no('network not found');
       if (byRef(`aura-${env.AURA_SCOPE}-shell`)) return no('container name is already in use');
+      const normal = !args.includes('--project-directory');
+      // docker-compose.release.yml: `${AURA_BIND:?...}`, `${AURA_PROOT_HOST:?...}`.
+      if (normal) for (const k of ['AURA_BIND', 'AURA_PROOT_HOST']) if (!env[k]) return no(`required variable ${k} is missing a value`);
       const id = `new${String(++seq).padStart(61, '0')}`;
-      c(id, `aura-${env.AURA_SCOPE}-shell`, { labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'aura-os' } });
-      // The new kernel: owned survivors aside, it respawns the record's entries with its labels.
-      const rec = JSON.parse(st.volumes.get(env.AURA_APP_DATA_VOLUME).files.get('aura/runtime-respawn.json') ?? '{"entries":[]}');
-      for (const e of rec.entries) {
-        c(`ni${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-x${seq}`, { labels: { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'instance', 'aura.app': e.appId, ...(e.owner ? { 'aura.owner': e.owner } : {}) } });
-      }
+      const mounts = [{ Type: 'volume', Name: env.AURA_APP_DATA_VOLUME, Destination: '/data' }];
+      c(id, `aura-${env.AURA_SCOPE}-shell`, { mounts, labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'aura-os', 'aura.system-id': env.AURA_SYSTEM_ID, 'aura.managed-by': 'auraos', 'aura.kind': 'shell', 'aura.logical': 'shell' } });
+      st.shells.set(id, { normal, volume: env.AURA_APP_DATA_VOLUME, mounts, booted: false });
+      boot(id);
       return ok();
     }
     // The new kernel's boot status (aura/boot/status.json), read with cat: a boot after the switch, ready, no services waiting.
-    if (a0 === 'exec') { const x = byRef(args[1]); return x?.running && args[2] === 'cat' ? ok(JSON.stringify({ startedAt: '2100-01-01T00:00:00.000Z', kernelReadyAt: '2100-01-01T00:00:01.000Z', services: {}, systemId: SID })) : no(); }
+    if (a0 === 'exec' && args.at(-1) === '/data/aura/warm-pool.json') return st.poolFile ? st.poolFile() : ok(JSON.stringify((st.pools ?? []).map((a) => `${a}-idle`)));
+    // The new kernel's respawn record: every healthy instance, container or PRoot, but no idle pool member, service or
+    // autoStart app. `st.unhealthy(x)`: runs, its health check has not passed. `st.kernelRecord`: another answer.
+    if (a0 === 'exec' && args.at(-1) === '/data/aura/runtime-respawn.json') {
+      if (args[2] === 'stat') return ok(`${st.recordTime ?? 1_700_000_000}\n`);
+      if (st.kernelRecord) return st.kernelRecord();
+      const live = [...st.containers.values()].filter((x) => x.running && x.labels['aura.system-id'] === SID && x.labels['aura.kind'] === 'instance' && !x.id.startsWith('np')
+        && !st.unhealthy?.(x) && !st.autoStart?.has(x.labels['aura.app']) && !(x.labels['aura.app'] in (st.services ?? {})));
+      return ok(JSON.stringify({ v: 1, entries: [...live.map((x) => ({ installationId: null, appId: x.labels['aura.app'], formerInstanceId: x.labels['aura.logical'], state: 'resumed', owner: x.labels['aura.owner'] ?? 'default', adoptable: true })), ...(st.prootLive ?? [])] }));
+    }
+    if (a0 === 'exec' && args[2] === 'sh') return st.autoStart?.has(args.at(-1)) ? ok('{"autoStart":true}') : no();
+    if (a0 === 'logs') return ok(st.logs ?? '');
+    if (a0 === 'exec') { const x = byRef(args[1]); return x?.running && args[2] === 'cat' && boot(x.id) ? ok(JSON.stringify({ startedAt: '2100-01-01T00:00:00.000Z', kernelReadyAt: '2100-01-01T00:00:01.000Z', services: st.services ?? {}, systemId: SID })) : no(); }
     if (a0 === 'run') {
       const mounts = {}; for (let i = 0; i < args.length; i++) if (args[i] === '--mount') { const m = Object.fromEntries(args[i + 1].split(',').map((p) => p.split('='))); mounts[m.target] = m.source; }
       const script = args.at(-1);
@@ -127,7 +165,19 @@ function fakeDocker() {
         return ok();
       }
       if (script.includes('getfattr')) return ok(JSON.stringify(manifest(st.volumes.get(mounts['/v']))));
-      if (script.includes('cat > "$f.tmp"')) { const rel = /f=\/v\/(\S+);/.exec(script)[1]; st.volumes.get(mounts['/v']).files.set(rel, input); return ok(); }
+      if (script.includes('cat > "$f.tmp"')) {
+        // The script itself runs. As Docker does it: without -i the container's stdin is empty, whatever the client was given.
+        const rel = /f=\/v\/(\S+);/.exec(script)[1];
+        const files = st.volumes.get(mounts['/v']).files;
+        const v = mkdtempSync(join(tmpdir(), 'd121-v-'));
+        if (files.has(rel)) { mkdirSync(join(v, rel, '..'), { recursive: true }); writeFileSync(join(v, rel), files.get(rel)); }
+        const stdin = args.includes('-i') ? (st.garble?.(rel, input) ?? input ?? '') : '';
+        const r = spawnSync('sh', ['-c', script.replaceAll('/v/', `${v}/`).replace(/; sync$/, '')], { input: stdin, encoding: 'utf8' });
+        if (existsSync(join(v, rel))) files.set(rel, readFileSync(join(v, rel), 'utf8'));
+        if (existsSync(join(v, `${rel}.tmp`))) files.set(`${rel}.tmp`, 'left');
+        rmSync(v, { recursive: true, force: true });
+        return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+      }
       if (script.startsWith('cat /v/')) { const rel = /^cat \/v\/(\S+)/.exec(script)[1]; return ok(st.volumes.get(mounts['/v'])?.files.get(rel) ?? ''); }
     }
     throw new Error(`fake docker: unhandled ${args.join(' ')}`);
@@ -485,6 +535,454 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
 });
 
+// ── app containers as 0.0.70 and 0.0.72 create them ───────────────────────────────────────────────────────
+
+/**
+ * An app container as the legacy kernel starts it: ContainerRunner.buildDockerArgs at a9fd1bc5 (0.0.70) and 2582e160
+ * (0.0.72), the same code in both. NO `aura.app` label: the app is only in env APP_ID and APP_INSTANCE_ID. `aura.owner`
+ * only when the start had an owner (never on a warm-pool member). Name `aura-<instanceId>`, always `--rm`.
+ */
+function legacyApp(f, id, appId, instanceId, { owner = 'default', labels = {}, env, running } = {}) {
+  const terminal = appId === 'com.aura.terminal';
+  f.c(id, `aura-${instanceId}`, {
+    rm: true, running,
+    labels: { 'aura.token.nonce': 'n0', ...(owner ? { 'aura.owner': owner } : {}), ...(terminal ? { 'aura.session-identity': '1000:1000' } : {}), ...labels },
+    env: env ?? [
+      'AURA_INSTANCE_TOKEN=x', `APP_ID=${appId}`, `APP_INSTANCE_ID=${instanceId}`, 'APP_PORT=4001', 'OS_API_BASE=http://aura-shell:3000', 'AURA_LAYER_TAG=[ctnr]',
+      'AURA_SERVE=prod', `AURA_HOSTNAME=${appId}`, 'AURA_SHELL_HOSTNAME=aura-shell', 'AURA_APP_DATA_VOLUME=aura_aura-app-data',
+      `AURA_APP_DATA_SUBPATH=scopes/users/default/apps/${appId}`, 'HOME=/home/aura', 'TERM=xterm-256color', 'AURA_TOOLS_MODE=hardlink', 'AURA_MOUNT_ROOT=/mnt/aura',
+      ...(terminal ? ['AURA_SESSION_USER=default', 'AURA_SESSION_UID=1000', 'AURA_SESSION_HOST=1'] : ['AURA_LIFECYCLE_TOKEN=x']),
+    ],
+  });
+  return { ref: `container:${id}`, name: `aura-${instanceId}`, kind: 'instance', current: { class: 'ambiguous', reason: 'unlabelled' },
+    evidence: ['mounts-own-data-volume:aura_aura-app-data', `runtime-dir:${instanceId}`], dependencies: [], change: 'recreate' };
+}
+
+/** The legacy fixture's shell and volumes with these app containers instead of its labelled ones. */
+function legacyWith(add) {
+  const f = legacy();
+  for (const id of ['inst1', 'inst2', 'side1', 'pool1']) f.st.containers.delete(id);
+  const inv = inventory();
+  inv.claim.items = inv.claim.items.filter((i) => i.kind === 'shell' || i.kind === 'volume');
+  inv.claim.items.push(...add(f));
+  return { f, inv };
+}
+const respawned = (f) => JSON.parse(f.st.volumes.get(`aura-${SCOPE}-app-data`).files.get('aura/runtime-respawn.json')).entries;
+const ownership = (rep) => rep.checks.find((c) => c.id === 'ownership');
+
+for (const version of ['0.0.70', '0.0.72']) {
+  test(`D121 legacy app containers of ${version}: the app comes from env APP_ID; each one that ran is respawned, awaited and named in the report`, async () => {
+    const { f, inv } = legacyWith((d) => {
+      const pool = legacyApp(d, 'term3', 'com.aura.terminal', 'com.aura.terminal-3', { owner: null });
+      pool.evidence.push('warm-pool:com.aura.terminal-3');
+      d.c('box', 'aura-com.e2e.upgradebox--box', { labels: { 'aura.parent': 'com.e2e.upgradebox', 'aura.app': 'com.e2e.upgradebox', 'aura.service': 'box', 'aura.managed': 'os' } });
+      // Not claimed (no evidence): its env alone never makes it this installation's.
+      const alien = legacyApp(d, 'alien', 'com.other.app', 'com.other.app');
+      return [
+        legacyApp(d, 'registry', 'com.aura.registry', 'com.aura.registry'), legacyApp(d, 'ubox', 'com.e2e.upgradebox', 'com.e2e.upgradebox'),
+        legacyApp(d, 'term1', 'com.aura.terminal', 'com.aura.terminal-1'), legacyApp(d, 'term2', 'com.aura.terminal', 'com.aura.terminal-2', { owner: 'u-2' }),
+        legacyApp(d, 'off', 'com.aura.notepad', 'com.aura.notepad', { running: false }), pool,
+        { ref: 'container:box', name: 'aura-com.e2e.upgradebox--box', kind: 'sidecar', current: { class: 'ambiguous', reason: 'unlabelled' }, evidence: ['parent-instance:com.e2e.upgradebox'], dependencies: [], change: 'recreate' },
+        { ...alien, evidence: [], refusal: { code: 'no-evidence', message: 'x' } },
+      ];
+    });
+    const { dir, made } = setup(f, inv);
+    assert.deepEqual(Object.fromEntries(made.plan.workloads.map((w) => [w.id, w.app])), {
+      box: 'com.e2e.upgradebox', off: 'com.aura.notepad', registry: 'com.aura.registry', term1: 'com.aura.terminal', term2: 'com.aura.terminal', term3: 'com.aura.terminal', ubox: 'com.e2e.upgradebox',
+    });
+    assert.ok(made.plan.workloads.every((w) => !w.appUnknown));
+    const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    assert.deepEqual(respawned(f).map((e) => [e.formerInstanceId, e.appId, e.owner]).sort(), [
+      ['com.aura.registry', 'com.aura.registry', 'default'], ['com.aura.terminal-1', 'com.aura.terminal', 'default'],
+      ['com.aura.terminal-2', 'com.aura.terminal', 'u-2'], ['com.e2e.upgradebox', 'com.e2e.upgradebox', 'default'],
+    ], 'every one that ran; not the stopped one, the pool member or the unclaimed one');
+    const recreated = j.steps.find((s) => s.id === 'recreate').post.recreated;
+    assert.deepEqual(Object.fromEntries(Object.entries(recreated).map(([k, v]) => [k, v.length])), {
+      'com.aura.registry': 1, 'com.aura.terminal': 2, 'com.e2e.upgradebox': 1,
+    });
+    const rep = await report(dir, { id: made.id, ops: f.ops });
+    assert.equal(rep.ok, true);
+    for (const a of ['com.aura.registry ×1', 'com.e2e.upgradebox ×1', 'com.aura.terminal ×2']) assert.ok(ownership(rep).detail.includes(a), a);
+    assert.doesNotMatch(ownership(rep).detail, /none ran|not started again|Not running|Could not be determined/);
+    assert.deepEqual(rep.notRecreated, []);
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+test('D121 legacy app containers: an unknown or contradictory app id is never guessed; plan and report name the instance, the others move', async () => {
+  const cases = {
+    label: [{ labels: { 'aura.app': 'io.x.other' } }, /contradictory app ids: label aura\.app="io\.x\.other", env APP_ID="io\.x\.label"/],
+    twice: [{ env: ['APP_ID=io.x.twice', 'APP_ID=io.x.evil', 'APP_INSTANCE_ID=io.x.twice-1'] }, /contradictory app ids/],
+    foreign: [{ env: ['APP_ID=io.x.evil', 'APP_INSTANCE_ID=io.x.foreign-1'] }, /env APP_ID="io\.x\.evil" does not fit the claimed instance io\.x\.foreign-1/],
+    instance: [{ env: ['APP_ID=io.x.instance', 'APP_INSTANCE_ID=io.x.instance-7'] }, /env APP_INSTANCE_ID="io\.x\.instance-7" is not the claimed instance io\.x\.instance-1/],
+    none: [{ env: ['HOME=/home/aura'] }, /neither the label aura\.app nor env APP_ID/],
+  };
+  const { f, inv } = legacyWith((d) => [
+    legacyApp(d, 'good', 'io.x.good', 'io.x.good'),
+    ...Object.entries(cases).map(([k, [o]]) => legacyApp(d, k, `io.x.${k}`, `io.x.${k}-1`, o)),
+    legacyApp(d, 'stopped', 'io.x.stopped', 'io.x.stopped', { env: [], running: false }),
+  ]);
+  const { dir, made } = setup(f, inv);
+  for (const [k, [, why]] of Object.entries(cases)) {
+    const w = made.plan.workloads.find((x) => x.id === k);
+    assert.equal(w.app, undefined, k);
+    assert.match(w.appUnknown, why);
+  }
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.deepEqual(respawned(f).map((e) => e.appId), ['io.x.good'], 'nothing is started on a guess');
+  const rep = await report(dir, { id: made.id, ops: f.ops });
+  assert.deepEqual(rep.notRecreated.map((w) => w.name).sort(), Object.keys(cases).map((k) => `aura-io.x.${k}-1`).sort(), 'those that ran, not the stopped one');
+  for (const k of Object.keys(cases)) assert.ok(ownership(rep).detail.includes(`aura-io.x.${k}-1 (app unknown: `), k);
+  assert.match(ownership(rep).detail, /io\.x\.good ×1; legacy stopped\. Counted at \S+Z\. Ran before and was not started again: .*The data is kept/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 report: "none ran" only when no workload ran; a preview is not brought back as the installed app', async () => {
+  const detail = async (add) => {
+    const { f, inv } = legacyWith(add);
+    const { dir, made } = setup(f, inv);
+    await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    const rep = await report(dir, { id: made.id, ops: f.ops });
+    const entries = respawned(f);
+    rmSync(dir, { recursive: true, force: true });
+    return { text: ownership(rep).detail, left: rep.notRecreated, entries };
+  };
+  const unknown = await detail((d) => [legacyApp(d, 'a', 'io.x.a', 'io.x.a', { env: [] })]);
+  assert.match(unknown.text, /no instance \(ran before: instance ×1\).*not started again: aura-io\.x\.a \(/);
+  const pool = await detail((d) => { const i = legacyApp(d, 'p', 'com.aura.terminal', 'com.aura.terminal-1', { owner: null }); i.evidence.push('warm-pool:com.aura.terminal-1'); return [i]; });
+  assert.match(pool.text, /no instance \(ran before: idle warm-pool instance ×1\); legacy stopped\. Counted at \S+Z\. Whether apps ran in PRoot before the switch is not known/);
+  const preview = await detail((d) => [legacyApp(d, 'v', 'io.x.a', 'io.x.a-1', { labels: { 'aura.preview': 'work/io.x.a' } })]);
+  assert.deepEqual([preview.entries, preview.left.map((w) => w.name)], [[], ['aura-io.x.a-1']]);
+  assert.match(preview.text, /aura-io\.x\.a-1 \(a preview/);
+  const off = await detail((d) => [legacyApp(d, 'a', 'io.x.a', 'io.x.a', { running: false })]);
+  assert.match(off.text, /: no app container ran; legacy stopped\. .*PRoot before the switch is not known/);
+});
+
+test('D121 recreate: a Terminal claimed from the warm pool (no owner label) and one handed out of the new pool count; an app that stays away is named, never fails the switch', async () => {
+  const { f, inv } = legacyWith((d) => [
+    legacyApp(d, 't1', 'com.aura.terminal', 'com.aura.terminal-1', { owner: null }), // claimed: in no pool record, never labelled
+    legacyApp(d, 'a', 'io.x.a', 'io.x.a', { owner: null }), legacyApp(d, 'gone', 'io.x.gone', 'io.x.gone'), legacyApp(d, 'c1', 'io.x.c', 'io.x.c-1'),
+  ]);
+  f.st.fromPool = new Set(['com.aura.terminal']);
+  f.st.skips = new Set(['io.x.gone', 'io.x.c']);
+  f.st.pools = ['io.x.c']; // an idle member is no replacement for the one that ran
+  const { dir, made } = setup(f, inv);
+  const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.equal(j.state, 'applied');
+  const post = j.steps.find((s) => s.id === 'recreate').post;
+  assert.deepEqual(Object.keys(post.recreated).sort(), ['com.aura.terminal', 'io.x.a']);
+  assert.deepEqual(post.notRunning.sort((a, b) => a.app.localeCompare(b.app)), [{ app: 'io.x.c', have: 0, want: 1, owners: ['default'] }, { app: 'io.x.gone', have: 0, want: 1, owners: ['default'] }]);
+  assert.deepEqual(post.undetermined, []);
+  const rep = await report(dir, { id: made.id, ops: f.ops });
+  assert.equal(rep.ok, true);
+  assert.match(ownership(rep).detail, /Not running when counted at 2023-11-14T22:13:20\.000Z: io\.x\.c \(0 of 1 running, missing for user default\), io\.x\.gone \(0 of 1 running, missing for user default\)\..*Its data is kept\..*aura start app/);
+  assert.doesNotMatch(ownership(rep).detail, /[\u2013\u2014]|Could not be determined/);
+  assert.deepEqual([rep.notRunning, rep.countedAt], [post.notRunning, '2023-11-14T22:13:20.000Z']);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 recreate: an idle pool member never counts as an app that came back when the pool record cannot decide', async () => {
+  const go = async (prep, o = {}) => {
+    const { f, inv } = legacyWith((d) => [legacyApp(d, 't1', 'com.aura.terminal', 'com.aura.terminal-1', { owner: null }), legacyApp(d, 'a', 'io.x.a', 'io.x.a')]);
+    f.st.skips = new Set(['com.aura.terminal']); f.st.pools = ['com.aura.terminal']; // only an idle member runs
+    prep(f);
+    const { dir, made } = setup(f, inv);
+    const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts, ...o });
+    assert.equal(j.state, 'applied');
+    const rep = await report(dir, { id: made.id, ops: f.ops });
+    rmSync(dir, { recursive: true, force: true });
+    return { post: j.steps.find((s) => s.id === 'recreate').post, rep };
+  };
+  const res = (status, stdout) => () => ({ status, stdout, stderr: status ? stdout : '' });
+  const bad = {
+    'exec fails': res(126, 'OCI runtime exec failed'), 'file missing': res(1, 'cat: /data/aura/warm-pool.json: No such file or directory'), 'unreadable': res(1, 'cat: Permission denied'),
+    'half written': res(0, '["com.aura.term'), 'empty': res(0, ''), 'wrong shape': res(0, '{"com.aura.terminal-idle":1}'), 'wrong items': res(0, '[{"id":"com.aura.terminal-idle"}]'),
+  };
+  for (const [name, poolFile] of Object.entries(bad)) {
+    const { post, rep } = await go((f) => { f.st.poolFile = poolFile; });
+    assert.deepEqual(post.undetermined, [{ app: 'com.aura.terminal', have: 0, want: 1, unsure: 1 }], name);
+    assert.deepEqual([Object.keys(post.recreated), post.notRunning], [['io.x.a'], []], `${name}: an app with its owner label needs no pool record`);
+    assert.match(ownership(rep).detail, /Could not be determined at \S+ whether these came back: com\.aura\.terminal \(0 of 1 running\), 1 more not confirmed: [^.]*idle spare[^.]*\. Their data is kept/, name);
+    assert.deepEqual(rep.undetermined, post.undetermined);
+  }
+  // A container the kernel has not recorded yet (just started) is unsure too, not claimed.
+  const young = await go((f) => {
+    f.st.poolFile = res(0, '["com.aura.terminal-9"]'); // the legacy record's copy
+    const real = f.ops.docker; const at = new Date(f.ops.now() - 5_000).toISOString();
+    f.ops.docker = (args, o) => { for (const x of f.st.containers.values()) if (x.id.startsWith('np')) x.startedAt = at; return real(args, o); };
+  });
+  assert.equal(young.post.undetermined.length, 1);
+  // Unreadable for a while: asked again until the deadline, then decided.
+  let n = 0; let slept = 0;
+  const later = await go((f) => {
+    f.st.poolFile = () => (++n < 3 ? res(0, '[')() : res(0, '["com.aura.terminal-idle"]')());
+    let t = f.ops.now(); f.ops.now = () => t; f.ops.sleep = async (ms) => { t += ms; slept++; };
+  }, { recreateTimeoutMs: 20_000 });
+  assert.deepEqual([later.post.notRunning, later.post.undetermined], [[{ app: 'com.aura.terminal', have: 0, want: 1 }], []]);
+  assert.ok(n >= 3 && slept === 4, 'polled to the deadline');
+});
+
+// ── the count of what came back (review of 613d130b: A1 to A6) ─────────────────────────────────────────────
+
+/** A switch of these legacy containers, with the legacy kernel's own respawn record (null: none), then what `go` asks. */
+async function switched(add, go, { legacyRecord = [], prep, invPrep, runOpts = {} } = {}) {
+  const { f, inv } = legacyWith(add);
+  prep?.(f); invPrep?.(inv);
+  const { dir, made } = setup(f, inv);
+  f.dir = dir;
+  if (legacyRecord) { mkdirSync(join(dir, 'aura'), { recursive: true }); writeFileSync(join(dir, 'aura/runtime-respawn.json'), JSON.stringify({ v: 1, entries: legacyRecord })); }
+  try {
+    const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts, ...runOpts });
+    return await go({ f, dir, made, j, post: j.steps.find((s) => s.id === 'recreate').post, rep: () => report(dir, { id: made.id, ops: f.ops }) });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const byApp = (list) => list.map((x) => [x.app, x.have, x.want, x.unsure ?? 0]).sort();
+
+test('D121 A1: report counts again; an app that started and failed its health check since is named, one that came back later is not', async () => {
+  await switched((d) => [legacyApp(d, 'a', 'io.x.a', 'io.x.a'), legacyApp(d, 'b', 'io.x.b', 'io.x.b')], async ({ f, post, rep }) => {
+    assert.deepEqual(post.notRunning, []);
+    const a = [...f.st.containers.values()].find((x) => x.labels['aura.app'] === 'io.x.a' && x.labels['aura.kind'] === 'instance');
+    f.st.containers.delete(a.id); // the kernel removed it after the failed health check
+    const gone = await rep();
+    assert.deepEqual(byApp(gone.notRunning), [['io.x.a', 0, 1, 0]]);
+    assert.match(ownership(gone).detail, /: io\.x\.b ×1; legacy stopped\. Counted at \S+Z\. Not running when counted at \S+Z: io\.x\.a \(0 of 1/);
+    // Started again by its user: another container, another instance id.
+    f.c('later', 'aura-x-later', { labels: { ...a.labels, 'aura.logical': 'io.x.a-9' } });
+    const back = await rep();
+    assert.deepEqual([back.notRunning, back.undetermined], [[], []]);
+  });
+});
+
+test('D121 A1: a container that runs but is not healthy yet does not count; the wait keeps its limit', async () => {
+  let slept = 0; let t = 1_700_000_000_000;
+  await switched((d) => [legacyApp(d, 'a', 'io.x.a', 'io.x.a')], async ({ f, post, rep }) => {
+    assert.deepEqual([byApp(post.undetermined), post.notRunning, slept], [[['io.x.a', 0, 1, 1]], [], 4]);
+    f.st.unhealthy = null;
+    assert.deepEqual((await rep()).undetermined, []);
+    // Without a record of its own the kernel confirms nothing: missing, broken, or still the one the job wrote.
+    for (const bad of [{ kernelRecord: () => ({ status: 1, stdout: '', stderr: 'No such file' }) }, { kernelRecord: () => ({ status: 0, stdout: '{"v":1,"ent', stderr: '' }) }, { recordTime: 1_500_000_000 }]) {
+      Object.assign(f.st, { kernelRecord: null, recordTime: null }, bad);
+      assert.deepEqual(byApp((await rep()).undetermined), [['io.x.a', 0, 1, 1]], JSON.stringify(bad));
+    }
+  }, { runOpts: { recreateTimeoutMs: 20_000 }, prep: (f) => { f.st.unhealthy = () => true; f.ops.now = () => t; f.ops.sleep = async (ms) => { t += ms; slept++; }; } });
+});
+
+test('D121 A1: services count by the boot status, autoStart apps once they outlived the health wait (the kernel\'s record names neither)', async () => {
+  await switched((d) => [legacyApp(d, 's', 'com.aura.registry', 'com.aura.registry'), legacyApp(d, 'd', 'com.aura.docs', 'com.aura.docs')], async ({ f, post, rep }) => {
+    assert.deepEqual([post.notRunning, post.undetermined], [[], []]);
+    const docs = [...f.st.containers.values()].find((x) => x.labels['aura.app'] === 'com.aura.docs' && x.labels['aura.kind'] === 'instance');
+    const at = (ms) => new Date(f.ops.now() - ms).toISOString();
+    docs.startedAt = at(30_000);
+    f.st.services = { 'com.aura.registry': { state: 'starting' } };
+    assert.deepEqual(byApp((await rep()).undetermined), [['com.aura.docs', 0, 1, 1], ['com.aura.registry', 0, 1, 1]]);
+    // Installing its dependencies re-arms the kernel's wait.
+    docs.startedAt = at(300_000);
+    f.st.services = { 'com.aura.registry': { state: 'resumed', readyAt: 't' } };
+    for (const [logs, n] of [[`${at(299_000)} @@aura:provision:begin@@`, 1], [`${at(299_000)} @@aura:provision:begin@@\n${at(20_000)} @@aura:provision:end@@`, 1], [`${at(299_000)} @@aura:provision:begin@@\n${at(200_000)} @@aura:provision:end@@`, 0], ['', 0]]) {
+      f.st.logs = logs;
+      assert.equal((await rep()).undetermined.length, n, logs);
+    }
+  }, { prep: (f) => { f.st.services = { 'com.aura.registry': { state: 'resumed', readyAt: 't' } }; f.st.autoStart = new Set(['com.aura.docs']); } });
+});
+
+test('D121 A2: PRoot apps from the legacy respawn record are awaited, counted and named; without a readable record the report says they are not known', async () => {
+  const entry = (app, owner) => ({ installationId: 'i1', appId: app, formerInstanceId: app, state: 'resumed', ...(owner ? { owner } : {}) });
+  const only = (rec, o = {}) => switched(() => [], async ({ post, rep }) => ({ post, rep: await rep() }), { legacyRecord: rec, ...o });
+  const back = await only([entry('io.x.p', 'default')], { prep: (f) => { f.st.proot = new Set(['io.x.p']); } });
+  assert.match(ownership(back.rep).detail, /: io\.x\.p ×1; legacy stopped\. Counted at \S+Z$/);
+  const gone = await only([entry('io.x.p', 'default'), entry('io.x.q')], { prep: (f) => { f.st.proot = new Set(['io.x.p']); f.st.skips = new Set(['io.x.q']); } });
+  assert.deepEqual([byApp(gone.post.notRunning), byApp(gone.rep.notRunning)], [[['io.x.q', 0, 1, 0]], [['io.x.q', 0, 1, 0]]]);
+  assert.match(ownership(gone.rep).detail, /Not running when counted at \S+Z: io\.x\.q \(0 of 1 running\)/);
+  const none = await only([entry('io.x.q')], { prep: (f) => { f.st.skips = new Set(['io.x.q']); } });
+  assert.match(ownership(none.rep).detail, /: no instance \(ran before: only PRoot apps\); legacy stopped/);
+  // The stop empties the record when restoring is off: what ran before it is still named.
+  const off = await only([entry('io.x.p')], { prep: (f) => {
+    const real = f.ops.docker;
+    f.ops.docker = (a, o) => { if (a[0] === 'stop' && a.at(-1) === 'shell0') writeFileSync(join(f.dir, 'aura/runtime-respawn.json'), '{"v":1,"entries":[]}'); return real(a, o); };
+  } });
+  assert.deepEqual([off.post.notRunning, byApp(off.rep.notRunning)], [[], [['io.x.p', 0, 1, 0]]]);
+  // An empty record says none ran; none at all says nothing.
+  assert.match(ownership((await only([])).rep).detail, /: none ran; legacy stopped\. Counted at \S+Z$/);
+  const unknown = (await only(null)).rep;
+  assert.equal(unknown.prootUnknown, true);
+  assert.match(ownership(unknown).detail, /no app container ran; .*Whether apps ran in PRoot before the switch is not known/);
+  assert.doesNotMatch(ownership(unknown).detail, /none ran/);
+});
+
+test('D121 A3: rollback says that the data is back and names the apps it does not start; plan says so before', async () => {
+  const { ROLLBACK_NOTICE } = await import('../../../os/release/migrate-d121.mjs');
+  assert.match(ROLLBACK_NOTICE, /not all started again/);
+  await switched((d) => {
+    const pool = legacyApp(d, 'p', 'com.aura.terminal', 'com.aura.terminal-2', { owner: null }); pool.evidence.push('warm-pool:com.aura.terminal-2');
+    return [legacyApp(d, 't', 'com.aura.terminal', 'com.aura.terminal-1', { owner: 'u-2' }), legacyApp(d, 'odd', 'io.x.odd', 'io.x.odd', { env: [] }), legacyApp(d, 'off', 'io.x.off', 'io.x.off', { running: false }), pool];
+  }, async ({ f, dir, made }) => {
+    const out = await rollback(dir, { id: made.id, ops: f.ops, ...opts });
+    assert.equal(out.state, 'rolled-back');
+    assert.deepEqual(out.notStartedAgain, [{ name: 'aura-io.x.odd', owner: 'default' }, { name: 'aura-com.aura.terminal-1', app: 'com.aura.terminal', owner: 'u-2' }]);
+    assert.match(out.notice, /does not start them: aura-io\.x\.odd \(user default\), com\.aura\.terminal \(user u-2\)\. .*open the others again/);
+    assert.doesNotMatch(out.notice, /[\u2013\u2014]/);
+  });
+});
+
+test('D121 A4: the user whose instance is missing is named, also when another user\'s second one makes up the number', async () => {
+  await switched((d) => [legacyApp(d, 't1', 'com.aura.terminal', 'com.aura.terminal-1'), legacyApp(d, 't2', 'com.aura.terminal', 'com.aura.terminal-2', { owner: 'u-2' })], async ({ f, rep }) => {
+    const mine = [...f.st.containers.values()].find((x) => x.labels['aura.owner'] === 'u-2' && x.labels['aura.kind'] === 'instance');
+    mine.labels = { ...mine.labels, 'aura.owner': 'default' };
+    const r = await rep();
+    assert.deepEqual(r.notRunning, [{ app: 'com.aura.terminal', have: 2, want: 2, owners: ['u-2'] }]);
+    assert.match(ownership(r).detail, /com\.aura\.terminal \(2 of 2 running, missing for user u-2\)/);
+  });
+});
+
+test('D121 A5: an old pool-born container the kernel does not confirm is never a claimed app', async () => {
+  await switched((d) => [legacyApp(d, 't', 'com.aura.terminal', 'com.aura.terminal-1', { owner: null })], async ({ f, rep }) => {
+    for (const x of f.st.containers.values()) if (x.id.startsWith('np')) x.startedAt = new Date(f.ops.now() - 61_000).toISOString();
+    assert.deepEqual(byApp((await rep()).undetermined), [['com.aura.terminal', 0, 1, 1]]);
+  }, { prep: (f) => { f.st.skips = new Set(['com.aura.terminal']); f.st.pools = ['com.aura.terminal']; f.st.poolFile = () => ({ status: 0, stdout: '[]', stderr: '' }); } });
+});
+
+test('D121 A6: an owned instance is never an idle member, whatever the pool record says', async () => {
+  await switched((d) => { const i = legacyApp(d, 't', 'com.aura.terminal', 'com.aura.terminal-1', { owner: 'u-2' }); i.evidence.push('warm-pool:com.aura.terminal-1'); return [i]; }, async ({ f, made, post }) => {
+    assert.equal(made.plan.workloads[0].pool, false);
+    assert.deepEqual(respawned(f).map((e) => [e.appId, e.owner]), [['com.aura.terminal', 'u-2']]);
+    assert.equal(post.recreated['com.aura.terminal'].length, 1);
+  });
+});
+
+// ── what the job writes arrives (vm2 run 20261228-182114: every file was empty) ────────────────────────────
+
+test('D121 writes: a helper with input runs with -i, one without does not; other users of the argv get no -i', async () => {
+  const { throwawayArgs } = await import('../../../os/release/container.mjs');
+  const f = legacy();
+  const { dir, made } = setup(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  await report(dir, { id: made.id, ops: f.ops });
+  const helpers = f.st.log.filter((l) => l.startsWith('run '));
+  assert.ok(helpers.some((l) => l.includes('-migrate-write ')) && helpers.some((l) => l.includes('-migrate-manifest ')) && helpers.some((l) => l.includes('-migrate-copy ')));
+  for (const l of helpers) assert.equal(l.startsWith('run --rm -i --name '), l.includes('-migrate-write '), l.slice(0, 80));
+  const { RELEASE_BUILD_LIMITS } = await import('../../../os/release/limits.mjs');
+  const o = { name: 'n', image: 'i', network: 'none', limits: RELEASE_BUILD_LIMITS, workdir: '/', entrypoint: 'sh' };
+  assert.ok(!throwawayArgs(o).includes('-i'));
+  assert.deepEqual(throwawayArgs({ ...o, stdin: true }).filter((a) => a !== '-i'), throwawayArgs(o));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: every file the new installation reads has its content (Normal: the pointer, compose.env, respawn record, claim, journal, report)', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  await report(dir, { id: made.id, ops: f.ops });
+  const files = f.st.volumes.get(`aura-${SCOPE}-app-data`).files;
+  const json = (p) => JSON.parse(files.get(p));
+  assert.deepEqual([json('aura/release/pointer.json').v, json('aura/release/pointer.json').current, json('aura/release/pointer.json').previous], [1, 'r2', 'r1']);
+  // An installation without the two recorded decisions keeps what it ran with; the release's compose file needs them.
+  assert.match(files.get('aura/release/compose.env'), /^AURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\nAURA_PORT=3000\n/);
+  assert.equal(json('aura/runtime-respawn.json').entries.length, 2);
+  assert.deepEqual([json(`${MIGRATION_DIR}/${made.id}.claim.json`).journalId, json(`${MIGRATION_DIR}/${made.id}.json`).state, json(`${MIGRATION_DIR}/${made.id}.report.json`).ok], [made.id, 'applied', true]);
+  assert.ok(![...files.keys()].some((k) => k.endsWith('.tmp')));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: exit 0 is no proof; content that did not arrive whole fails, the old file stays, no temporary one is left; empty on purpose is fine', async () => {
+  const f = legacy();
+  const plan = { scope: SCOPE, systemId: SID, target: { imageId: IMG } };
+  const put = (text) => writeToVolume(f.ops, plan, 'v', 'aura/x.json', text);
+  f.vol('v', { 'aura/x.json': 'old' });
+  const files = f.st.volumes.get('v').files;
+  for (const [garble, why] of [[() => '', /0 of 7 bytes arrived/], [() => 'new', /3 of 7 bytes arrived/], [() => 'NEW\u00e4xx', /7 of 7 bytes arrived, or other content/]]) {
+    f.st.garble = garble;
+    await assert.rejects(put('new\u00e4yz'), (e) => why.test(e.message) && /writing aura\/x\.json to v failed/.test(e.message) && /not replaced/.test(e.message));
+    assert.deepEqual([...files], [['aura/x.json', 'old']]);
+  }
+  f.st.garble = null;
+  await put('new\u00e4yz');
+  assert.equal(files.get('aura/x.json'), 'new\u00e4yz');
+  await put('');
+  assert.equal(files.get('aura/x.json'), '');
+  // A helper that says nothing is a failure too.
+  const mute = { ...f.ops, docker: (a, o) => (a[0] === 'run' ? { status: 0, stdout: '', stderr: '' } : f.ops.docker(a, o)) };
+  await assert.rejects(writeToVolume(mute, plan, 'v', 'aura/x.json', 'x'), /did not say what it received/);
+});
+
+test('D121 writes: a failed write stops the switch before the new shell starts, and a resume finishes it', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  f.st.garble = (rel, text) => (rel === 'aura/runtime-respawn.json' ? '' : text);
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), /step project failed: writing aura\/runtime-respawn\.json .* 0 of \d+ bytes arrived/);
+  assert.ok(!f.st.log.some((l) => l.startsWith('compose')));
+  f.st.garble = null;
+  const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.deepEqual([j.state, j.steps.find((s) => s.id === 'recreate').post.notRunning], ['applied', []]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: the real docker runner hands the input over, and survives a client that ends before it read it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'd121-cli-'));
+  const v = join(dir, 'v'); mkdirSync(v);
+  const cli = join(dir, 'docker');
+  // A docker client: `run` runs the script on the fake volume, with stdin only when -i is given.
+  writeFileSync(cli, `#!/bin/sh
+[ "$1" = run ] || { echo "Error: No such object" >&2; exit 1; }
+[ ! -f ${dir}/early ] || exit 125
+i=; for a; do [ "$a" != -i ] || i=1; s=$a; done
+s=$(printf %s "$s" | sed 's#/v/#${v}/#g; s#; sync$##')
+if [ -n "$i" ]; then exec sh -c "$s"; else exec sh -c "$s" < /dev/null; fi
+`);
+  chmodSync(cli, 0o755);
+  const ops = dockerOps({ docker: cli });
+  const plan = { scope: SCOPE, systemId: SID, target: { imageId: IMG } };
+  const big = JSON.stringify({ x: 'y'.repeat(300_000) });
+  await writeToVolume(ops, plan, 'vol', 'aura/boot/x', big);
+  assert.equal(readFileSync(join(v, 'aura/boot/x'), 'utf8'), big);
+  writeFileSync(join(dir, 'early'), '');
+  await assert.rejects(writeToVolume(ops, plan, 'vol', 'aura/boot/x', 'z'.repeat(300_000)), /writing aura\/boot\/x to vol/);
+  assert.equal(readFileSync(join(v, 'aura/boot/x'), 'utf8'), big);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: a job that an earlier build left with empty files is healed before the first boot; a file with content is never replaced', async () => {
+  for (const [record, missing] of [['', []], ['{"v":1,"entries":[]}', [['io.x.a', 0, 1, 0], ['io.x.b', 0, 1, 0]]]]) {
+    const f = legacy();
+    const { dir, made } = setup(f);
+    const go = () => run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    const real = f.ops.docker;
+    f.ops.docker = (a, o) => { if (a[0] === 'compose') throw new Crash('stopped before the first boot'); return real(a, o); };
+    await assert.rejects(go());
+    f.ops.docker = real;
+    const files = f.st.volumes.get(`aura-${SCOPE}-app-data`).files;
+    for (const p of ['aura/release/compose.env', 'aura/release/pointer.json', `${MIGRATION_DIR}/${made.id}.claim.json`]) files.set(p, '');
+    files.set('aura/runtime-respawn.json', record); // empty: nobody read it yet; else the new kernel wrote it in the meantime
+    const file = join(dir, MIGRATION_DIR, `${made.id}.json`);
+    const jf = JSON.parse(readFileSync(file, 'utf8'));
+    delete jf.steps.find((s) => s.id === 'project').post.verified;
+    writeFileSync(file, JSON.stringify(jf));
+    const j = await go();
+    assert.equal(j.state, 'applied');
+    assert.equal(JSON.parse(files.get('aura/release/pointer.json')).current, 'r2');
+    assert.match(files.get('aura/release/compose.env'), /AURA_RELEASE=r2/);
+    if (record) assert.equal(files.get('aura/runtime-respawn.json'), record);
+    assert.deepEqual(byApp(j.steps.find((s) => s.id === 'recreate').post.notRunning), missing, 'named, not started twice');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('D121 Normal layout: the recorded bind address and PRoot decision are kept, with the compose files release-ctl.sh takes', async () => {
+  const f = legacy();
+  const dir = mkdtempSync(join(tmpdir(), 'd121-mig-'));
+  const rel = join(dir, 'releases/r2'); mkdirSync(rel, { recursive: true }); mkdirSync(join(dir, 'aura/release'), { recursive: true });
+  for (const p of [join(rel, 'docker-compose.no-proot.yml'), join(dir, 'aura/release/compose.infra.yml')]) writeFileSync(p, 'services: {}\n');
+  const made = planFrom(inventory(), {
+    release: 'r2', releaseRecord: { images: { shell: 'aura-shell:r2', base: 'aura-base:r2' } }, legacyCurrent: 'r1', composeFile: COMPOSE, imageId: IMG,
+    composeEnv: { COMPOSE_PROJECT_NAME: 'aura', AURA_APP_DATA_VOLUME: 'aura_aura-app-data', AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'false' },
+    inspect: (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0],
+  });
+  savePlan(dir, made);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.match(f.st.volumes.get(`aura-${SCOPE}-app-data`).files.get('aura/release/compose.env'), /^AURA_BIND=127\.0\.0\.1\nAURA_PROOT_HOST=false\n/);
+  assert.match(f.st.log.find((l) => l.startsWith('compose ')), /-f \S+release\.yml -f \S+no-proot\.yml -f \S+compose\.infra\.yml up /);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 // ── the Developer layout (live's path: Developer Mode, owner answer d) ─────────────────────────────────────
 
 /** A legacy Developer installation: the shell runs from a host checkout (compose labels + binds), no compose.env. */
@@ -621,6 +1119,7 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
     const moved = k > DEV_STEPS.indexOf('checkout');
     const legacyFiles = [...f.st.volumes.get('auraos-test_aura-app-data').files.keys()];
     assert.equal(legacyFiles.includes('aura/boot/build-requested'), moved, `R-a after ${DEV_STEPS[k - 1]}: the legacy boot rebuilds the shared checkout's packages iff the checkout had moved`);
+    if (moved) assert.match(f.st.volumes.get('auraos-test_aura-app-data').files.get('aura/boot/build-requested'), /^d121-migration-rollback d121-[0-9a-f]{12} \S+\n$/);
     const noReq = (vs) => vs.map((v) => { const i = v.indexOf(':'); return `${v.slice(0, i)}:${v.slice(i + 1).split(',').filter((x) => x !== 'aura/boot/build-requested').join(',')}`; });
     assert.deepEqual(noReq(got.vs), noReq(start.vs), `R-a after ${DEV_STEPS[k - 1]}: volumes`);
     assert.deepEqual(got.ns, start.ns, `R-a after ${DEV_STEPS[k - 1]}: network`);

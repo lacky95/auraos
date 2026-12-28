@@ -39,7 +39,9 @@
 #   migrate-d121 <id> <cmd> …  D121 O11, the D-4 switch job from release <id>'s own tooling
 #                              (os/release/migrate-d121.mjs): plan --inventory F --release <id> |
 #                              run --id J --plan-digest P | status | report --id J | rollback --id J |
-#                              finalize --id J. Run it detached (docker run -d), /data = the LEGACY volume.
+#                              finalize --id J. A rollback loses every change made since the
+#                              switch and names the apps it does not start again. Run it detached
+#                              (docker run -d), /data = the LEGACY volume.
 #                              A Developer-layout installation (no compose.env): also mount its checkout
 #                              at its HOST path (`-v <dir>:<dir>`; the job reads it from the shell's labels).
 #   keys                       the trust set: the current release's os/release-keys/ and the operator's
@@ -66,7 +68,7 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 # /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
 link_release() {
   REL="$DATA/releases/$1"

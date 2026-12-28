@@ -22,7 +22,8 @@
 //                  release (O3 compose.env: AURA_SYSTEM_ID, AURA_SCOPE) on the new volume, then the
 //                  new kernel's health verdict (activate.mjs `health`, the updater's own)
 //   recreate       = `adopt` apply (lead decision): the claimed instances run again under this
-//                  installation's labels (and, with O6, scoped names); the legacy containers stay stopped
+//                  installation's labels (and, with O6, scoped names); the legacy containers stay stopped. An app
+//                  that is not back at the deadline is named in the report; it never fails the switch
 //
 // The Developer layout (live's own path, owner answer d: live stays in Developer Mode). An installation whose shell runs
 // from a host checkout (`docker compose` of the checkout, `/workspace` bind-mounted) has no compose.env: `plan` reads
@@ -49,11 +50,18 @@
 // Rollback R-a (before acceptance only): newest step first — stop the new shell and remove the new
 // installation's workloads (else the old code, which still adopts by `aura-` prefix, would take them),
 // remove the new shell, give the legacy shell its name back, untag, remove the new volumes, start the
-// legacy shell and the workloads that ran. The legacy volumes were never written: lossless.
+// legacy shell. The legacy volumes were never written, so the DATA from before the switch comes back exactly; every change
+// made on the new installation since then is lost (`plan` and the accept dialog say so). Running apps do not all come
+// back: a legacy app container is `--rm`, so quiesce's stop removed it. The legacy kernel starts its services, its
+// autoStart apps and the PRoot apps of its respawn record; every other app stays closed until it is opened again
+// (`rollback` names the app containers that ran). They are not started from here: that would need a write to the
+// legacy volume, the one thing R-a relies on being unchanged.
 //
 // Acceptance (OQ-11 (a), never inferred): `report` verifies completion, integrity, ownership, readiness
-// and rollback availability and lists every ambiguous resource with its identity, evidence and reason;
-// it is written to the new volume. The OWNER accepts exactly that report through the kernel
+// and rollback availability and lists every ambiguous resource with its identity, evidence and reason, and every
+// claimed instance that ran and is not back (app id unknown or contradictory, a preview, or not running); PRoot apps
+// from the legacy respawn record are checked the same way. It counts again when it runs (`countedAt`), from what the new
+// kernel records as started (healthy), never from what `recreate` saw. It is written to the new volume. The OWNER accepts exactly that report through the kernel
 // (`aura runtime migration accept`, permission `runtime.migration.accept`, fresh authentication, a
 // decision per ambiguous item); the kernel writes the acceptance record. Only then `finalize` ends the
 // rollback window (StepJournal.finalize). After it: roll forward, D70 restore as the last resort, no
@@ -64,7 +72,8 @@
 //                                                                    the target's supported upgrade floor: floor.mjs, code min-from)
 //   migrate-d121.mjs run      --data D --id J --plan-digest P         run or resume (holds the activation lock)
 //   migrate-d121.mjs status   --data D [--id J]
-//   migrate-d121.mjs rollback --data D --id J                         R-a; refused once accepted
+//   migrate-d121.mjs rollback --data D --id J                         R-a; refused once accepted. Loses every change made since the switch;
+//                                                                    names the app containers it does not start again
 //   migrate-d121.mjs report   --data D --id J                         the acceptance report (written to the new volume)
 //   migrate-d121.mjs finalize --data D --id J                         only after the kernel's acceptance record
 import { createHash } from 'node:crypto';
@@ -172,6 +181,87 @@ export function composeFilesOf(labels, checkout) {
 }
 
 /**
+ * The app of a claimed instance, from what its container carries. A legacy one (0.0.70, 0.0.72) has no `aura.app`
+ * label, only env APP_ID and APP_INSTANCE_ID, which the legacy kernel's own adoption reads too; a labelled one has the
+ * label. Every value present must agree, with each other and with `instanceId` (the claim's evidence; the kernel
+ * allocates `<appId>` or `<appId>-<n>`, and an app id has no '-'). Anything else is never guessed: `{ appUnknown: why }`.
+ */
+export function appOfInstance(ins, instanceId) {
+  if (!ins) return { appUnknown: 'the container could not be inspected' };
+  if (!instanceId) return { appUnknown: 'its evidence does not name exactly one instance id' };
+  const envOf = (key) => [...new Set((ins.Config?.Env ?? []).filter((e) => e.startsWith(`${key}=`)).map((e) => e.slice(key.length + 1)))];
+  const label = ins.Config?.Labels?.['aura.app'];
+  const named = [...(label ? [['label aura.app', label]] : []), ...['APP_ID', 'AURA_APP_ID'].flatMap((k) => envOf(k).map((v) => [`env ${k}`, v]))];
+  const say = (list) => list.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ');
+  if (!named.length) return { appUnknown: 'neither the label aura.app nor env APP_ID names its app' };
+  const app = named[0][1];
+  if (named.some(([, v]) => v !== app)) return { appUnknown: `contradictory app ids: ${say(named)}` };
+  const other = envOf('APP_INSTANCE_ID').filter((v) => v !== instanceId);
+  if (other.length) return { appUnknown: `env APP_INSTANCE_ID=${other.map((v) => JSON.stringify(v)).join(', ')} is not the claimed instance ${instanceId}` };
+  if (!app || (instanceId !== app && !instanceId.startsWith(`${app}-`))) return { appUnknown: `${say(named)} does not fit the claimed instance ${instanceId}` };
+  return { app };
+}
+
+/**
+ * The claimed instances that ran before the switch and that the job does not bring back, by name, with the reason. The
+ * owner reads them in the acceptance report. Idle warm-pool members with a known app are left out: the pool refills.
+ */
+export function notRecreated(plan, ran) {
+  return plan.workloads.filter((w) => w.kind === 'instance' && ran.has(w.id)).flatMap((w) => {
+    const reason = w.appUnknown ? `app unknown: ${w.appUnknown}`
+      : w.pool ? null
+        : w.preview ? 'a preview: previews end with a restart'
+          : !w.app || !w.instanceId ? 'app unknown: the plan names no app or instance id' : null;
+    return reason ? [{ id: w.id, name: w.name, reason }] : [];
+  });
+}
+/** Printed with every plan, before anything moves (not part of the plan or its digest). */
+export const ROLLBACK_NOTICE = 'Until the owner accepts the result, the switch can be rolled back. A rollback restores the state from before the switch: every change made after it is lost, and apps that were open are not all started again: the rollback names them.';
+
+/** What did not come back, for the owner who reads the report: which apps, whose, that their data is kept, what to do. */
+export function ownerNotes({ left, notRunning, undetermined, countedAt, prootUnknown }) {
+  const count = (x) => `${x.app} (${x.have} of ${x.want} running${x.owners?.length ? `, missing for user ${x.owners.join(', ')}` : ''})`;
+  return [
+    ...(notRunning.length ? [`Not running when counted at ${countedAt}: ${notRunning.map(count).join(', ')}. Such an app may be disabled, blocked by this release, waiting for your decision, or it failed to start. Its data is kept. To run it, open it from the desktop, or use "aura start app <app>", which names the reason if it cannot start`] : []),
+    ...(undetermined.length ? [`Could not be determined at ${countedAt} whether these came back: ${undetermined.map((x) => `${count(x)}, ${x.unsure} more not confirmed: still starting, only an idle spare, or not readable from outside`).join('; ')}. Their data is kept. Look on the desktop, and open the app again if it is missing`] : []),
+    ...(left.length ? [`Ran before and was not started again: ${left.map((w) => `${w.name} (${w.reason})`).join('; ')}. The data is kept. Open the app again if you need it`] : []),
+    ...(prootUnknown ? ['Whether apps ran in PRoot before the switch is not known: the old installation left no readable record of them. Look on the desktop, and open an app again if it is missing. Its data is kept'] : []),
+  ];
+}
+/** Whether the job brings this workload back (respawn record and recreate step). */
+const comesBack = (w) => w.kind === 'instance' && !w.pool && !w.preview && Boolean(w.app && w.instanceId);
+
+const RESPAWN_RECORD = 'aura/runtime-respawn.json';
+/** A kernel respawn record's entries, or null when the text is none (unreadable is not "nothing ran"). */
+function respawnEntriesOf(text) {
+  try {
+    const r = JSON.parse(text);
+    return r?.v === 1 && Array.isArray(r.entries) ? r.entries.filter((e) => e && typeof e.appId === 'string' && typeof e.formerInstanceId === 'string') : null;
+  } catch { return null; }
+}
+/**
+ * The legacy kernel's record on its own volume: the PRoot instances that ran (all three legacy versions keep only those;
+ * services and autoStart apps are left out, the kernel starts them anyway). Its stop freezes the record, or empties it
+ * when the owner turned restoring off, so quiesce also keeps the one from before the stop.
+ */
+const legacyRespawn = (dataDir) => { try { return respawnEntriesOf(readFileSync(join(dataDir, RESPAWN_RECORD), 'utf8')); } catch { return null; } };
+
+/**
+ * What ran before and should run again: `[{ app, owner? }]`, one per instance. The claimed containers the job brings
+ * back, and the PRoot instances of the legacy record (`records`), which no container inventory shows.
+ */
+export function wantedBack(plan, ran, records) {
+  const out = plan.workloads.filter((w) => comesBack(w) && ran.has(w.id)).map((w) => ({ app: w.app, ...(w.owner ? { owner: w.owner } : {}) }));
+  const seen = new Set(plan.workloads.map((w) => w.instanceId).filter(Boolean));
+  for (const e of records.flatMap((r) => r ?? [])) {
+    if (seen.has(e.formerInstanceId)) continue;
+    seen.add(e.formerInstanceId);
+    out.push({ app: e.appId, ...(typeof e.owner === 'string' ? { owner: e.owner } : {}) });
+  }
+  return out;
+}
+
+/**
  * The switch plan from a D-4 inventory (`release-ctl.sh inventory -o json`): only the CLAIM (adoptable items
  * with evidence) moves; ambiguous resources nothing references are listed, never touched (OQ-13).
  * ctx: { release, releaseRecord, legacyCurrent, composeEnv, composeFile (text), imageId, await inspect(id),
@@ -209,16 +299,22 @@ export function planFrom(inventory, ctx) {
 
   const workloads = claimed.filter((i) => WORKLOAD_KINDS.has(i.kind) && String(i.ref).startsWith('container:')).map((i) => {
     const id = idOf(i.ref);
-    const ins = ctx.inspect(id) ?? {};
-    const labels = ins.Config?.Labels ?? {};
-    const envApp = (ins.Config?.Env ?? []).find((e) => e.startsWith('AURA_APP_ID='))?.slice('AURA_APP_ID='.length);
+    const ins = ctx.inspect(id) ?? null;
+    const labels = ins?.Config?.Labels ?? {};
+    // A sidecar's env names its app as AURA_APP_ID (app-sdk).
+    const envApp = (ins?.Config?.Env ?? []).find((e) => e.startsWith('AURA_APP_ID='))?.slice('AURA_APP_ID='.length);
     const ids = [...new Set(i.evidence.map((e) => EVIDENCE_ID.exec(e)?.[2]).filter(Boolean))];
+    const instanceId = i.kind === 'instance' && ids.length === 1 ? ids[0] : null;
     return {
       id, name: i.name, kind: i.kind, evidence: i.evidence,
-      ...(i.kind === 'instance' && ids.length === 1 ? { instanceId: ids[0] } : {}),
-      ...(labels['aura.app'] ?? envApp ? { app: labels['aura.app'] ?? envApp } : {}),
+      ...(instanceId ? { instanceId } : {}),
+      // An instance whose app is unknown is named (`appUnknown`), never guessed; it does not refuse the plan (its data is
+      // on the copied volume, only its running copy ends), the acceptance report names it again.
+      ...(i.kind === 'instance' ? appOfInstance(ins, instanceId) : labels['aura.app'] ?? envApp ? { app: labels['aura.app'] ?? envApp } : {}),
       ...(labels['aura.owner'] ? { owner: labels['aura.owner'] } : {}),
-      pool: i.evidence.some((e) => e.startsWith('warm-pool:')),
+      ...(i.kind === 'instance' && labels['aura.preview'] ? { preview: true } : {}),
+      // An instance with an owner is in use: a pool record that still lists it is out of date.
+      pool: i.evidence.some((e) => e.startsWith('warm-pool:')) && !labels['aura.owner'],
     };
   }).sort((a, b) => a.id.localeCompare(b.id));
 
@@ -245,7 +341,7 @@ export function planFrom(inventory, ctx) {
       // Before O3 the release compose names the shell `aura-shell` like the legacy one: the stopped legacy shell steps aside.
       containerName, renameLegacyShell: containerName !== null && containerName === shell.name,
       // Developer: the checkout's .env keeps its other keys (D117.6/7 AURA_BIND, …); only the identity is written.
-      env: dev ? {} : Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
+      env: dev ? {} : Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_BIND$|^AURA_PROOT_HOST$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
       ...(dev ? { commit: ctx.releaseRecord.commit } : {}),
     },
     volumes, workloads,
@@ -267,7 +363,7 @@ export function dockerOps({ docker = 'docker' } = {}) {
     docker: async (args, { input, timeoutMs = 600_000, idleTimeoutMs = 0, name, env } = {}) => {
       // cwd '/': release-ctl.sh replaces the ctl container's /workspace (its WORKDIR) with the release link, and
       // `docker compose` fails `getwd: no such file or directory` in a removed cwd (vm2 run 20261202-032946-vm2).
-      const r = await runProc(docker, args, { timeoutMs, idleTimeoutMs, name, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
+      const r = await runProc(docker, args, { timeoutMs, idleTimeoutMs, name, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => { stdin.on('error', () => { /* the client ended first: its exit code and the caller's check tell */ }); stdin.end(input); } } : {}) });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
     // git on the Developer checkout, as the checkout's owner (a root job never leaves root-owned files there).
@@ -354,7 +450,7 @@ async function helper(ops, plan, step, mounts, script, { input, capAdd = [], lon
   }
   const args = throwawayArgs({
     name, image: plan.target.imageId, network: 'none',
-    limits: RELEASE_BUILD_LIMITS, workdir: '/', user: '0:0', capAdd, mounts,
+    limits: RELEASE_BUILD_LIMITS, workdir: '/', user: '0:0', capAdd, mounts, stdin: input !== undefined,
     labels: ownershipLabels(plan.systemId, 'helper', `migration-d121-${step}`), entrypoint: 'sh',
   });
   liveHelpers.add(name);
@@ -520,11 +616,20 @@ export async function manifestOf(ops, plan, volume, step) {
   return m;
 }
 
-async function writeToVolume(ops, plan, volume, rel, content, mode = '600') {
+/**
+ * Writes a file on a volume. An exit code 0 is no proof that the content arrived (every file was empty while the helper
+ * ran without `-i`): the helper measures what it received before it replaces the target, and the job compares again.
+ * A mismatch throws; the target stays as it was and no temporary file is left.
+ */
+export async function writeToVolume(ops, plan, volume, rel, content, mode = '600') {
   if (rel.split('/').includes('..')) throw new Error(`not a relative path: ${rel}`);
+  const want = `${Buffer.byteLength(content)} ${createHash('sha256').update(content).digest('hex')}`;
   const r = await helper(ops, plan, 'write', [{ type: 'volume', source: volume, target: '/v' }],
-    `set -e; f=/v/${rel}; mkdir -p "$(dirname "$f")"; cat > "$f.tmp"; chmod ${mode} "$f.tmp"; mv -f "$f.tmp" "$f"; sync`, { input: content });
+    `set -e; f=/v/${rel}; mkdir -p "$(dirname "$f")"; trap 'rm -f "$f.tmp"' EXIT; cat > "$f.tmp"; n=$(wc -c < "$f.tmp"); s=$(sha256sum < "$f.tmp"); got="$((n)) \${s%% *}"; echo "d121-received $got"; [ "$got" = "${want}" ] || exit 65; chmod ${mode} "$f.tmp"; mv -f "$f.tmp" "$f"; sync`, { input: content });
+  const got = /^d121-received (\d+ [0-9a-f]{64})$/m.exec(r.stdout ?? '')?.[1] ?? /^d121-received (\d+ [0-9a-f]{64})$/m.exec(r.stderr ?? '')?.[1];
+  if (got && got !== want) throw new Error(`writing ${rel} to ${volume} failed: ${got.split(' ')[0]} of ${want.split(' ')[0]} bytes arrived, or other content; the file was not replaced`);
   must(r, `writing ${rel} to ${volume}`);
+  if (!got) throw new Error(`writing ${rel} to ${volume} failed: the helper did not say what it received`);
 }
 
 async function readFromVolume(ops, plan, volume, rel) {
@@ -535,6 +640,122 @@ async function readFromVolume(ops, plan, volume, rel) {
 const running = (ins) => ins?.State?.Running === true;
 const findNewShell = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=com.docker.compose.project=${plan.target.project}`, '--filter', 'label=com.docker.compose.service=aura-os']), 'listing the new shell').trim().split('\n').filter(Boolean)[0] ?? null;
 const ownedContainers = async (ops, plan) => must(await ops.docker(['ps', '-aq', '--no-trunc', '--filter', `label=aura.system-id=${plan.systemId}`, '--filter', 'label=aura.managed-by=auraos']), 'listing owned containers').trim().split('\n').filter(Boolean);
+
+/**
+ * An autoStart app's container is healthy when it still runs this long after its start (or after it installed its
+ * dependencies): the kernel removes one that does not answer within 60 s (ContainerRunner LIFECYCLE.bootBudgetMs).
+ */
+export const AUTOSTART_SETTLE_MS = 90_000;
+/** The entrypoint's markers around a dependency install (core builds/provisioning.ts), and that install's ceiling. */
+const PROVISION_BEGIN = '@@aura:provision:begin@@';
+const PROVISION_END = '@@aura:provision:end@@';
+const PROVISION_CEILING_MS = 15 * 60_000;
+
+/** The new shell reads one of its files (or runs a small read-only command); null when it cannot. */
+async function readInShell(ops, shell, cmd) {
+  const r = await ops.docker(['exec', shell, ...cmd], { timeoutMs: 60_000 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+/**
+ * What the new kernel has started, read from outside: `started`, its respawn record by instance id. The kernel writes an
+ * instance there only once it answered its health check and its start hooks ran, and takes it out when it ends; container
+ * and PRoot apps alike, never an idle pool member, a preview, a service or an autoStart app. null: not readable, or
+ * still the record this job seeded (the kernel's own is younger than the shell's start). `services`: the boot status.
+ */
+async function kernelView(ops, plan) {
+  const shell = await findNewShell(ops, plan);
+  const ins = shell ? await inspect(ops, 'container', shell) : null;
+  if (!running(ins)) return { shell: null, started: null, services: {} };
+  let services = {};
+  try { services = JSON.parse(await readInShell(ops, shell, ['cat', `/data/${BOOT_STATUS}`]))?.services ?? {}; } catch { /* unreadable: no service is confirmed */ }
+  const file = `/data/${RESPAWN_RECORD}`;
+  // The time first: a record written in between is only younger.
+  const mtime = Number.parseInt(await readInShell(ops, shell, ['stat', '-c', '%Y', file]) ?? '', 10);
+  const since = Date.parse(ins.State?.StartedAt ?? '');
+  const entries = mtime > since / 1000 ? respawnEntriesOf(await readInShell(ops, shell, ['cat', file]) ?? '') : null;
+  return { shell, services, started: entries && new Map(entries.map((e) => [e.formerInstanceId, e])) };
+}
+
+/** Whether the app starts with AuraOS (its manifest, the user's copy before the global and the shipped one); unreadable: no. */
+async function isAutoStart(ops, shell, app) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(app)) return false;
+  const text = await readInShell(ops, shell, ['sh', '-c', 'for f in /data/scopes/users/*/apps/"$1"/app.manifest.json /data/scopes/global/apps/"$1"/app.manifest.json /workspace/apps/"$1"/app.manifest.json; do [ -f "$f" ] && exec cat "$f"; done; exit 1', 'sh', app]);
+  try { return JSON.parse(text)?.autoStart === true; } catch { return false; }
+}
+
+/** An autoStart app's container outlived the kernel's health wait. No kernel file names these, so only time tells. */
+async function outlivedHealthWait(ops, id, ins) {
+  const since = Date.parse(ins.State?.StartedAt ?? '');
+  if (!(ops.now() - since >= AUTOSTART_SETTLE_MS)) return false;
+  if (ops.now() - since >= PROVISION_CEILING_MS + AUTOSTART_SETTLE_MS) return true;
+  const r = await ops.docker(['logs', '--timestamps', id], { timeoutMs: 60_000 });
+  if (r.status !== 0) return false;
+  const lines = `${r.stdout}\n${r.stderr ?? ''}`.split('\n');
+  // The runner keeps the last 64,000 characters: a longer log may have lost the markers.
+  if (!lines.some((l) => l.includes(PROVISION_BEGIN) || l.includes(PROVISION_END))) return r.stdout.length < 60_000;
+  const end = lines.findLast((l) => l.includes(PROVISION_END));
+  return ops.now() - (end ? Date.parse(end.split(' ')[0]) : since + PROVISION_CEILING_MS) >= AUTOSTART_SETTLE_MS;
+}
+
+/**
+ * The one count of what came back (`recreate` waits on it, `report` repeats it), per app and never by the old container
+ * ids: `{ have: { app: [ids] }, short: [{ app, have, want, owners?, unsure? }] }`. An instance counts once the kernel
+ * records it as started and, for a container, Docker still runs it; a service by the boot status; an autoStart app by
+ * outlivedHealthWait. Everything else that runs for a wanted app is `unsure`, except an idle pool member. `owners`: the
+ * users who had an instance and have none now, also when another user's makes up the number.
+ */
+export async function countBack(ops, plan, wanted) {
+  const have = {};
+  const unsure = {};
+  const want = {};
+  for (const w of wanted) (want[w.app] ??= []).push(w.owner ?? null);
+  const view = await kernelView(ops, plan);
+  const add = (app, id, owner = null) => (have[app] ??= []).push({ id, owner });
+  let idle;
+  const auto = {};
+  for (const id of await ownedContainers(ops, plan)) {
+    const ins = await inspect(ops, 'container', id);
+    const l = ins?.Config?.Labels ?? {};
+    const app = l['aura.app'];
+    if (!running(ins) || l['aura.kind'] !== 'instance' || !app || !Object.hasOwn(want, app)) continue;
+    const e = view.started?.get(l['aura.logical']);
+    if (e?.appId === app) { add(app, id, e.owner ?? null); continue; }
+    if (view.services[app]) { if (view.services[app].state === 'resumed') add(app, id); else unsure[app] = (unsure[app] ?? 0) + 1; continue; }
+    if (view.shell && (auto[app] ??= await isAutoStart(ops, view.shell, app)) && await outlivedHealthWait(ops, id, ins)) { add(app, id); continue; }
+    if (!l['aura.owner']) {
+      if (idle === undefined) idle = await idlePoolIds(ops, plan);
+      if (idle?.includes(l['aura.logical'])) continue;
+    }
+    unsure[app] = (unsure[app] ?? 0) + 1;
+  }
+  // PRoot instances have no container: the kernel's record is all there is.
+  for (const e of view.started?.values() ?? []) if (!e.adoptable && Object.hasOwn(want, e.appId)) add(e.appId, e.formerInstanceId, e.owner ?? null);
+  const short = [];
+  for (const [app, owners] of Object.entries(want)) {
+    const got = have[app] ?? [];
+    const of = (list, o) => list.filter((x) => x === o).length;
+    const gotOwners = got.map((x) => x.owner);
+    const missing = [...new Set(owners)].filter((o) => o !== null && of(gotOwners, o) + of(gotOwners, null) < of(owners, o)).sort();
+    if (got.length >= owners.length && !missing.length) continue;
+    // Without the kernel's record a PRoot app cannot be seen at all.
+    const maybe = Math.max(unsure[app] ?? 0, view.started ? 0 : owners.length - got.length);
+    short.push({ app, have: got.length, want: owners.length, ...(missing.length ? { owners: missing } : {}), ...(maybe ? { unsure: maybe } : {}) });
+  }
+  return { have: Object.fromEntries(Object.entries(have).map(([app, l]) => [app, l.map((x) => x.id)])), short };
+}
+const splitShort = (short) => ({ notRunning: short.filter((x) => !x.unsure), undetermined: short.filter((x) => x.unsure) });
+
+/**
+ * The new kernel's idle warm-pool members (aura/warm-pool.json), or null when that cannot be told: the exec failed, the
+ * file is missing, unreadable, half written or no list of ids. Asked only for a running container without an owner that
+ * the kernel does not list as started; the kernel writes the file for each pool member once it is healthy.
+ */
+async function idlePoolIds(ops, plan) {
+  const shell = await findNewShell(ops, plan);
+  if (!shell) return null;
+  try { const x = JSON.parse(await readInShell(ops, shell, ['cat', '/data/aura/warm-pool.json'])); return Array.isArray(x) && x.every((i) => typeof i === 'string') ? x : null; } catch { return null; }
+}
 
 // The new kernel's health: its boot status read with `cat` (any image has it), judged by the updater's own rule
 // (activate.mjs healthFromStatus). Executing the target's activate.mjs inside the new shell never answered on a
@@ -564,6 +785,28 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
   };
 
   const dev = plan.layout === 'developer';
+  // What the new installation reads at its first boot, written onto its volume by `project`: [path, content, mode].
+  const handover = () => {
+    // The claimed instances that ran come back through the kernel's respawn record (normal resolve; services
+    // and autoStart apps the kernel starts anyway are skipped there, a disabled or reinstalled app is not respawned).
+    // The PRoot instances the legacy kernel recorded stay in it and come back the same way. No owner named: the start is
+    // the installation owner's, and so is a Terminal claimed from the legacy pool (its members were warmed for the owner
+    // and handed to nobody else; every other user's instance carries aura.owner).
+    const rec = { v: 1, entries: legacyRespawn(dataDir) ?? [] };
+    const have = new Set(rec.entries.map((e) => e.formerInstanceId));
+    const ran = new Set((pre('quiesce')?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
+    for (const w of plan.workloads) {
+      if (!comesBack(w) || !ran.has(w.id) || have.has(w.instanceId)) continue;
+      rec.entries.push({ installationId: null, appId: w.app, formerInstanceId: w.instanceId, state: 'started', ...(w.owner ? { owner: w.owner } : {}) });
+    }
+    const ptr = { v: 1, current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
+    const claim = { v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks };
+    return { respawn: rec.entries.length, files: [
+      ...(dev ? [] : [['aura/release/compose.env', composeEnvText(plan), '644'], ['aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644']]),
+      [RESPAWN_RECORD, JSON.stringify(rec), '644'],
+      [`${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify(claim, null, 1)}\n`, '600'],
+    ] };
+  };
   // The compose invocation of the target: the release's compose file with the job's env file (Normal), or the
   // checkout's own compose project with its .env (Developer; AURA_HOST_WORKSPACE as install.sh passes it).
   const compose = () => {
@@ -575,7 +818,12 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
     }
     const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
     writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
-    return { args: ['compose', '-p', plan.target.project, '--env-file', envFile, '-f', join(layout(dataDir).release(plan.release), 'docker-compose.release.yml')] };
+    // The files release-ctl.sh up takes (composeUp): without the overlay a host with PRoot off would get its privileges back.
+    const rel = layout(dataDir).release(plan.release);
+    const noProot = join(rel, 'docker-compose.no-proot.yml');
+    const infra = join(dataDir, 'aura/release/compose.infra.yml');
+    const files = [join(rel, 'docker-compose.release.yml'), ...(plan.target.env.AURA_PROOT_HOST === 'false' && existsSync(noProot) ? [noProot] : []), ...(existsSync(infra) ? [infra] : [])];
+    return { args: ['compose', '-p', plan.target.project, '--env-file', envFile, ...files.flatMap((f) => ['-f', f])] };
   };
   const git = async (args, owner) => ops.git(plan.legacy.checkout, args, owner);
   const gitOut = async (args, owner) => must(await git(args, owner), `git ${args[0]}`).trim();
@@ -601,6 +849,7 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
         // The full inspect JSON: a `--rm` workload is gone once stopped; this is its record.
         workloads: await Promise.all(plan.workloads.map(async (w) => { const ins = await inspect(ops, 'container', w.id); return { id: w.id, running: running(ins), inspect: ins }; })),
         ownedBefore: await ownedContainers(ops, plan),
+        respawn: legacyRespawn(dataDir), // the PRoot instances, before the stop can empty the record
       }),
       apply: async (p) => {
         // The kernel first (its shutdown sequence: Valkey saved, respawn record frozen; no reconcile restarts a
@@ -750,7 +999,6 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
       // Developer: the checkout's .env as it was (restored by R-a); Normal: nothing outside the new volume.
       capture: async () => (dev ? { dotenv: readDotenv(plan) } : {}),
       apply: async () => {
-        const q = pre('quiesce');
         const vol = plan.target.dataVolume;
         if (dev) {
           writeDotenv(ops, plan, dotenvText(plan, readDotenv(plan)?.text ?? ''));
@@ -771,24 +1019,9 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
             if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(dotenvPath(plan), o.uid, o.gid);
           }
         }
-        else {
-          await writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
-          const ptr = { current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
-          await writeToVolume(ops, plan, vol, 'aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644');
-        }
-        // The claimed instances that ran come back through the kernel's respawn record (normal resolve; services
-        // and autoStart apps the kernel starts anyway are skipped there, a disabled or reinstalled app is not respawned).
-        let rec = { v: 1, entries: [] };
-        try { const r = JSON.parse(readFileSync(join(dataDir, 'aura/runtime-respawn.json'), 'utf8')); if (r?.v === 1 && Array.isArray(r.entries)) rec = r; } catch { /* none */ }
-        const have = new Set(rec.entries.map((e) => e.formerInstanceId));
-        const ran = new Set((q?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
-        for (const w of plan.workloads) {
-          if (w.kind !== 'instance' || w.pool || !w.app || !w.instanceId || !ran.has(w.id) || have.has(w.instanceId)) continue;
-          rec.entries.push({ installationId: null, appId: w.app, formerInstanceId: w.instanceId, state: 'started', ...(w.owner ? { owner: w.owner } : {}) });
-        }
-        await writeToVolume(ops, plan, vol, 'aura/runtime-respawn.json', JSON.stringify(rec), '644');
-        await writeToVolume(ops, plan, vol, `${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify({ v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks }, null, 1)}\n`);
-        return { respawn: rec.entries.length };
+        const { respawn, files } = handover();
+        for (const [rel, text, mode] of files) await writeToVolume(ops, plan, vol, rel, text, mode);
+        return { respawn, verified: true };
       },
       revert: async (p) => {
         // Everything it wrote on the new volume goes with copy-volumes' revert; the Developer .env comes back exactly.
@@ -810,6 +1043,11 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
         ownedNetworks: must(await ops.docker(['network', 'ls', '--filter', `label=aura.system-id=${plan.systemId}`, '--format', '{{.Name}}']), 'listing the installation\'s networks').trim().split('\n').filter(Boolean),
       }),
       apply: async (p) => {
+        // `project` applied by a build that did not verify its writes left every file empty, and a resume does not run it
+        // again. A file with content stays: the new kernel may have written it since.
+        if (!journal().steps.find((x) => x.id === 'project')?.post?.verified) {
+          for (const [rel, text, mode] of handover().files) if (await readFromVolume(ops, plan, plan.target.dataVolume, rel) === null) await writeToVolume(ops, plan, plan.target.dataVolume, rel, text, mode);
+        }
         const legacyAside = `${plan.legacy.shell.name}-d121-legacy`;
         if (plan.target.renameLegacyShell && ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '') === plan.target.containerName) {
           must(await ops.docker(['rename', plan.legacy.shell.id, legacyAside]), 'moving the legacy shell aside');
@@ -874,26 +1112,20 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
       capture: async () => {
         const ran = new Set((pre('quiesce')?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
         const expected = {};
-        for (const w of plan.workloads) if (w.kind === 'instance' && !w.pool && w.app && ran.has(w.id)) { const k = `${w.app}|${w.owner ?? ''}`; expected[k] = (expected[k] ?? 0) + 1; }
+        for (const w of wantedBack(plan, ran, [legacyRespawn(dataDir)])) { const k = `${w.app}|${w.owner ?? ''}`; expected[k] = (expected[k] ?? 0) + 1; }
         return { expected };
       },
       apply: async (p) => {
-        const got = await wait('recreating the claimed instances', recreateTimeoutMs, async () => {
-          const have = {};
-          for (const id of await ownedContainers(ops, plan)) {
-            const ins = await inspect(ops, 'container', id);
-            const l = ins?.Config?.Labels ?? {};
-            if (!running(ins) || l['aura.kind'] !== 'instance') continue;
-            const k = `${l['aura.app'] ?? ''}|${l['aura.owner'] ?? ''}`;
-            (have[k] ??= []).push(id);
-          }
-          const missing = Object.entries(p.expected).filter(([k, n]) => (have[k]?.length ?? 0) < n).map(([k, n]) => `${k.replace(/\|$/, '')} (${have[k]?.length ?? 0}/${n})`);
-          return { ok: missing.length === 0, why: `missing ${missing.join(', ')}`, have };
-        });
+        const wanted = Object.entries(p.expected).flatMap(([k, n]) => { const [app, owner] = k.split('|'); return Array.from({ length: n }, () => ({ app, ...(owner ? { owner } : {}) })); });
+        // An app that does not come back (disabled, blocked or waiting for a decision under the new release, failed to
+        // start) never fails the whole switch: it is named in the acceptance report, which the owner decides on.
+        const until = ops.now() + recreateTimeoutMs;
+        let got = await countBack(ops, plan, wanted);
+        while (got.short.length && ops.now() < until) { await ops.sleep(5_000); got = await countBack(ops, plan, wanted); }
         const legacyRunning = [];
         for (const w of plan.workloads) if (running(await inspect(ops, 'container', w.id))) legacyRunning.push(w.id);
         if (legacyRunning.length) throw new Error(`legacy workloads run again: ${legacyRunning.map((x) => x.slice(0, 12)).join(', ')}`);
-        return { recreated: Object.fromEntries(Object.keys(p.expected).map((k) => [k, got.have[k] ?? []])) };
+        return { recreated: got.have, ...splitShort(got.short) };
       },
       revert: async () => { await removeNewWorkloads(); },
     },
@@ -928,6 +1160,9 @@ function writeDotenv(ops, plan, text, mode = 0o644) {
 
 export function composeEnvText(plan) {
   const env = {
+    // The release's compose file refuses to start without these two. An installation that never recorded them runs with
+    // all interfaces and PRoot on (release-ctl.sh deploymentDecisions): the same, now recorded.
+    AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true',
     ...plan.target.env, COMPOSE_PROJECT_NAME: plan.target.project, AURA_APP_DATA_VOLUME: plan.target.dataVolume,
     AURA_SHELL_IMAGE: plan.target.shellImage, ...(plan.target.baseImage ? { AURA_BASE_IMAGE: plan.target.baseImage } : {}),
     AURA_RELEASE: plan.release, AURA_SYSTEM_ID: plan.systemId, AURA_SCOPE: plan.scope,
@@ -1026,9 +1261,21 @@ export async function rollback(dataDir, { id, ops = dockerOps(), lock = true, ..
     const defs = steps(made.plan, ops, { journal: () => j.view(), dataDir, ...opts });
     const out = await j.rollback(defs);
     await mirror(ops, made.plan, out);
-    return out;
+    // Named, not started (see the header): the app containers that ran and that quiesce's stop removed.
+    const ran = new Set((out.steps.find((s) => s.id === 'quiesce')?.pre?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
+    const notStartedAgain = [];
+    for (const w of made.plan.workloads) {
+      if (w.kind !== 'instance' || w.pool || !ran.has(w.id) || running(await inspect(ops, 'container', w.id))) continue;
+      notStartedAgain.push({ name: w.name, ...(w.app ? { app: w.app } : {}), ...(w.owner ? { owner: w.owner } : {}) });
+    }
+    return { ...out, notStartedAgain, notice: rollbackNotice(notStartedAgain) };
   } finally { held?.release(); }
 }
+
+/** The rollback's own words on the apps it does not start. */
+const rollbackNotice = (list) => (list.length
+  ? `The data from before the switch is back. These apps ran before the switch and the rollback does not start them: ${list.map((w) => `${w.app ?? w.name}${w.owner ? ` (user ${w.owner})` : ''}`).join(', ')}. Services and apps that start with AuraOS start by themselves; open the others again.`
+  : 'The data from before the switch is back. No app container that ran before the switch is missing.');
 
 /**
  * The acceptance report (OQ-11): completion, integrity, ownership, readiness, rollback availability, and the
@@ -1054,9 +1301,22 @@ export async function report(dataDir, { id, ops = dockerOps(), quick = false }) 
   const legacyRunning = [];
   for (const w of plan.workloads) if (running(await inspect(ops, 'container', w.id))) legacyRunning.push(w.name);
   const rec = step('recreate')?.post?.recreated ?? null;
+  const ran = new Set((step('quiesce')?.pre?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
+  const left = notRecreated(plan, ran);
+  // Counted now: an app that `recreate` saw start may have failed its health check since, or came back later.
+  const records = [step('quiesce')?.pre?.respawn ?? null, legacyRespawn(dataDir)];
+  const prootUnknown = records.every((r) => r === null);
+  const wanted = wantedBack(plan, ran, records);
+  const countedAt = rec === null ? null : new Date(ops.now()).toISOString();
+  const now = rec === null ? { have: {}, short: [] } : await countBack(ops, plan, wanted);
+  const { notRunning, undetermined } = splitShort(now.short);
+  const kinds = {};
+  for (const w of plan.workloads) if (ran.has(w.id)) { const k = w.pool ? 'idle warm-pool instance' : w.kind; kinds[k] = (kinds[k] ?? 0) + 1; }
+  const back = Object.entries(now.have).map(([k, v]) => `${k} ×${v.length}`).join(', ')
+    || (wanted.length && !ran.size ? 'no instance (ran before: only PRoot apps)' : ran.size ? `no instance (ran before: ${Object.entries(kinds).map(([k, n]) => `${k} ×${n}`).join(', ')})` : prootUnknown ? 'no app container ran' : 'none ran');
   check('ownership', rec !== null && !legacyRunning.length && !running(await inspect(ops, 'container', plan.legacy.shell.id)),
     rec === null ? 'the claimed workloads are not recreated' : legacyRunning.length ? `legacy workloads run: ${legacyRunning.join(', ')}`
-      : `recreated under ${plan.systemId}: ${Object.entries(rec).map(([k, v]) => `${k.replace(/\|$/, '')} ×${v.length}`).join(', ') || 'none ran'}; legacy stopped`);
+      : [`recreated under ${plan.systemId}: ${back}; legacy stopped`, `Counted at ${countedAt}`, ...ownerNotes({ left, notRunning, undetermined, countedAt, prootUnknown })].join('. '));
   const h = shell && running(shell) ? await healthOf(ops, plan, shellId, null) : { ok: false, waiting: ['the new shell is not running'] };
   check('readiness', h.ok, h.ok ? `kernel ready (systemId ${h.systemId ?? '?'})` : `waiting: ${(h.waiting ?? []).join(', ')}${h.failed ? `; ${h.failed}` : ''}`);
   const legacyShell = await inspect(ops, 'container', plan.legacy.shell.id);
@@ -1075,6 +1335,7 @@ export async function report(dataDir, { id, ops = dockerOps(), quick = false }) 
   const body = {
     v: 1, journalId: id, planDigest: made.planDigest, inventoryId: plan.inventoryId, systemId: plan.systemId, release: plan.release,
     generatedAt: new Date(ops.now()).toISOString(), checks, ok: checks.every((c) => c.ok),
+    ...(countedAt ? { countedAt } : {}), notRecreated: left, notRunning, undetermined, ...(prootUnknown ? { prootUnknown } : {}),
     ambiguous: plan.ambiguous.map((a) => ({ ...a, decisions: ['adopt', 'manual-removal'] })),
     legacy: { shell: plan.legacy.shell, volumes: plan.volumes.map((v) => v.from), networks: plan.networks.map((n) => n.name), workloads: plan.workloads.map((w) => ({ id: w.id, name: w.name, kind: w.kind })) },
   };
@@ -1215,7 +1476,7 @@ export async function main(argv = process.argv.slice(2), ops = dockerOps()) {
           inspect: (cid) => inspected.get(cid) ?? null,
           nodeModulesVolume: nm && await inspect(ops, 'volume', nm) ? nm : null,
         });
-        print(savePlan(dataDir, made));
+        print({ ...savePlan(dataDir, made), notice: ROLLBACK_NOTICE });
         return 0;
       }
       case 'run': print(await run(dataDir, { id, planDigest: flag(argv, '--plan-digest'), ops })); return 0;
