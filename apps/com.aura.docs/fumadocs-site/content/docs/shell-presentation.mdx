@@ -223,7 +223,8 @@ and `lib/newAppWizard.ts` (a multi-step wizard).
   `keyboardMs` no **deciding** key acts (Enter outside a text box, Esc, Space
   on a button); typing, Tab and the arrows work at once. For `pointerMs` a
   click or tap on a button does nothing. `data-guarded` is on the dialog while
-  the keyboard guard runs. The owner dialog uses 3000 and 1000 ms.
+  the keyboard guard runs. The owner dialog uses 3000 ms for
+  both, for its answer buttons only: its on-screen keyboard button works at once.
 - **`keyboardHost`** when the dialog has text fields that an iPad or phone
   user types into with the on-screen keyboard.
 - **`trustedKeysOnly: false`** only for a dialog that authorizes nothing

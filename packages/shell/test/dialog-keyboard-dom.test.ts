@@ -5,7 +5,7 @@
  * receiver, in happy-dom. Every dialog kind has the ⌨ button bottom-right; it
  * moves the one keyboard into the dialog (the top layer), keys type into the
  * dialog's focused field and nowhere else (never an app frame), the guards
- * hold for virtual keys (3 s) and for the button (1 s), a human-initiated
+ * hold the deciding virtual keys for 3 s, never the button or typing, a human-initiated
  * Settings dialog takes keys at once, a password field shows no pressed key,
  * and nothing is logged. Real time, the production guard lengths.
  */
@@ -79,7 +79,7 @@ Object.defineProperty(frame, 'contentWindow', { value: appWindow });
 dom.document.querySelector('.app-slot')!.appendChild(frame);
 
 const { initOwnerDialog } = await import('../src/lib/approvals/ownerDialog.ts');
-const { KEYBOARD_GUARD_MS, POINTER_GUARD_MS } = await import('../src/lib/approvals/dialogClient.ts');
+const { KEYBOARD_GUARD_MS } = await import('../src/lib/approvals/dialogClient.ts');
 const { inputManager } = await import('../src/lib/keyboard/AuraInputManager.ts');
 const { initDialogHost, HOST_SELECTOR, TOGGLE_SELECTOR } = await import('../src/lib/keyboard/dialogHost.ts');
 const { keyForChar, KEYS } = await import('../src/components/shell/keyboard/layouts.ts');
@@ -112,8 +112,9 @@ async function until(cond: () => boolean, what: string, ms = 2000): Promise<void
   }
 }
 
-/** A pointer tap (`detail` 1). */
+/** A pointer tap: a pointerdown, then a click with `detail` 1. */
 function tap(el: HTMLElement): void {
+  el.dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 1 }) as unknown as Event);
   el.dispatchEvent(new dom.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 }) as unknown as Event);
 }
 
@@ -167,10 +168,9 @@ async function serve(...list: View[]): Promise<number> {
   return Date.now();
 }
 const guardsOver = (since: number) => sleep(Math.max(0, since + KEYBOARD_GUARD_MS + 60 - Date.now()));
-const pointerOver = (since: number) => sleep(Math.max(0, since + POINTER_GUARD_MS + 60 - Date.now()));
-/** Deny with a tap (repeated until the pointer guard lets it through). */
+/** Deny with a tap (repeated until the guards let it through). */
 async function deny(): Promise<void> {
-  const end = Date.now() + 3000;
+  const end = Date.now() + KEYBOARD_GUARD_MS + 1000;
   while (dlg.open && Date.now() < end) { tap($('aura-owner-password-cancel')); await sleep(50); }
   await until(() => !dlg.open, 'dialog closed');
   await settle();
@@ -236,13 +236,9 @@ test('every approval kind and the password dialogs show the button', async () =>
   }
 });
 
-test('the button follows the 1 s pointer guard; then the keyboard opens INSIDE the dialog, on its field, confined to it', async () => {
+test('the button works at once, inside the guards (owner, 2026-12-28): the keyboard opens INSIDE the dialog, on its field, confined to it', async () => {
   const at = await serve(approval({ level: 'fresh', freshVia: 'password' }));
-  tap(toggle);
-  await settle();
-  assert.equal(kbOpen, false, 'a tap in the first second does nothing');
-  assert.notEqual(kb.parentElement, dlg);
-  await pointerOver(at);
+  assert.equal(dlg.hasAttribute('data-guarded'), true);
   tap(toggle);
   await settle();
   assert.equal(kbOpen, true);
@@ -274,7 +270,6 @@ test('virtual keys count as keyboard input: for 3 s no deciding key (Enter, Esc)
   decisions.splice(0);
   const v = approval({ level: 'fresh', freshVia: 'password' });
   const at = await serve(v);
-  await pointerOver(at);
   tap(toggle);
   await settle();
   assert.equal(dlg.hasAttribute('data-guarded'), true, 'inside the keyboard guard');
@@ -313,7 +308,6 @@ test('a secret (credential.store) and the feedback box: focus moves between the 
   decisions.splice(0);
   const v = approval({ action: 'credential.store', display: { title: 'STORE A SECRET', details: [], requestedBy: 'Notes' } });
   const at = await serve(v);
-  await pointerOver(at);
   secret.focus();
   tap(toggle);
   await settle();
@@ -341,8 +335,7 @@ test('D17: in a dialog the virtual keyboard types only through the dialog\'s own
   dom.addEventListener('message', spy as never);
   try {
     const at = await serve(approval({ level: 'fresh', freshVia: 'password' }));
-    await pointerOver(at);
-    tap(toggle);
+      tap(toggle);
     await settle();
     await guardsOver(at);
     current.focus();
@@ -369,10 +362,7 @@ test('a guarded password dialog (no gesture): the same guards for virtual keys',
   assert.equal(dlg.hasAttribute('data-guarded'), true);
   tap(toggle);
   await settle();
-  assert.equal(kbOpen, false, 'no tap in the first second');
-  await pointerOver(at);
-  tap(toggle);
-  await settle();
+  assert.equal(kbOpen, true, 'opens at once');
   assert.equal(await vkey('{escape}'), false);
   assert.equal(await vkey('{enter}'), false);
   await vtype('x');
@@ -433,6 +423,42 @@ test('a keyboard open before the dialog moves in while it is up, then back out s
   assert.equal(im.resolveTarget()?.kind, 'iframe', 'and types into the app again');
   im.setTargetActivity(null);
   setOpen(false);
+});
+
+test('a keyboard open for an app: a key tapped as the dialog comes up lands in none of its fields, though showModal() focused one', async () => {
+  // A browser's showModal() focuses the first field before the dialog takes the focus; happy-dom's does not.
+  const real = dlg.showModal.bind(dlg);
+  dlg.showModal = () => { real(); current.focus(); };
+  try {
+    setOpen(true);
+    decisions.splice(0);
+    const at = await serve(approval({ level: 'fresh', freshVia: 'password' }));
+    await settle();
+    assert.equal(focused()?.id, dlg.id);
+    assert.equal(im.resolveTarget(), null, 'no field the owner chose');
+    assert.deepEqual(await vtype('q'), [false]);
+    assert.equal(current.value, '');
+    assert.equal(focused()?.id, dlg.id, 'and the focus stays');
+    // The owner taps the field: it types at once.
+    current.focus();
+    await vtype('ok');
+    assert.equal(current.value, 'ok');
+    // Enter and Esc held on it across the guards' end decide nothing.
+    const held = (token: string) => tapping(() => im.send({ action: 'keydown', ...KEYS[token]!, repeat: true }));
+    assert.equal(await held('{enter}'), false);
+    await guardsOver(at);
+    assert.equal(await held('{enter}'), false);
+    assert.equal(await held('{escape}'), false);
+    await settle();
+    assert.equal(decisions.length, 0);
+    assert.equal(dlg.open, true);
+    await vkey('{enter}');
+    await until(() => !dlg.open, 'a fresh Enter approves');
+    assert.equal(decisions[0]?.decision, 'approve');
+  } finally {
+    dlg.showModal = real;
+    setOpen(false);
+  }
 });
 
 test('KeyboardOverlay: hosted in dialogs; agents\' sendKey and apps\' keyboard.open are refused while one is open', () => {

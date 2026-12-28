@@ -11,8 +11,8 @@
  *
  * A dialog opts in with `data-aura-keyboard-host`; a button inside it with
  * `data-aura-keyboard-toggle` opens and closes the keyboard (bottom-right).
- * The button is an ordinary button of that dialog, so the dialog's pointer
- * guard (1 s) swallows a tap on it like any other.
+ * The button is an input aid, not an answer: it works at once, also while the
+ * dialog's guards hold its answer buttons (owner, 2026-12-28).
  *
  * While hosted:
  *   - AuraInputManager is scoped to the dialog (`setScope`): keys reach only a
@@ -158,7 +158,7 @@ export function initDialogHost(deps: DialogHostDeps): DialogHost {
   document.addEventListener('mousedown', (e) => {
     if ((e.target as Element | null)?.closest?.(`${HOST_SELECTOR} ${TOGGLE_SELECTOR}`)) e.preventDefault();
   }, true);
-  // Bubble phase: the dialog's own capture listener (its pointer guard) sees the click first and may end it there.
+  // Bubble phase: a dialog's own capture listener sees the click first and may end it there.
   document.addEventListener('click', (e) => {
     const button = (e.target as Element | null)?.closest?.(TOGGLE_SELECTOR);
     const dialog = button?.closest<HTMLDialogElement>(HOST_SELECTOR);
