@@ -203,6 +203,8 @@ export interface UpdateJob {
   /** Set by the shell once it audited and announced a finished release job (boot report). */
   reported?: string;
   error?: string;
+  /** `to-normal`: the release runs, but its update source could not be recorded (it gets no updates until it is). */
+  sourceError?: string;
   /** Human-readable progress, newest last. */
   log: string[];
 }
@@ -1778,7 +1780,7 @@ interface ReleaseScriptInput {
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
   headCommit?: string; composition?: string; infra?: { file: string; dir: string };
-  /** `to-normal`: where later releases come from (source.json, written once the install is Normal). */
+  /** `to-normal`: where later releases come from (releaseSource.ts; source.json, in place once the install is Normal). */
   sourceUrl?: string;
   /** Tests: the data root, the activation module, release-ctl, the builder, the shell's base URL, the health budget and poll (s). */
   dataDir?: string; activate?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
@@ -1827,6 +1829,7 @@ INFRA_FILE=${JSON.stringify(o.infra?.file ?? '')}
 INFRA_DIR=${JSON.stringify(o.infra?.dir ?? '')}
 MODE_FILE="$DATA/aura/system-mode"
 SOURCE_URL=${JSON.stringify(o.sourceUrl ?? '')}
+SOURCE_NEW="$DATA/aura/release/source.json.$ID"
 RELEASE_CTL=${JSON.stringify(o.releaseCtl ?? '/os/release-ctl.sh')}
 SHELL_URL=${JSON.stringify(url)}
 HEALTH="$SHELL_URL/api/auth/status"
@@ -1960,7 +1963,7 @@ mounts_gate() {
 
 # The lock holder lives as long as this program (heartbeat every 30 s).
 LOCKOUT="$(dirname "$LOGFILE")/$ID.lock.out"
-release_lock() { if [ -n "\${LOCKPID:-}" ]; then kill "$LOCKPID" 2>/dev/null; wait "$LOCKPID" 2>/dev/null; fi; rm -f "$LOCKOUT"; }
+release_lock() { if [ -n "\${LOCKPID:-}" ]; then kill "$LOCKPID" 2>/dev/null; wait "$LOCKPID" 2>/dev/null; fi; rm -f "$LOCKOUT" "$SOURCE_NEW"; }
 trap release_lock EXIT
 step lock running
 say checking "taking the activation lock"
@@ -2015,6 +2018,16 @@ if [ "$MODE" = "release" ]; then
   CHECK=$(act activation-check --to "$TO" --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
 fi
 V=$(act verify --id "$TO" --trusted "$TRUSTED") || { step verify failed "$(printf '%s' "$V" | field error)"; fail "release $TO refused: $(printf '%s' "$V" | field error)"; }
+if [ "$MODE" = "to-normal" ]; then
+  # Where later releases come from (install.sh writes it on a fresh install): the checkout's remote, main. Prepared
+  # while the Developer layout still runs, so a full or read-only volume refuses the switch instead of ending in a
+  # release without updates; it takes its name once writes are accepted.
+  if ! node -e 'const fs=require("fs");const [f,url,rec]=process.argv.slice(1);if(!url)throw new Error("no address");const r=JSON.parse(fs.readFileSync(rec,"utf8"));fs.writeFileSync(f,JSON.stringify({v:1,url,channel:"main",maturity:"",ref:"refs/heads/main",commit:r.commit||"",gitTree:r.gitTree||"",version:r.version||"",signed:false,keyId:"",metaDigest:"",provenance:r.provenance||"upstream-unsigned",mode:"normal",installedAt:new Date().toISOString(),installer:"aura mode normal --convert"},null,2)+"\\n")' \
+      "$SOURCE_NEW" "$SOURCE_URL" "$DATA/releases/$TO/release.json" 2>>"$LOGFILE"; then
+    step verify failed "the update source could not be recorded"
+    fail "the update source of the Normal layout could not be written to the data volume (see the job log): nothing was switched, the Developer layout is unchanged"
+  fi
+fi
 step verify done "$TO: $(printf '%s' "$V" | field provenance)"
 
 step stop running
@@ -2083,10 +2096,10 @@ if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel read
   step accept running
   if A=$(act accept --job "$ID" --trusted "$TRUSTED" --url "$SHELL_URL"); then
     step accept done "via $(printf '%s' "$A" | field via)"
-    if [ "$MODE" = "to-normal" ] && [ ! -f "$DATA/aura/release/source.json" ]; then
-      # The update source of a Normal install (install.sh writes it on a fresh install): the checkout's remote, main.
-      node -e 'const fs=require("fs");const [f,url,rec]=process.argv.slice(1);let r={};try{r=JSON.parse(fs.readFileSync(rec,"utf8"))}catch{};fs.writeFileSync(f,JSON.stringify({v:1,url,channel:"main",maturity:"",ref:"refs/heads/main",commit:r.commit||"",gitTree:r.gitTree||"",version:r.version||"",signed:false,keyId:"",metaDigest:"",provenance:r.provenance||"upstream-unsigned",mode:"normal",installedAt:new Date().toISOString(),installer:"aura mode normal --convert"},null,2)+"\\n")' \
-        "$DATA/aura/release/source.json" "$SOURCE_URL" "$DATA/releases/$TO/release.json" 2>>"$LOGFILE" || true
+    # The update source prepared before the switch; it replaces a record of the Developer install, whose address may be an old one.
+    if [ "$MODE" = "to-normal" ] && ! mv -fT "$SOURCE_NEW" "$DATA/aura/release/source.json" 2>>"$LOGFILE"; then
+      setrev sourceError "aura/release/source.json could not be written"
+      say verifying "WARNING: the update source ($SOURCE_URL) could not be recorded in aura/release/source.json: the release runs, but gets no updates until it is (see the job log)"
     fi
     if [ "$MODE" = "release" ]; then
       # 6B.B: old releases, their images and snapshots go under THIS job's lock (current + previous kept).
@@ -2102,7 +2115,7 @@ if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel read
   HEALTH_REASON="accept-writes refused: $(printf '%s' "$A" | field error)"
   step accept failed "$HEALTH_REASON"
 elif [ -n "$STARTED" ]; then
-  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts left"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
+  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts "*) ;; *) step health failed "$HEALTH_REASON" ;; esac
 fi
 
 if [ "$MODE" = "rollback" ]; then
