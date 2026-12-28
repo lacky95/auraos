@@ -405,6 +405,15 @@ class ActivityTable implements ActivityModule {
       ...(restore && restore.savedState !== undefined && restore.savedState !== null ? { savedState: restore.savedState } : {}),
       ...(flightReq ? { presentation: 'flight' as const, flight: this.flightRules().normalize(flightReq, manifest.flight) } : {}),
     };
+    if (flightReq) {
+      // Another flight of the app may have opened while the grant was read or the app answered.
+      try { this.flightRules().assertFlightRoom(inst.appId, manifest); }
+      catch (err) {
+        // The app was told about this activity: it is told that it is gone.
+        await this.ports.lifecycle.callOptionalLifecycle(instanceId, `onActivityDestroy/${encodeURIComponent(activityId)}`);
+        throw err;
+      }
+    }
     this.activities.set(activityId, activity);
     OsEventBus.emit('activity:opened', {
       activityId,

@@ -6,6 +6,7 @@ import {
   readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type ManifestOverlay, type OverlayEdit,
 } from '@aura/core';
 import { appInstallHomes, liveCapabilityDeps, placeGrantedCapabilities, resolveRegistry } from '../../../lib/capabilities.ts';
+import { overlayService } from '../../../lib/overlays/service.ts';
 import { auditOwner, manifestEditLevel, ownerAction, type OwnerActor } from '../../../lib/approvals/admin.ts';
 
 /**
@@ -201,6 +202,9 @@ export const POST: APIRoute = async (ctx) => {
       if (changed && perm === 'apps.mount' && action !== 'add-permission') {
         for (const i of mgr.getInstancesByApp(appId)) mgr.mounts.revokeConsumer(i.instanceId);
       }
+      // Losing shell.overlays removes what the app has drawn, as a revoke of the grant does (the reload above emits
+      // nothing). shell.flight needs no such step: it is checked when a flight starts, and neither revoke lands one.
+      if (changed && perm === 'shell.overlays' && action !== 'add-permission') overlayService().revokeApp(appId);
       // D108: a ready (or blocked) setup counts the edit now: a revoked permission blocks the app.
       // (A failed re-check is retried by the engine's periodic pass.)
       if (changed) await recheckSetup(mgr, appId, admin);

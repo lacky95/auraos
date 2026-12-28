@@ -185,6 +185,12 @@ export class MemoryActivities {
       ...(restore?.savedState != null ? { savedState: restore.savedState } : {}),
       ...(flightReq ? { presentation: 'flight', flight: rules().normalize(flightReq, m.flight) } : {}),
     };
+    if (flightReq) {
+      try { rules().assertFlightRoom(inst.appId, m); } catch (err) {
+        await L.callOptionalLifecycle(instanceId, `onActivityDestroy/${encodeURIComponent(activityId)}`);
+        throw err;
+      }
+    }
     slot.list.push(activity);
     OsEventBus.emit('activity:opened', {
       ...ref(activity), path,

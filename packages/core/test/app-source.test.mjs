@@ -9,18 +9,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import {
-  buildPublishMarker, checkoutApp, checkoutRefusal, checkoutSafety, cloneUrl, isDevCheckout, readAppSource, readPublishMarker,
+  buildPublishMarker, checkoutApp, checkoutRefusal, checkoutSafety as rawCheckoutSafety, cloneUrl, isDevCheckout, readAppSource, readPublishMarker,
   resolveAppRepository, shellFetchPlace, stampManifest, PUBLISH_MARKER,
 } from '../dist/nexus/AppSource.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { buildStoreAnnotations, parseStoreAnnotations } from '../dist/nexus/ociMetadata.js';
-import { publishFileList } from '../dist/nexus/PublishFiles.js';
+import { authorGitOptions, publishFileList } from '../dist/nexus/PublishFiles.js';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
   { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -249,6 +250,15 @@ test('the fetch runs in the first place that works, and says which', async () =>
   assert.equal((await checkoutApp(install(f.author, join(f.root, 'c')), m)).fetchedIn, 'shell', 'default: the shell');
 });
 
+/** Run `fn` with the shell's uid as given (the suite itself may run as root, over trees root owns). */
+function asUid(uid, fn) {
+  const own = process.getuid;
+  process.getuid = () => uid;
+  try { return fn(); } finally { process.getuid = own; }
+}
+/** checkoutSafety for a shell that is not root: git runs as this process. */
+const checkoutSafety = (dir) => asUid(1000, () => rawCheckoutSafety(dir));
+
 test('checkoutSafety: only a checkout with nothing outside the remote is clean', () => {
   const f = fixture();
   assert.deepEqual(checkoutSafety(f.author), { clean: true, changes: [], unpushed: 0, stashes: 0 });
@@ -276,6 +286,95 @@ test('checkoutSafety: only a checkout with nothing outside the remote is clean',
   const broken = join(f.root, 'broken'); mkdirSync(join(broken, '.git'), { recursive: true });
   assert.deepEqual(checkoutSafety(broken), { clean: false, changes: null, unpushed: null, stashes: null }, 'unreadable is never clean');
   assert.match(checkoutRefusal('a', checkoutSafety(broken), 'x'), /its git state could not be read, unpushed commits unknown/);
+});
+
+test('checkoutSafety: node_modules, build output, the release marker and carried-over runtime data are no work', () => {
+  const f = fixture();
+  const app = join(f.root, 'io.test.app');   // an app dir is named after its app
+  execFileSync('git', ['clone', '-q', f.remote, app], { stdio: 'ignore' });
+  writeFileSync(join(app, '.git', 'info', 'exclude'), `dist/\n.astro/\n/io.test.app/\n/io.test.app-[0-9]*/\n.sidecars/\n/.data/\n${PUBLISH_MARKER}\n`);
+  for (const p of ['node_modules/dep/index.js', 'packages/x/node_modules/dep/index.js', 'dist/a b.js', '.astro/types.d.ts', 'io.test.app/db.sqlite', 'io.test.app-2/db.sqlite', '.sidecars/db/data/f', '.data/f', PUBLISH_MARKER]) {
+    mkdirSync(join(app, p, '..'), { recursive: true }); writeFileSync(join(app, p), 'x\n');
+  }
+  assert.deepEqual(checkoutSafety(app), { clean: true, changes: [], unpushed: 0, stashes: 0 });
+  // Ignored file by file instead of as a directory: still build output.
+  writeFileSync(join(app, '.git', 'info', 'exclude'), `dist/*\n.astro/*\n/io.test.app*/*\n.sidecars/\n/.data/\n${PUBLISH_MARKER}\n`);
+  assert.deepEqual(checkoutSafety(app).changes, []);
+});
+
+test('checkoutSafety: work git status does not show by itself is work', () => {
+  /** A fresh checkout, changed by `change`: what is reported, never clean. */
+  const after = (change) => {
+    const f = fixture();
+    assert.equal(checkoutSafety(f.author).clean, true);
+    change(f.author, f);
+    const s = checkoutSafety(f.author);
+    assert.equal(s.clean, false);
+    return s;
+  };
+  const ignored = after((d) => { writeFileSync(join(d, '.git', 'info', 'exclude'), '.env\n'); writeFileSync(join(d, '.env'), 'KEY=1\n'); });
+  assert.deepEqual(ignored.changes, ['!! .env']);
+  assert.match(checkoutRefusal('io.test.app', ignored, 'x'), /: 1 changed file \(\.env \(ignored\)\)\./);
+  assert.deepEqual(after((d) => { git(d, 'config', 'status.showUntrackedFiles', 'no'); writeFileSync(join(d, 'new.js'), 'x\n'); }).changes, ['?? new.js']);
+  assert.deepEqual(after((d) => { git(d, 'update-index', '--assume-unchanged', 'index.js'); writeFileSync(join(d, 'index.js'), 'edited\n'); }).changes, ['h  index.js']);
+  assert.deepEqual(after((d) => { git(d, 'update-index', '--skip-worktree', 'index.js'); writeFileSync(join(d, 'index.js'), 'edited\n'); }).changes, ['S  index.js']);
+  assert.equal(after((d) => {
+    git(d, 'checkout', '-q', '--detach'); git(d, 'commit', '-q', '--allow-empty', '-m', 'tagged'); git(d, 'tag', 'keep'); git(d, 'checkout', '-q', 'main');
+  }).unpushed, 1, 'a commit only a tag has');
+
+  // Submodules: a commit made inside one shows nowhere in the outer repo once its pointer is put back.
+  const addSub = (d, f) => {
+    const lib = join(f.root, 'lib.git');
+    execFileSync('git', ['clone', '-q', '--bare', f.remote, lib], { stdio: 'ignore' });
+    git(d, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', lib, 'lib');
+    git(d, 'commit', '-qm', 'lib'); git(d, 'push', '-q', 'origin', 'HEAD:main');
+  };
+  assert.deepEqual(after((d, f) => {
+    addSub(d, f);
+    git(join(d, 'lib'), 'checkout', '-q', '-b', 'work'); git(join(d, 'lib'), 'commit', '-q', '--allow-empty', '-m', 'mine'); git(join(d, 'lib'), 'checkout', '-q', 'main');
+  }).changes, ['m  lib']);
+  assert.deepEqual(after((d, f) => {
+    addSub(d, f);
+    git(d, 'rm', '-q', 'lib'); git(d, 'commit', '-qm', 'no lib'); git(d, 'push', '-q', 'origin', 'HEAD:main');
+  }).changes, ['m  .git/modules'], 'a removed submodule keeps its commits in .git/modules');
+
+  // A directory git cannot read is left out of its answer (root reads everything).
+  if (process.getuid() !== 0) assert.equal(after((d) => { mkdirSync(join(d, 'locked')); writeFileSync(join(d, 'locked', 'f'), 'x'); fs.chmodSync(join(d, 'locked'), 0); }).changes, null);
+
+  // Not this tree's state: core.worktree names another one, or a broken .git makes git answer for the repo around it.
+  assert.equal(after((d, f) => {
+    const other = join(f.root, 'other'); execFileSync('git', ['clone', '-q', f.remote, other], { stdio: 'ignore' });
+    git(d, 'config', 'core.worktree', other); writeFileSync(join(d, 'index.js'), 'edited\n');
+  }).changes, null);
+  const f = fixture();
+  const inner = join(f.author, 'node_modules', 'io.test.app'); mkdirSync(join(inner, '.git'), { recursive: true });
+  assert.deepEqual(checkoutSafety(inner), { clean: false, changes: null, unpushed: null, stashes: null });
+});
+
+test('checkoutSafety: a root shell runs no git on a root-owned tree, and says why; another owner\'s tree is read as that owner', () => {
+  const f = fixture();
+  // A command in the tree's own config: git runs it to compare a changed file.
+  const probe = join(f.root, 'ran');
+  const filter = join(f.root, 'clean.sh');
+  writeFileSync(filter, `#!/bin/sh\ntouch ${probe}\ncat\n`, { mode: 0o755 });
+  git(f.author, 'config', 'filter.p.clean', filter);
+  writeFileSync(join(f.author, '.git', 'info', 'attributes'), '*.js filter=p\n');
+  writeFileSync(join(f.author, 'index.js'), 'console.log(3)\n');
+  assert.equal(checkoutSafety(f.author).clean, false);
+  assert.equal(existsSync(probe), true, 'the probe works');
+  rmSync(probe);
+
+  const { statSync } = fs;
+  const owned = (uid, fn) => {
+    fs.statSync = (p, ...a) => (p === f.author ? { uid, gid: uid } : statSync(p, ...a));
+    syncBuiltinESMExports();
+    try { return asUid(0, fn); } finally { fs.statSync = statSync; syncBuiltinESMExports(); }
+  };
+  const s = owned(0, () => rawCheckoutSafety(f.author));
+  assert.deepEqual([s.clean, s.changes, s.unpushed, s.stashes], [false, null, null, null]);
+  assert.equal(existsSync(probe), false, 'nothing of the tree ran as root');
+  assert.match(checkoutRefusal('io.test.app', s, 'pass force'), /work in no release: it belongs to root, so its git state is not read\. Commit/);
+  assert.equal(owned(12345, () => authorGitOptions(f.author)).uid, 12345, 'else git runs as the owner');
 });
 
 test('a failed checkout leaves no .git behind', async () => {

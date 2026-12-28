@@ -12,10 +12,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Duplex } from 'node:stream';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DockerApi, EngineDemux, engineExec, engineLogs, engineSession } from '../dist/app-manager/DockerApi.js';
 import {
   ExecBridge, ExecBridgeError, parseSessionOpen, parseSince, parseTail, execAudit, DEFAULT_JUMP_ARGV,
@@ -382,8 +383,22 @@ test('D135 (R-A): as composed, a session gets neither an instance token nor Cont
     const spec = await bridge.sessionSpec('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true, home }), caller);
     assert.deepEqual(Object.keys(spec.env).filter((k) => !['HOME', 'TMPDIR', 'AURA_SESSION'].includes(k)), [], `--home ${home}`);
   }
-  const compose = readFileSync(new URL('../src/system/compose.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(compose, /sessionCredentials|sessionContextEnv|mintSession/, 'wiring them needs an owner decision (D135)');
+  // Every place in the source that builds a bridge, not only the composition root.
+  const packages = fileURLToPath(new URL('../../', import.meta.url));
+  const builders = [];
+  for (const pkg of readdirSync(packages)) {
+    for (const dir of ['src', 'server']) {
+      if (!existsSync(join(packages, pkg, dir))) continue;
+      for (const rel of readdirSync(join(packages, pkg, dir), { recursive: true })) {
+        if (!/\.(ts|tsx|mjs|js|astro)$/.test(rel) || rel.includes('node_modules')) continue;
+        const text = readFileSync(join(packages, pkg, dir, rel), 'utf8');
+        if (!/new\s+ExecBridge\s*\(/.test(text)) continue;
+        builders.push(`${pkg}/${dir}/${rel}`);
+        assert.doesNotMatch(text, /sessionCredentials|sessionContextEnv|mintSession/, `${pkg}/${dir}/${rel}: wiring them needs an owner decision (D135)`);
+      }
+    }
+  }
+  assert.ok(builders.includes('core/src/system/compose.ts'), builders.join(', '));
 });
 
 // The three tests below cover the code of the branch's session credentials and Context keys, handed in by the test only.
