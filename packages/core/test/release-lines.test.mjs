@@ -568,6 +568,7 @@ test('an ended line: an installation on it goes to exactly the final version of 
   const view = (inst) => { const v = LINES.listView(s.resolve(), { savedLine: 'rc10', version: RC10, signed: true, releaseId: null, ...inst }).lines.find((l) => l.line === 'rc10'); return [v.state, v.latest, v.update, v.updateVersion, v.reason?.code ?? null]; };
   assert.deepEqual(view({}), ['eol', REL, 'available', REL, null]);
   assert.deepEqual(view({ version: REL }), ['eol', REL, 'none', null, null]);
+  assert.deepEqual(view({ version: MAINT }), ['eol', REL, 'none', null, null], 'above it: nothing to do, and the version shown beside it is another one');
   assert.deepEqual(view({ savedLine: 'rc11', version: RC11 }), ['eol', REL, 'refused', null, 'line-eol']);
   const sel = (installed, o = {}) => LINES.selectForBuild(s.dir, { trust: trustOf(key), installed, ...o });
   assert.deepEqual([sel({ savedLine: 'rc10', version: RC10, signed: true }).sel.ref, code(() => sel({}, { line: 'rc10', firstInstall: true }))], [`v${REL}`, 'line-eol']);

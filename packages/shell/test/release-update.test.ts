@@ -368,12 +368,18 @@ test('an ended line: from below to its final version, at it "up to date" with th
   const done = fake({ line: 'rc10', approve: false });
   done.src.line('rc10', { latest: RC10, state: 'eol', successor: 'rc11' });
   done.src.publish('rc11', RC11); done.src.line('rc11', { latest: RC11, switchFrom: ['rc10'] }); done.src.main(RC11);
-  assert.deepEqual(await at(done), { status: 200, ok: true, upToDate: true, line: 'rc10', version: RC10, state: 'eol', successor: 'rc11' });
+  assert.deepEqual(await at(done), { status: 200, ok: true, upToDate: true, line: 'rc10', version: RC10, state: 'eol', successor: 'rc11', finalVersion: RC10 });
   assert.equal(done.asked.length, 0);
   await at(done, { line: 'rc11' });
   assert.match(done.asked[0]!.highRisk![0]!.item, /follow rc11 instead of rc10/);
   LF.putManifest(done.src.dir, 'rc10', done.src.manifest('rc10', { latest: RC10, state: 'maintenance' }));
   assert.deepEqual([(await at(done)).error, done.asked.length], ['manifest-unsigned', 1]);
+
+  // Above the final version (the line ended with an earlier one): nothing goes back, and the answer names both.
+  const above = fake({ line: 'rc10' });
+  above.src.publish('rc10', RC10_1); putRelease(above.data, CUR, RC10_1, above.src); above.src.line('rc10', { latest: RC10, state: 'eol' });
+  const over = await at(above);
+  assert.deepEqual([over.status, over.upToDate, over.version, over.finalVersion, above.asked.length], [200, true, RC10_1, RC10, 0]);
 
   const other = fake({ line: 'rc11' });
   other.src.line('rc10', { latest: RC10, state: 'eol', switchFrom: ['rc11'] });

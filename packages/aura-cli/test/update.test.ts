@@ -190,6 +190,13 @@ test('an ended line: at its final version it says so and names the explicit swit
   assert.match(at.out, /aura update --line rc11/);
   answer = { ok: true, upToDate: true, version: '0.1.0-alpha.release', line: 'rc10', state: 'eol', successor: null };
   assert.match((await run('update')).out, /aura update --line <name> \(aura update --list shows them\)/);
+  assert.doesNotMatch((await run('update')).out, /not the final version/);
+  answer = { ok: true, upToDate: true, version: '0.1.0-alpha.release.1', line: 'rc10', state: 'eol', successor: null, finalVersion: '0.1.0-alpha.release' };
+  const above = /You run 0\.1\.0-alpha\.release\.1, not the final version 0\.1\.0-alpha\.release\. An update never goes back/;
+  assert.match((await run('update')).out, above);
+  const list = (installedVersion: string, update: LineView['update']) => renderLines({ ...VIEW, lines: [row({ state: 'eol', installed: true, installedVersion, latest: '0.1.0-alpha.release', update })] }, 'table');
+  assert.match(list('0.1.0-alpha.release.1', 'none'), above);
+  assert.doesNotMatch(list('0.1.0-alpha.release', 'none') + list('0.1.0-alpha.rc.10', 'available'), /not the final version/);
   answer = { ok: true, upToDate: false, job: 'J', version: '0.1.0-alpha.release', line: 'rc10', fromLine: 'rc10', state: 'eol', successor: 'rc11' };
   assert.match((await run('update')).out, /Update: 0\.1\.0-alpha\.release is being built[\s\S]*rc10 has ended: 0\.1\.0-alpha\.release is its final version\. Continue with aura update --line rc11/);
 });

@@ -1546,6 +1546,7 @@ if [ "$(g rev-parse HEAD)" != "$FETCHED" ]; then
     [ -n "$LINE_MSG" ] && say pulling "$LINE_MSG"
   fi
 fi
+# @security-control inv.release-line-authentic (only the checked commit is taken, never what a ref names by now)
 if ! g merge --ff-only "$FETCHED" 2>&1 | tee -a "$LOGFILE" | tail -4; then
   chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
   fail "$BRANCH cannot be fast-forwarded to the fetched revision; nothing was changed. Resolve it in git."

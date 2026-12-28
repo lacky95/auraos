@@ -82,7 +82,7 @@ export async function postUpdate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { 
   if (!a.ok) return refused(a);
   const t = a.target!;
   const from = a.installed.version;
-  if (t.upToDate) return json({ ok: true, upToDate: true, line: t.line, version: from, state: t.state, successor: t.successor });
+  if (t.upToDate) return json({ ok: true, upToDate: true, line: t.line, version: from, state: t.state, successor: t.successor, ...(t.state === 'eol' ? { finalVersion: t.version } : {}) });
 
   const switching = t.line !== t.from;
   const local = st.pointer?.current ? act.readRelease(deps.dataDir, st.pointer.current)?.provenance === 'locally-modified' : false;

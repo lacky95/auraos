@@ -215,6 +215,7 @@ const S = {
   <script>
     import { osUrl } from '@aura/app-sdk';
     import { ownerFetch } from '../scripts/os.ts';
+    import { endedLineText } from '../scripts/releaseLine.ts';
     // The shell's own endpoint, never this app's backend: an OS-level
     // operation has no business going through an app. On the proxy route the
     // page's origin is the shell; on an App Host osUrl() is the same-origin
@@ -601,11 +602,10 @@ const S = {
       try {
         const r = await fetch(osUrl('/api/admin/release/lines?stored=1'));
         if (!r.ok) return;
-        const v = await r.json();
-        const own = (v.lines || []).find((l) => l.type === 'release' && l.line === v.installed.line);
+        const text = endedLineText(await r.json());
         const el = document.getElementById('rel-ended');
-        el.hidden = own?.state !== 'eol';
-        if (!el.hidden) el.textContent = `Release line ${own.line}: ended. Final version: ${own.latest || 'none'}.${own.successor ? ` Successor: aura update --line ${own.successor}` : ''}`;
+        el.hidden = text === null;
+        el.textContent = text ?? '';
       } catch { /* not known: nothing is said */ }
     }
     async function loadRelease() {
@@ -662,7 +662,7 @@ const S = {
         const up = await relSend('/api/admin/release/update', {});
         if (!(up.status === 409 && up.body.error === 'no-lines')) {
           relSay(!up.ok ? (up.body.message || up.body.error || `Could not update (HTTP ${up.status}).`)
-            : up.body.upToDate && up.body.state === 'eol' ? `Up to date. Release line ${up.body.line} has ended: ${up.body.version} stays. To go on, switch to another line: aura update --line ${up.body.successor || '<name>'}`
+            : up.body.upToDate && up.body.state === 'eol' ? `Up to date. Release line ${up.body.line} has ended: ${up.body.version} stays${up.body.finalVersion && up.body.finalVersion !== up.body.version ? `, which is not its final version ${up.body.finalVersion}` : ''}. To go on, switch to another line: aura update --line ${up.body.successor || '<name>'}`
             : up.body.upToDate ? `Nothing newer in release line ${up.body.line}.${up.body.successor ? ` It has a successor: aura update --line ${up.body.successor}` : ''}`
               : `Building ${up.body.version} (job ${up.body.job}). AuraOS restarts on it when it is ready.`);
           if (!up.ok || up.body.upToDate) relBuildBtn.disabled = false;

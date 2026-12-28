@@ -46,6 +46,10 @@ function latestText(l: LineView): string {
 const endedText = (line: string, final: string | null, successor: string | null | undefined, installed = true): string =>
   `${line} has ended${final ? `: ${final} is its final version` : ''}.${!installed ? '' : successor ? ` Continue with aura update --line ${successor}` : ' aura update --list shows the other lines, aura update --line <name> switches to one'}`;
 
+/** An installation past the final version of its ended line (an exact version, or the line ended with an earlier one). */
+const notFinal = (running: string | null, final: string | null | undefined): string[] =>
+  running && final && running !== final ? [`You run ${running}, not the final version ${final}. An update never goes back; aura release rollback returns to the previous release`] : [];
+
 /** The table and the notes below it. */
 export function renderLines(v: LinesView, output: OutputFormat): string {
   if (output === 'json' || output === 'yaml') return renderDocument(v, output);
@@ -56,7 +60,7 @@ export function renderLines(v: LinesView, output: OutputFormat): string {
   }));
   const notes = v.lines.flatMap((l) => [
     ...(l.reason && !(l.type === 'release' && l.reason.code === 'line-eol') ? [`${l.line}: ${l.reason.message}`] : []),
-    ...(l.type === 'release' && l.state === 'eol' ? [endedText(l.line, l.latest, l.successor, l.installed)]
+    ...(l.type === 'release' && l.state === 'eol' ? [endedText(l.line, l.latest, l.successor, l.installed), ...(l.update === 'none' ? notFinal(l.installedVersion, l.latest) : [])]
       : l.installed && l.successor ? [`${l.line} has a successor: ${l.successor} (aura update --line ${l.successor})`] : []),
   ]);
   const inst = v.installed;
@@ -74,7 +78,7 @@ const refuse = (message: string, exitCode: number = EXIT.error): never => {
 };
 
 interface UpdateAnswer {
-  upToDate?: boolean; job?: string; version: string | null; line: string; fromLine?: string | null; state?: string; successor?: string | null; needsApproval?: boolean;
+  upToDate?: boolean; job?: string; version: string | null; line: string; fromLine?: string | null; state?: string; successor?: string | null; finalVersion?: string; needsApproval?: boolean;
 }
 
 async function run(o: { list?: boolean; line?: string; output?: string }): Promise<void> {
@@ -91,6 +95,7 @@ async function run(o: { list?: boolean; line?: string; output?: string }): Promi
   if (r.needsApproval) refuse('the release line changed after the approval: nothing was changed. Run the command again', EXIT.notApproved);
   if (r.upToDate && r.state === 'eol') {
     ok(`Up to date: ${r.version}. Release line ${r.line} has ended.`);
+    for (const n of notFinal(r.version, r.finalVersion)) console.log(color.dim(`  ${n}`));
     console.log(color.dim(`  ${r.successor ? `Its successor: aura update --line ${r.successor}` : 'Another line: aura update --line <name> (aura update --list shows them)'}`));
     return;
   }

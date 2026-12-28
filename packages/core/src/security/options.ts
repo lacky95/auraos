@@ -1022,8 +1022,10 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     description: 'What a release line announces, its state and which other lines may switch to it count only from its '
       + 'release.yaml with a valid signature for exactly that commit of its branch, by a trusted release key, and naming a '
       + 'version whose own release signature verifies. A missing, unsigned, altered or replayed manifest is shown as unknown, '
-      + 'and `aura update` refuses that line; there is no fallback to a branch head or a newer tag. An installation leaves its '
-      + 'line only for one whose signed manifest allows it, and a signed version whose own line cannot be told is refused. A '
+      + 'and `aura update` refuses that line; there is no fallback to a branch head or a newer tag. `aura update` leaves '
+      + 'a line only for one whose signed manifest allows it, and refuses a signed version whose own line cannot be told. The '
+      + 'exception is the exact version an operator names: `aura release build <tag>` plus `aura release activate` checks the '
+      + 'signature and a downgrade and needs its own approval, but no line, and can so leave one. A '
       + 'Developer checkout updated from main takes only the commit the manifest of main was signed for (a source without any '
       + 'manifest is as before, with a notice). The unsigned channel main (update-channel) has no lines. An invariant: listed '
       + 'here, never toggled.',
