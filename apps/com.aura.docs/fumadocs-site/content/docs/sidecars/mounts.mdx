@@ -88,8 +88,9 @@ aura mount ls --instance com.example.app      # "sidecar mounts" section, ORIGIN
 aura get mounts -i com.example.app            # INSTANCE column reads <instance>--<sidecar>
 ```
 
-Over HTTP: `GET /api/instances/:id/mounts?includeSidecars=1` (no token), or
-`GET /api/instances/:id/sidecars/:name/mounts` (token).
+Over HTTP: `GET /api/instances/:id/mounts?includeSidecars=1` or
+`GET /api/instances/:id/sidecars/:name/mounts`, both with the instance's own
+token (`Authorization: Bearer $AURA_INSTANCE_TOKEN`).
 
 Detach a sidecar's own mounts through the app (SDK or API). `aura rm mount`
 does not detach them.

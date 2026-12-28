@@ -125,8 +125,9 @@ Only you, the owner, can turn Developer Mode on, and your password confirms it:
   asks for your password.
 - **`aura mode developer`** in the System Terminal asks the same dialog; the
   CLI waits for your answer.
-- **On the host** (also over plain HTTP, where the dialog can't take a
-  password): `docker exec -it aura-<scope>-shell aura mode developer`, or
+- **On the host** (needed over plain HTTP only when **Require HTTPS for
+  password confirmations** is on; otherwise the dialog takes your password
+  there too): `docker exec -it aura-<scope>-shell aura mode developer`, or
   approve a pending request with `aura approve <id>` in the same way
   ([find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)).
 

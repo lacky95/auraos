@@ -82,8 +82,9 @@ export const shellContainerName = (scope: string): string => scoped(scope, 'shel
 /**
  * How a command typed on the host names the shell container when the text cannot know the scope (the CLI in an app
  * sandbox, the help) or must not show it (pages without a login): the shell substitutes the id of the running
- * container with the shell's label. Two installations on one daemon give two ids, which `docker exec` and
- * `docker logs` refuse; nothing is guessed.
+ * container with the shell's label. Only for a host with one AuraOS. With more than one, running or stopped, use the
+ * name: two running shells give two ids and the command fails, but when the other one is stopped or unlabelled the one
+ * id left may be the wrong installation. No running shell leaves no id: docker then takes `aura` for the container.
  */
 export const SHELL_BY_LABEL = `$(docker ps -q --filter label=${OWNERSHIP_KEYS.kind}=shell)`;
 

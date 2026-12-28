@@ -17,10 +17,14 @@ together like building blocks — visible in one transparent control plane.
 ![AuraOS](assets/aura-os.png)
 
 > [!WARNING]
-> **Pre-alpha — not for production use.**
-> Every service runs in dev mode by default: no authentication, no TLS, APIs
-> fully exposed on localhost. Do **not** expose port 3000 to a public network
-> or run untrusted apps inside the OS yet.
+> **Pre-alpha: not for production use.**
+> The desktop and its API need a sign-in: on the first visit you create the owner
+> account with a one-time code from the host. AuraOS itself serves plain HTTP, so
+> passwords and everything else travel unencrypted unless you put your own HTTPS
+> reverse proxy in front ([how](https://docs.aura.lakner.io/docs/reaching-auraos/)).
+> The quick start below runs the shell as a development server and publishes port
+> 3000 on this computer only. Do **not** expose port 3000 to a public network or
+> run untrusted apps inside the OS yet.
 
 ---
 
@@ -139,7 +143,7 @@ docker compose exec aura-os aura setup-code
 It works once and expires after 10 minutes. Enter it with a username and a password;
 from then on you sign in with them.
 
-### The installer (`install.sh`, Phase 6, in progress)
+### The installer (`install.sh`)
 
 `install.sh` installs a **verified** release unattended, without the Web Shell:
 
