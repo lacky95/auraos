@@ -1,6 +1,6 @@
 import { createMDX } from 'fumadocs-mdx/next';
+import { PHASE_PRODUCTION_SERVER } from 'next/constants.js';
 
-const withMDX = createMDX();
 const ROOT = new URL('../../..', import.meta.url).pathname;
 
 /** @type {import('next').NextConfig} */
@@ -20,6 +20,11 @@ const config = {
   // compiles nothing outside its root.
   outputFileTracingRoot: ROOT,
   turbopack: { root: ROOT },
+  // `next start` would keep every page it renders on request (also each 404)
+  // in .next/server/route-cache: in memory only, a release is read-only.
+  experimental: { isrFlushToDisk: false },
 };
 
-export default withMDX(config);
+// createMDX() writes .source/ as soon as it is called, and a release is
+// read-only. `next start` compiles no MDX: it needs neither.
+export default (phase) => (phase === PHASE_PRODUCTION_SERVER ? config : createMDX()(config));
