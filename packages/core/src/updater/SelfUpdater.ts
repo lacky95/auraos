@@ -515,7 +515,8 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000, running: C
   const older = olderCodeRefusal(ws, running);
   if (older) return { ok: false, reason: `The first release would be older than what runs now: ${older}. Older code is never started on newer data: bring main to that version or a newer one, then switch again.` };
   // Where the Normal layout gets its updates from: settled here, before the approval and before anything is built or stopped.
-  const source = releaseSourceUrl(checkoutRemote('main', ws)?.url);
+  const from = checkoutRemote('main', ws);
+  const source = releaseSourceUrl(from?.url, from?.remote);
   if (!source.ok) return source;
   return { ok: true, head: head.out, sourceUrl: source.url };
 }

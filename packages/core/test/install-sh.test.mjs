@@ -287,6 +287,15 @@ test('a failing git source check names what git said, redacted', () => {
   for (const v of Object.values(CANARY)) assert.ok(!r.out.includes(v.split(':')[1]) && !r.log.includes(v.split(':')[1]), 'no credential on stdout or in the log');
 });
 
+test('the log filter hides whatever stands before the host of an address', () => {
+  const src = readFileSync(join(ROOT, 'install.sh'), 'utf8');
+  const redact = /^redact\(\) \{\n[\s\S]*?\n\}\n/m.exec(src)[0];
+  const run = (input) => spawnSync('sh', ['-c', `${redact}redact`], { input, encoding: 'utf8' }).stdout;
+  for (const user of ['CANARY', 'u:CANARY', 'u:a@CANARY', 'CANARY:']) {
+    assert.equal(run(`Fetching https://${user}@h.invalid/x.git now, see https://h.invalid/a@b\n`), 'Fetching https://***@h.invalid/x.git now, see https://h.invalid/a@b\n');
+  }
+});
+
 test('a group-readable credential file is refused, naming the file but no value', () => {
   const src = signedSource();
   const f = exampleFixture();

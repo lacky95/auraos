@@ -191,3 +191,53 @@ test('releaseSourceUrl: the right address without user and token, or a refusal t
   assert.equal(anonymousFetchUrl('https://u:t@h.invalid:8443/x.git'), 'https://u:t@h.invalid:8443/x.git');
   assert.equal(anonymousFetchUrl('git@h.invalid:a/x.git'), 'https://h.invalid/a/x.git');
 });
+
+test('releaseSourceUrl: no form of an address lets a token through, neither recorded nor in the refusal', async () => {
+  const { releaseSourceUrl } = await import('../dist/updater/releaseSource.js');
+  const S = 'SECRET', H = 'h.invalid';
+  const NO = null;
+  // [remote, what is recorded; null: refused]
+  const cases = [
+    ['https://github.com/o/r.git', 'https://github.com/o/r.git'], ['https://github.com/o/r', 'https://github.com/o/r'],
+    ['git@github.com:o/r.git', 'https://github.com/o/r.git'], ['ssh://git@github.com/o/r.git', 'https://github.com/o/r.git'],
+    ['github.com:o/r.git', NO], ['git@github-work:o/r.git', 'https://github-work/o/r.git'],
+    [`https://u:${S}@${H}/x`, `https://${H}/x`], [`https://${S}@${H}/x`, `https://${H}/x`], [`https://u:a@${S}@${H}/x`, `https://${H}/x`],
+    [`https://u:a/${S}@${H}/x`, NO], [`https://u:12/${S}@${H}/x`, NO], [`https://u:/${S}@${H}/x`, NO], [`https://${S}/b@${H}/x`, NO], [`https://u:12/${S}/@${H}/x`, NO],
+    [`http://u:12/${S}@${H}/x`, NO], [`ssh://u:12/${S}@${H}/x`, NO], [`https://u:12/${S}@${H}/x?y=1`, NO],
+    [`https://u%40c:p%2F${S}@${H}/x`, `https://${H}/x`], [`https://u:${S}?z@${H}/x`, NO], [`https://u:${S}#z@${H}/x`, NO], [`https://u:12?${S}@${H}/x`, NO],
+    [`https://${H}/x#${S}`, NO], [`https://${H}/x?a=${S}`, NO], [`https://${H}/x\n?${S}`, NO], [`https://u:${S}\n@${H}/x`, `https://${H}/x`], [`http://u:${S}\n@${H}/x`, NO], [`http://u:\n${S}/@${H}/x`, NO],
+    [`user@corp.invalid@${H}:o/r`, `https://${H}/o/r`], [`u:${S}@${H}:o/r`, `https://${H}/o/r`], [`u:p@${S}@${H}:o/r`, `https://${H}/o/r`], ['git@[::1]:o/r', NO], [`git@${H}:22/o/r`, `https://${H}/22/o/r`],
+    ['https://[2001:db8::1]:8443/x.git', 'https://[2001:db8::1]:8443/x.git'], [`https://u:${S}@[2001:db8::1]/x.git`, 'https://[2001:db8::1]/x.git'], ['ssh://git@[::1]/x', 'https://[::1]/x'], [`ssh://git@${H}:443/x`, NO],
+    [`HTTPS://u:${S}@${H}/x`, `https://${H}/x`], [`https:\\\\u:${S}@${H}\\x`, NO], [`http:\\\\u:${S}@${H}\\x`, NO], [`http:u:${S}@${H}/x`, NO], [`git+ssh://u:${S}@${H}/x`, NO], [`ftp://u:${S}@${H}/x`, NO],
+    [`file://u:${S}@h/data/x`, NO], ['file://localhost/data/x', '/data/x'], ['/data/a b', NO], ['/data/x@y', '/data/x@y'], ['/srv/x', NO], ['../x', NO], ['C:\\x', NO],
+    [`https://${H}/~u/x.git`, `https://${H}/~u/x.git`], [`https://${H}/a+b/x%20y`, `https://${H}/a+b/x%20y`], [`https://${H}/a(b)/x`, NO], [`https://${H}/a/../b`, `https://${H}/b`],
+    ['https://dev.azure.invalid/o/p/_git/r', 'https://dev.azure.invalid/o/p/_git/r'], [`https://${H}/x.git/`, `https://${H}/x.git/`],
+    // Without a scheme the token would read as one.
+    [`${S}:x@${H}/o/r`, NO],
+  ];
+  for (const [remote, url] of cases) {
+    const r = releaseSourceUrl(remote);
+    assert.doesNotMatch(JSON.stringify(r), /secret/i, JSON.stringify(remote));
+    assert.deepEqual(r.ok ? r.url : null, url, JSON.stringify(remote));
+  }
+});
+
+test('checkoutRemote: the tracked remote only when git lists it; the way out names the remote it is about', async () => {
+  const { checkoutRemote, releaseSourceUrl } = await import('../dist/updater/releaseSource.js');
+  const ws = mkdtempSync(join(tmpdir(), 'aura-remote-'));
+  const git = (...a) => { const r = spawnSync('git', ['-C', ws, ...a], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); };
+  const refusal = () => { const from = checkoutRemote('main', ws); const r = releaseSourceUrl(from?.url, from?.remote); assert.equal(r.ok, false); return r.reason; };
+  git('init', '-q', '-b', 'main');
+  assert.equal(checkoutRemote('main', ws), null);
+  assert.match(refusal(), /git remote add origin https/);
+  git('remote', 'add', 'github', 'http://h.invalid/x.git');
+  assert.equal(checkoutRemote('main', ws).remote, 'github');
+  assert.match(refusal(), /git remote set-url github https/);
+  git('remote', 'add', 'origin', 'https://h.invalid/o.git');
+  git('config', 'branch.main.remote', 'github');
+  assert.match(refusal(), /git remote set-url github https/, 'the tracked one counts, so the text names it');
+  for (const gone of ['.', 'https://h.invalid/direct', 'removed']) {
+    git('config', 'branch.main.remote', gone);
+    assert.deepEqual(checkoutRemote('main', ws), { remote: 'origin', url: 'https://h.invalid/o.git' }, gone);
+  }
+});

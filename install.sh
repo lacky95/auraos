@@ -175,7 +175,7 @@ trap 'exit 130' INT TERM
 # The generic redactor (URL userinfo, Authorization headers, npm auth, PEM keys).
 # No secret is ever passed on a command line here, so this is a second line of defence.
 redact() {
-  sed -e 's#\([A-Za-z][A-Za-z0-9+.-]*://\)[^/@[:space:]:]*:[^/@[:space:]]*@#\1***@#g' \
+  sed -e 's#\([A-Za-z][A-Za-z0-9+.-]*://\)[^/[:space:]]*@#\1***@#g' \
       -e 's#\([Pp]roxy-[Aa]uthorization:[[:space:]]*\)[^[:space:]].*#\1***#' \
       -e 's#\([Aa]uthorization:[[:space:]]*\)[^[:space:]].*#\1***#' \
       -e 's#\(_auth[A-Za-z]*[[:space:]]*=[[:space:]]*\)[^[:space:]]*#\1***#' \

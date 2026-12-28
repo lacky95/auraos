@@ -166,6 +166,8 @@ export interface ReleaseAdminDeps {
   releaseLines?(o: { url: string; plan?: boolean; line?: string; infra?: string } | { stored: true } | { check: string; line: string }): Promise<ReleaseLinesAnswer>;
   /** Tests: how often a followed build job is read. */
   pollMs?: number;
+  /** How a started switch is followed until it settles; absent = every 5 s for up to 4 h (a first release build is slow). */
+  follow?: { pollMs?: number; maxPolls?: number };
 }
 
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(f, 'utf8')) as T; } catch { return null; } };
@@ -524,7 +526,8 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
   const atBoot = new Set(deps.switchedAtBoot?.() ?? []);
   // Developer -> Normal: a first release has no previous one, so every app would count as changed. The boot restarted each
   // workload with a Developer-layout mount from the release already, and the updater accepts only once none is left (D80).
-  const apps = marker?.from === 'developer' ? [] : act.changedApps(prev, cur).filter((id) => !atBoot.has(id));
+  // The owner accepts an abandoned hold, which nobody checked: there the apps are restarted.
+  const apps = marker?.from === 'developer' && principal.kind === 'operator' ? [] : act.changedApps(prev, cur).filter((id) => !atBoot.has(id));
   if (apps.length) void deps.switchSystemApps(apps, job?.when === 'now' ? 'now' : 'next-start').catch((err) => console.warn(`[release] switching system apps failed: ${(err as Error).message}`));
   return json({ ok: true, release: ptr?.current ?? null, acceptingWritesAt: new Date().toISOString(), switchedApps: apps, switchedAtBoot: [...atBoot] });
 }
@@ -575,6 +578,8 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   catch (err) { return failureResponse(ctx, err, { status: 409, error: 'convert-refused', what: 'the infrastructure inputs of the build' }); }
   const res = await deps.plannedRestart({ mode: 'to-normal', composition, ...(infra ? { infra } : {}) });
   if (!res.ok && infra) rmSync(infra.dir, { recursive: true, force: true });
+  // The first release is built while this shell runs: a build or check that fails never restarts it, so no boot would report it soon.
+  if (res.ok) followReleaseJob(deps, { maxPolls: 2880, ...deps.follow });
   await deps.audit(actor, 'system-mode.convert', { target: 'system', outcome: res.ok ? 'ok' : 'failed', detail: { head: tree.head, composition, ...(res.ok ? {} : { reason: res.error }) } });
   return res.ok ? json({ ok: true, job: res.job, head: tree.head, restartNotice }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
 }
@@ -592,17 +597,7 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?:
   // The release script finishes a job only AFTER the release it starts is healthy (an automatic rollback before
   // writes: `say rolled-back` follows wait_healthy), i.e. after this boot hook ran: such a job is still in flight
   // here, so it is reported once it settles (bounded poll, detached), not at the next boot.
-  if ((await reportFinishedJob(deps)) === 'in-flight') {
-    const pollMs = opts.pollMs ?? 5000, maxPolls = opts.maxPolls ?? 240;
-    let n = 0;
-    const tick = (): void => {
-      const t = setTimeout(() => {
-        void reportFinishedJob(deps).then((r) => { if (r === 'in-flight' && ++n < maxPolls) tick(); }, () => {});
-      }, pollMs);
-      (t as { unref?: () => void }).unref?.();
-    };
-    tick();
-  }
+  if ((await reportFinishedJob(deps)) === 'in-flight') followReleaseJob(deps, opts);
   const act = await deps.activation().catch(() => null);
   const held = heldState(deps, act ? act.readWritesHeld(deps.dataDir) : null);
   if (held?.abandoned) {
@@ -610,6 +605,21 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?:
       `AuraOS runs ${held.marker.to ?? 'the new release'} with changes held: the activation stopped before it was checked. In Settings → About, roll back (restores the release and data from before the switch) or accept it.`);
   }
 }
+
+/** Reports the running release job once it settles (bounded poll, detached; it ends with this shell, and the next boot reports then). */
+function followReleaseJob(deps: ReleaseAdminDeps, { pollMs = 5000, maxPolls = 240 }: { pollMs?: number; maxPolls?: number } = {}): void {
+  let n = 0;
+  const tick = (): void => {
+    const t = setTimeout(() => {
+      void reportFinishedJob(deps).then((r) => { if (r === 'in-flight' && ++n < maxPolls) tick(); }, () => {});
+    }, pollMs);
+    (t as { unref?: () => void }).unref?.();
+  };
+  tick();
+}
+
+/** Jobs this process reports or has reported: the boot's follower and a switch's may see the same one. */
+const reporting = new Set<string>();
 
 /** Audits and announces the latest release job once it finished; `in-flight` while its release script still runs. */
 async function reportFinishedJob(deps: ReleaseAdminDeps): Promise<'reported' | 'in-flight' | 'none'> {
@@ -619,6 +629,8 @@ async function reportFinishedJob(deps: ReleaseAdminDeps): Promise<'reported' | '
   if (ours && !job.finishedAt && !['done', 'failed', 'rolled-back'].includes(job.phase)) return 'in-flight';
   if (ours && job.finishedAt && !job.reported) {
     const file = join(deps.dataDir, 'aura', 'update', `${job.id}.json`);
+    if (reporting.has(file)) return 'reported';
+    reporting.add(file);
     const failed = job.phase !== 'done';
     const aw = job as typeof job & { afterWrites?: boolean; held?: boolean; dataRestoreOffer?: { snapshot: string; createdAt: string; command: string } | null };
     if (aw.afterWrites) {
