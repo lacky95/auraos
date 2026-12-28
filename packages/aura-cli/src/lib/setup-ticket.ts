@@ -5,6 +5,7 @@
  */
 // The file-only entry: the package root would bundle Valkey and the server runtime.
 import { createSetupTicket } from '@aura/core/setup-tickets';
+import { hostShellCommand } from '@aura/core/runtime-master';
 import { inSandbox } from './identity.js';
 
 export type SetupTicketInput =
@@ -23,7 +24,7 @@ export async function issueSetupCode(
   create: CreateSetupTicket = createSetupTicket,
 ): Promise<{ code: string; expiresAt: number }> {
   if (inSandbox()) {
-    throw new SetupCodeRefused('this is a host command. Run it from the host: docker exec -it aura-shell aura <command>');
+    throw new SetupCodeRefused(`this is a host command. Run it from the host: ${hostShellCommand('aura <command>')}`);
   }
   return create(process.env['AURA_DATA_DIR'] ?? '/data', input);
 }

@@ -1,4 +1,5 @@
 import { sourceClosedBody, type AuraErrorBody } from '@aura/core';
+import { hostShellCommand } from '@aura/core/runtime-master';
 import { shellUrl } from './shell-url.js';
 import { APPROVAL_HEADER, askOwner, needsApprovalOf, purposeHeaders } from './approval.js';
 import { shellFetch } from './identity.js';
@@ -189,7 +190,7 @@ async function request<T>(
       && (body?.error === 'access-denied' || body?.error === 'unauthenticated');
     const e = new Error(formatShellError(method, path, res.status, text, ownersRoute
       ? 'This is the owner\'s: run it in the System Terminal (the owner approves it in the desktop), use Settings, '
-        + 'or run it on the host: docker exec -it aura-shell aura …'
+        + `or run it on the host: ${hostShellCommand('aura …')}`
       : undefined)) as ShellError;
     e.status = res.status;
     e.body = text;

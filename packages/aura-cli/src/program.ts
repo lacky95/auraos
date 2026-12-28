@@ -4,6 +4,7 @@
  * (commands/verbs.ts `dispatch`) and tests can inspect the tree without
  * parsing argv.
  */
+import { hostShellCommand } from '@aura/core/runtime-master';
 import { Command, Help } from 'commander';
 import { registerApp } from './commands/app.js';
 import { registerInst } from './commands/inst.js';
@@ -143,7 +144,8 @@ export const HELP_SECTIONS: Array<{ title: string; lines: Array<[string, string]
     ['aura secret ask <name>', 'Ask the owner to type a secret for an app (--for <app>) in the desktop dialog'],
     ['aura apikey ...', 'API keys for REST callers: create · ls · revoke'],
   ], note: 'Grants, API keys, the audit and manifest edits are the owner\'s: in the System Terminal they wait for '
-    + 'your approval in the desktop (privileged ones with your password); on the host (docker exec -it aura-shell aura …) '
+    + 'your approval in the desktop (privileged ones with your password); on the host '
+    + `(${hostShellCommand('aura …')}) `
     + 'they run directly. There is no admin login.' },
   { title: 'App setup', lines: [
     ['aura app setup <app>', 'Set up an app with setup or operating profiles (--profile, --values, --resume)'],
