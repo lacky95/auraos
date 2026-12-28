@@ -11,13 +11,13 @@ import { ROOT, tmp } from './release-fixtures.mjs';
 import { containerHolderShellOps, holderContainerGone, launchHolderContainer } from '../dist/runtimes/index.js';
 import { renderReleaseScript, RELEASE_STEPS } from '../dist/updater/SelfUpdater.js';
 
-/** A fake docker: logs its argv; `ps -q` lists c1 c2 c3, `inspect` prints the mounts in RUNNING (one line each). */
+/** A fake docker: logs its argv; `ps` lists c1 c2 c3, `inspect` prints the mounts in RUNNING (one line each). */
 function fakeDocker(dir) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'docker'), `#!/usr/bin/env bash
 echo "$*" >> ${dir}/docker.log
 case "$1" in
-  ps) if [ -n "\${DENY:-}" ]; then echo "permission denied (avc: denied { connectto })" >&2; exit 1; fi; printf 'c1\\nc2\\nc3\\n' ;;
+  ps) if [ -n "\${DENY:-}" ]; then echo "permission denied (avc: denied { connectto })" >&2; exit 1; fi; printf "\${PS:-c1\\nc2\\nc3\\n}" ;;
   inspect) c="\${@: -1}"; grep "^$c " ${dir}/running | cut -d' ' -f2- ;;
   compose) echo "cwd=$PWD" >> ${dir}/docker.log; [ -z "\${DENY:-}" ] || { echo "Error response from daemon: denied" >&2; exit 1; } ;;
 esac`);
@@ -43,7 +43,27 @@ test('rt_containers_binding: names the running containers that bind the path or 
   assert.equal(op(dir, 'rt_containers_binding /srv/ws', running), '/aura-p-counter-2 /aura-p-shell ');
   assert.equal(op(dir, 'rt_containers_binding /srv/none', running), '', 'a sibling with the same prefix is not the checkout');
   const log = readFileSync(join(dir, 'docker.log'), 'utf8');
-  assert.match(log, /^ps -q$/m, 'read on the containers themselves');
+  assert.match(log, /^ps -q --no-trunc$/m, 'read on the containers themselves');
+});
+
+test('rt_containers_binding <path> <id>: exactly that container is left out; a name, a short id or an empty one leaves nothing out', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const [own, other] = ['a1'.repeat(32), `${'a1'.repeat(31)}ff`];
+  const running = `${own} /aura-updater-J bind:/srv/ws:/srv/ws:true\n${other} /aura-updater-J2 bind:/srv/ws:/srv/ws:true\n`;
+  const PS = `${own}\\n${other}\\n`;
+  assert.equal(op(dir, `rt_containers_binding /srv/ws ${own}`, running, { PS }), '/aura-updater-J2 ');
+  for (const no of ['""', 'aura-updater-J', '/aura-updater-J', own.slice(0, 12), 'c'.repeat(64)]) {
+    assert.equal(op(dir, `rt_containers_binding /srv/ws ${no}`, running, { PS }), '/aura-updater-J /aura-updater-J2 ', no);
+  }
+});
+
+test('rt_container_id: the full id of exactly this name; an id prefix, another name and no container are none', () => {
+  const dir = fakeDocker(tmp('aura-holder-'));
+  const id = 'a1'.repeat(32);
+  const get = (name, answer) => op(dir, `if x=$(rt_container_id ${name}); then echo "[$x]"; else echo none; fi`, `${name} ${answer}\n`).trim();
+  assert.equal(get('aura-updater-J', `${id} /aura-updater-J`), `[${id}]`);
+  assert.equal(get('a1a1a1a1a1a1', `${id} /aura-updater-J`), 'none', 'docker inspect also resolves an id prefix');
+  assert.equal(op(dir, 'if x=$(rt_container_id gone); then echo "[$x]"; else echo none; fi').trim(), 'none');
 });
 
 test('rt_compose_up_no_build: the compose project starts from its own directory, no build, the given files', () => {
@@ -66,10 +86,10 @@ test('G1-ARI-1: the release script names the runtime ops; the D80 Docker listing
     fromImage: 'x', toImage: 'y', confirmInsecure: '', workDir: '/srv/ws',
   });
   assert.ok(s.includes(containerHolderShellOps()), 'the runtime module\'s ops are embedded verbatim');
-  assert.match(s, /left=\$\(rt_containers_binding "\$WS"[ )]/);
+  assert.match(s, /left=\$\(rt_containers_binding "\$WS" "\$\(rt_container_id "\$OWN_CT"\)"[ )]/);
   assert.match(s, /compose_developer\(\) \{ rt_compose_up_no_build "\$WS" "\$PROJECT" aura-os "\$\{COMPOSE_ARGS\[@\]\}"; \}/);
   const src = readFileSync(join(ROOT, 'packages/core/src/updater/SelfUpdater.ts'), 'utf8');
-  assert.doesNotMatch(src, /docker ps -q/, 'the container listing lives in the container runtime');
+  assert.doesNotMatch(src, /docker ps -q|\{\{\.Id\}\} \{\{\.Name\}\}/, 'the container listing lives in the container runtime');
   assert.doesNotMatch(src, /docker compose -p "\$PROJECT"[^\n]*--no-build/, 'the Developer layout start lives in the container runtime');
   assert.ok(RELEASE_STEPS.some((x) => x.key === 'mounts'));
 });
