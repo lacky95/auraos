@@ -53,7 +53,9 @@ runtime"):
    into `.next-staging` while the old build keeps serving, then swaps and
    restarts. A placeholder answers `/api/lifecycle/health` with the identity
    body during the first build and the swap, so the spawn gate never times
-   out. Edits show up after one build (~1 min). For heavy layout work: create
+   out. In a release the tree is read-only: a finished build is served without
+   writing into it (`test/serve-read-only.test.mjs`).
+   Edits show up after one build (~1 min). For heavy layout work: create
    the marker `.dev-mode` in this app's folder and `aura restart app
    com.aura.docs` (runs `next dev --turbo`); remove it and restart when done.
    Pre-warm a build with `node serve.mjs --build-only`.
