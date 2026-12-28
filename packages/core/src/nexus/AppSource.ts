@@ -255,7 +255,7 @@ export function checkoutRefusal(appId: string, s: CheckoutSafety, force: string)
   else if (s.unpushed) work.push(plural(s.unpushed, 'unpushed commit'));
   if (s.stashes) work.push(plural(s.stashes, 'stash'));
   return `'${appId}' is a dev checkout with work in no release: ${work.join(', ')}. `
-    + `Commit and push it, or replace it anyway (${force}); the old tree, .git included, is kept in nexus/trash.`;
+    + `Commit and push what belongs in the repository, save the rest elsewhere, or replace it anyway (${force}); the old tree, .git included, is kept in nexus/trash.`;
 }
 
 /** An install refused over a dev checkout that holds work (the shell answers 409 `dev-checkout`). */

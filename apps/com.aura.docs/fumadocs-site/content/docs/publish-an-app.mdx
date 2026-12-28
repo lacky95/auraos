@@ -255,9 +255,12 @@ checkout is clean. Pass `--repo` for an app that declares nothing,
 `--ref` to pick another commit. The git work runs in the master container, so
 private repos need credentials there.
 
-From then on the app is a dev checkout: `aura nexus app update` refuses to
-replace it (`--all` skips it) unless you name it with `--force` — and even then
-the old dir, `.git` included, goes to `nexus/trash`.
+From then on the app is a dev checkout. `aura nexus app update` replaces it only
+when it holds no work of yours: no changed or ignored files (apart from
+`node_modules`, build output and the app's own data), no unpushed commits, no
+stashes and no submodules. Otherwise the update is refused, `--all` skips the
+app, and the message names what it found. `--force` replaces it anyway. The old
+dir, `.git` included, always goes to `nexus/trash`.
 
 ## Alternative: publish to a git repo
 

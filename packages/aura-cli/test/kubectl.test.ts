@@ -196,11 +196,10 @@ test('main help: every visible command is listed, plus every resource short name
   const program = buildProgram();
   const help = program.helpInformation();
   const listed = new Set(HELP_SECTIONS.flatMap((s) => s.lines.flatMap(([u]) => u.split(' ')[1]!.split('|'))));
-  for (const c of program.commands) {
-    if (hidden(c) || c.name() === 'help') continue;
-    const names = [c.name(), ...c.aliases()];
-    assert.ok(names.some((n) => listed.has(n)), `visible command '${c.name()}' is missing from the main help`);
-  }
+  const missing = program.commands
+    .filter((c) => !hidden(c) && c.name() !== 'help' && ![c.name(), ...c.aliases()].some((n) => listed.has(n)))
+    .map((c) => c.name());
+  assert.deepEqual(missing, [], 'visible commands missing from the main help');
   assert.match(help, new RegExp(`Short names: ${RESOURCES.map((r) => shortName(r)).join(' ')}`));
   for (const g of LEGACY_GROUPS.filter((x) => x !== 'whereami')) {
     // Only its current subcommands (D108: aura app setup|config|profile), never a deprecated one.

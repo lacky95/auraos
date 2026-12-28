@@ -270,7 +270,7 @@ test('checkoutSafety: only a checkout with nothing outside the remote is clean',
   assert.equal(dirty.clean, false);
   assert.deepEqual(dirty.changes, [' M index.js', '?? new.js'], 'untracked counts, ignored does not');
   assert.match(checkoutRefusal('io.test.app', dirty, 'pass force'),
-    /^'io\.test\.app' is a dev checkout with work in no release: 2 changed files \(index\.js, new\.js\)\. Commit and push it, or replace it anyway \(pass force\); the old tree, \.git included, is kept in nexus\/trash\.$/);
+    /^'io\.test\.app' is a dev checkout with work in no release: 2 changed files \(index\.js, new\.js\)\. Commit and push what belongs in the repository, save the rest elsewhere, or replace it anyway \(pass force\); the old tree, \.git included, is kept in nexus\/trash\.$/);
 
   git(f.author, 'stash', '-q', '-u');
   assert.deepEqual(checkoutSafety(f.author), { clean: false, changes: [], unpushed: 0, stashes: 1 });
