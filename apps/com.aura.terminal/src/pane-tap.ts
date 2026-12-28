@@ -27,7 +27,7 @@ import { Socket } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TMUX_CONF, TMUX_SOCKET_ARGS, sessionEnvArgs, sessionLauncher, paneTarget, shellArgv, sessionTarget, tmuxBin, tmuxName } from './tmux-control.ts';
+import { TMUX_CONF, TMUX_SOCKET_ARGS, sessionEnvArgs, sessionLauncher, paneTarget, shellArgv, sessionTarget, tmuxArg, tmuxBin, tmuxName } from './tmux-control.ts';
 
 /**
  * Where the FIFOs live. Under the session launcher (stream T2) the pane's
@@ -90,7 +90,7 @@ export function openPaneTap(
   const args = create && !tmuxHasSession(sessionId)
     ? ['new-session', '-d', '-s', name,
        '-x', String(create.cols), '-y', String(create.rows),
-       '-c', create.cwd, ...sessionEnvArgs(sessionId),
+       '-c', tmuxArg(create.cwd), ...sessionEnvArgs(sessionId),
        ...shellArgv(create.shell), ';', ...pipe]
     : pipe;
   const r = spawnSync(tmuxBin, [...TMUX_SOCKET_ARGS, '-f', TMUX_CONF, '-u', ...args],

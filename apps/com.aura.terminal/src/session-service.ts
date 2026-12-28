@@ -13,7 +13,7 @@ import {
 } from './pty-server.ts';
 import type { SessionInfo } from './pty-server.ts';
 import {
-  TmuxError, captureScrollback, inspectPanes, liveTmuxSessionsAsync, mapKey, newSession,
+  TmuxError, captureScrollback, checkText, inspectPanes, liveTmuxSessionsAsync, mapKey, newSession,
   padScreen, paneState, paneTarget, pasteText, requireTmux, respawnIfDead, sendKeys, sendLiteral, snapshot, tmux, tmuxName,
 } from './tmux-control.ts';
 import { isReadyState, settleKey, summarizeScreen } from './screen-summary.ts';
@@ -124,11 +124,13 @@ export function localInstanceId(): string {
 /** A session exists when tmux has its shell. (In-memory-only sessions exist
  *  solely when tmux is off, and then nothing below can read them anyway.) */
 async function ensureExists(id: string): Promise<void> {
-  if (!(await liveTmuxSessionsAsync()).has(tmuxName(id))) {
-    throw new SessionError(404, 'no-such-session', `No session "${id}" on ${localInstanceId()}.`,
-      'Its shell has exited or the id is stale. Call list_sessions (or omit target to use the default session). '
-      + 'Do NOT open a new session or instance unless the user asked for one.');
-  }
+  if (!(await liveTmuxSessionsAsync()).has(tmuxName(id))) throw noSuchSession(id);
+}
+
+function noSuchSession(id: string): SessionError {
+  return new SessionError(404, 'no-such-session', `No session "${id}" on ${localInstanceId()}.`,
+    'Its shell has exited or the id is stale. Call list_sessions (or omit target to use the default session). '
+    + 'Do NOT open a new session or instance unless the user asked for one.');
 }
 
 function view(info: SessionInfo, pane: PaneState | undefined): SessionView {
@@ -177,7 +179,9 @@ export async function openLocal(opts: { cols?: number; rows?: number } = {}): Pr
   await newSession(id, cols, rows);
   const info = (await listSessionsAsync(await liveTmuxSessionsAsync())).find((s) => s.id === id)
     ?? { id, label: `#${id.split('#').slice(1).join('#')}`, live: false, inUse: false, bytes: 0 };
-  return view(info, await paneState(id));
+  const pane = await paneState(id);
+  if (!pane.cols) throw noSuchSession(id);   // it ended meanwhile: tmux answers empty, not with an error
+  return view(info, pane);
 }
 
 export function killLocal(id: string): { id: string; killed: boolean } {
@@ -267,6 +271,7 @@ export async function styledLocal(id: string): Promise<string[]> {
  *  Every key is mapped before anything is sent: a bad name fails whole. */
 export async function inputLocal(id: string, body: InputBody): Promise<InputResult> {
   requireTmux();
+  if (body.text) checkText(body.text);
   await ensureExists(id);
   const keys = (body.keys ?? []).map(mapKey);
   // Keystrokes meant for the program that exited must not land in the fresh
@@ -312,6 +317,7 @@ export async function dialogGetLocal(id: string): Promise<DialogView> {
 }
 
 export async function dialogOpLocal(id: string, body: DialogOpBody): Promise<DialogView> {
+  if (body.text) checkText(body.text);
   await ensureExists(id);
   if (body.op === 'open') {
     if (!body.text) throw new SessionError(400, 'bad-request', 'text required');
@@ -327,7 +333,7 @@ export async function dialogOpLocal(id: string, body: DialogOpBody): Promise<Dia
 // ── Errors on the wire ──────────────────────────────────────────────────────
 
 const TMUX_STATUS: Record<TmuxError['code'], number> = {
-  'tmux-disabled': 501, 'no-such-session': 404, 'bad-key': 400, 'tmux-failed': 500,
+  'tmux-disabled': 501, 'no-such-session': 404, 'bad-key': 400, 'bad-text': 400, 'tmux-failed': 500,
 };
 
 /** `{ error, message }` with the status the error carries — one shape for every route. */
