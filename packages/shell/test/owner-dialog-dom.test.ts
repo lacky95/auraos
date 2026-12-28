@@ -3,9 +3,9 @@
  * lib/approvals/ownerDialog.ts) in happy-dom: centred styles, focus on open
  * (the dialog itself, never a button), the Tab trap, arrows between the
  * answers, Enter, Esc = Deny/Cancel, and the guards (owner, 2026-11-29): for
- * KEYBOARD_GUARD_MS no key decides (typing works at once, owner 2026-12-23), for POINTER_GUARD_MS clicks and taps
- * on the buttons, Approve counts down until the keyboard guard ends, and a new
- * request starts both again. Real time, the production lengths.
+ * 3 s nothing answers the request, by mouse, touch or keyboard (owner,
+ * 2026-12-28), while its fields work at once; Approve counts down, and a new
+ * request starts the 3 s again. Real time, the production lengths.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,6 +31,8 @@ const views = new Map<string, View>();
 const decisions: Array<{ id: string; decision: string; body: Record<string, unknown> }> = [];
 let release: ((list: View[]) => void) | null = null;
 let version = 1;
+/** A decision's answer waits for this; 'fail' answers it with a 500. */
+let inFlight: Promise<'fail' | 'ok'> | null = null;
 const json = (x: unknown, status = 200) => new Response(JSON.stringify(x), { status, headers: { 'Content-Type': 'application/json' } });
 
 globalThis.fetch = (async (input: unknown, init?: { method?: string; body?: string }) => {
@@ -49,6 +51,7 @@ globalThis.fetch = (async (input: unknown, init?: { method?: string; body?: stri
     if (!view) return json({ error: 'not-found' }, 404);
     if (init?.method === 'POST') {
       decisions.push({ id: view.id, decision: m[2]!, body: JSON.parse(init.body ?? '{}') });
+      if (inFlight && await inFlight === 'fail') return json({ error: 'server-error' }, 500);
       if (m[2] === 'hold') {
         if (view['class'] !== 'deferrable') return json({ error: 'not-deferrable' }, 409);
         view['heldAt'] = Date.now();
@@ -91,7 +94,7 @@ async function until(cond: () => boolean, what: string, ms = 2000): Promise<void
  * The owner's own key by default (`isTrusted`, which happy-dom never sets);
  * `trusted: false` is a script's or an agent's synthetic key.
  */
-function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean; type?: 'keydown' | 'keyup' | 'keypress'; trusted?: boolean } = {}): boolean {
+function key(k: string, opts: { shiftKey?: boolean; ctrlKey?: boolean; repeat?: boolean; type?: 'keydown' | 'keyup' | 'keypress'; trusted?: boolean } = {}): boolean {
   const { type = 'keydown', trusted = true, ...rest } = opts;
   const target = (dom.document.activeElement ?? dom.document.body) as unknown as EventTarget;
   const ev = new dom.KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, ...rest });
@@ -100,8 +103,9 @@ function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean; type?: 'ke
   return ev.defaultPrevented;
 }
 
-/** A pointer click or tap (`detail` 1), as a mouse or a finger makes it; `el.click()` is a keyboard-made one (`detail` 0). */
+/** A pointer click or tap (a pointerdown, then a click with `detail` 1), as a mouse or a finger makes it; `el.click()` is a keyboard-made one (`detail` 0). */
 function tap(el: HTMLElement): boolean {
+  el.dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 1 }) as unknown as Event);
   const ev = new dom.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 });
   el.dispatchEvent(ev as unknown as Event);
   return ev.defaultPrevented;
@@ -335,9 +339,9 @@ test('the browser\'s own close request denies too (after the keyboard guard), ne
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
 });
 
-test('a close the browser does on its own (no cancel event) ends the approval as a deny', async () => {
+test('a close the browser does on its own (no cancel event) after the guards ends the approval as a deny', async () => {
   const view = approval();
-  await serve(view);
+  await guardsOver(await serve(view));
   dlg.close();
   await until(() => decisions.length > 0, 'decided');
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
@@ -394,11 +398,23 @@ test('owner: a password or policy dialog without a user gesture the shell saw ge
       assert.equal(current.value, 'x', `${type} ${g}: typing works in the first 3 s (owner, 2026-12-23)`);
       assert.equal(key('Enter'), true);
       assert.equal(key('Escape'), true);
-      assert.equal(tap(cancel), true, `${type} ${g}: no tap in the first second`);
+      assert.equal(tap(cancel), true, `${type} ${g}: no tap at once`);
+      await sleep(Math.max(0, at + 1100 - Date.now()));
+      assert.equal(tap(cancel), true, `${type} ${g}: nor after 1 s (owner, 2026-12-28)`);
+      assert.equal(tap(approve), true);
+      cancel.click();
+      $('aura-owner-password-form').dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event);
+      dlg.dispatchEvent(new dom.Event('cancel', { cancelable: true }) as unknown as Event);
+      assert.equal(cancel.getAttribute('aria-disabled'), 'true');
+      assert.equal(approve.getAttribute('aria-disabled'), 'true');
+      assert.equal($('aura-owner-password-error').hidden, true, 'the primary action did not run');
+      dlg.close();
       await sleep(20);
-      assert.equal(dlg.open, true);
+      assert.equal(dlg.open, true, 'a close of the browser\'s own is undone');
+      assert.equal(focused()?.id, dlg.id);
       assert.deepEqual(settingsPosts, []);
       await guardsOver(at);
+      assert.equal(cancel.hasAttribute('aria-disabled'), false);
       key('Escape');
       await closed();
       assert.equal((settingsPosts[0] as { error?: string } | undefined)?.error, 'cancelled');
@@ -419,7 +435,7 @@ test('owner: an app (not Settings) can\'t open the password or policy dialog at 
   gesture(undefined);
 });
 
-// ── the guards (owner, 2026-11-29): 3 s keyboard, 1 s pointer ─────────────
+// ── the guards (owner, 2026-12-28): 3 s for every answer, none for the fields ─────────────
 
 /** A keyboard-typed character into a field: keydown, beforeinput, then the input a browser would make. */
 function typeInto(el: HTMLInputElement | HTMLTextAreaElement, text: string): { keydown: boolean; beforeinput: boolean } {
@@ -432,12 +448,12 @@ function typeInto(el: HTMLInputElement | HTMLTextAreaElement, text: string): { k
   return { keydown, beforeinput: bi.defaultPrevented };
 }
 
-test('guards: the lengths are the owner\'s (3000 ms keys, 1000 ms pointer)', () => {
+test('guards: the lengths are the owner\'s (3000 ms for keys, mouse and touch)', () => {
   assert.equal(KEYBOARD_GUARD_MS, 3000);
-  assert.equal(POINTER_GUARD_MS, 1000);
+  assert.equal(POINTER_GUARD_MS, 3000);
 });
 
-test('guards: for 3 s no key decides (Enter, Esc, Space on a button) while typing works; for 1 s every tap; Approve counts down; both work afterwards', async () => {
+test('guards: for 3 s no key decides (Enter, Esc, Space on a button) nor a tap, while typing works; Approve counts down; all work afterwards', async () => {
   const view = approval({ level: 'fresh', class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });
   const at = await serve(view);
   assert.equal(focused()?.id, dlg.id, 'no default-focused button');
@@ -473,13 +489,12 @@ test('guards: for 3 s no key decides (Enter, Esc, Space on a button) while typin
   assert.ok(Date.now() - at < POINTER_GUARD_MS, 'still inside the pointer guard');
   assert.equal(dlg.open, true);
   assert.equal(decisions.length, 0, 'nothing answered');
-  // After the pointer guard, still inside the keyboard guard: Approve takes a click, never a key.
-  await sleep(Math.max(0, at + POINTER_GUARD_MS + 50 - Date.now()));
+  // After 1 s: still nothing (owner, 2026-12-28), and the label counts on.
+  await sleep(Math.max(0, at + 1300 - Date.now()));
   assert.ok(Date.now() - at < KEYBOARD_GUARD_MS - 500);
-  assert.equal(approve.disabled, false, 'Approve is clickable after the pointer guard');
-  assert.match(approve.textContent ?? '', /^APPROVE \([12]\)$/, 'its label still counts the keyboard guard down');
-  approve.focus();
-  assert.equal(focused()?.id, approve.id);
+  assert.equal(approve.disabled, true, 'Approve is still inactive');
+  assert.match(approve.textContent ?? '', /^APPROVE \([12]\)$/, 'its label counts down');
+  cancel.focus();
   assert.equal(key('Enter'), true);
   assert.equal(key(' '), true);
   assert.equal(key(' ', { type: 'keyup' }), true);
@@ -494,7 +509,7 @@ test('guards: for 3 s no key decides (Enter, Esc, Space on a button) while typin
   assert.equal(approve.textContent, 'APPROVE');
   assert.equal(approve.disabled, false);
   assert.equal(dlg.hasAttribute('data-guarded'), false, 'unmarked once it ends');
-  assert.equal(focused()?.id, approve.id, 'the end of the guard moves no focus (Approve, where the test put it)');
+  assert.equal(focused()?.id, cancel.id, 'the end of the guard moves no focus (Deny, where the test put it)');
   typeInto(current, 'p');
   assert.equal(current.value, 'xp', 'typing still works');
   current.value = PW;
@@ -503,42 +518,198 @@ test('guards: for 3 s no key decides (Enter, Esc, Space on a button) while typin
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['password'], d.body['feedback']]), [[view.id, 'approve', PW, 'y']]);
 });
 
-test('guards: a tap on Approve counts after 1 s, inside the keyboard guard (owner: clickable after the pointer guard)', async () => {
-  const view = approval();
-  const at = await serve(view);
-  assert.equal(approve.disabled, true, 'not during the pointer guard');
-  tap(approve);
-  await sleep(Math.max(0, at + POINTER_GUARD_MS + 50 - Date.now()));
-  assert.ok(Date.now() - at < KEYBOARD_GUARD_MS - 500);
-  assert.equal(approve.textContent, 'APPROVE (2)');
-  assert.equal(tap(approve), false, 'a real tap is not swallowed');
-  await closed();
-  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'approve']]);
+test('guards: a tap on Approve, Deny or Deny and block decides nothing before 3 s, 1 s included; a fresh one afterwards does (owner, 2026-12-28)', async () => {
+  for (const [button, decision, blocks] of [[approve, 'approve', undefined], [cancel, 'deny', undefined], [block, 'deny', true]] as const) {
+    const view = approval({ blockable: 'com.example.notes' });
+    const at = await serve(view);
+    for (const ms of [0, 1050, 2700]) {
+      await sleep(Math.max(0, at + ms - Date.now()));
+      tap(button);
+      button.click();
+      await sleep(10);
+      assert.equal(dlg.open, true, `${button.id} at ${ms} ms`);
+      assert.equal(decisions.length, 0, `${button.id} at ${ms} ms`);
+    }
+    assert.ok(Date.now() - at < KEYBOARD_GUARD_MS);
+    await guardsOver(at);
+    assert.equal(tap(button), false, 'a real tap is not swallowed');
+    await closed();
+    assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['block']]), [[view.id, decision, blocks]]);
+  }
 });
 
-test('guards: a tap on Deny counts after 1 s, inside the keyboard guard', async () => {
-  const view = approval();
+/** A press of the primary pointer: what a click's `pointerdown` is. */
+function pointerDown(el: HTMLElement): void {
+  el.dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 1 }) as unknown as Event);
+}
+/** Its release: the click alone. */
+function letGo(el: HTMLElement): boolean {
+  const ev = new dom.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 });
+  el.dispatchEvent(ev as unknown as Event);
+  return ev.defaultPrevented;
+}
+
+test('guards: no other route decides either (form submit, scripted clicks, close request, Later), and the answer buttons say so', async () => {
+  const view = approval({ class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });
   const at = await serve(view);
-  assert.equal(tap(cancel), true);
-  await sleep(Math.max(0, at + POINTER_GUARD_MS + 50 - Date.now()));
-  assert.equal(tap(cancel), false);
+  for (const ms of [0, 1200, 2700]) {
+    await sleep(Math.max(0, at + ms - Date.now()));
+    for (const b of [block, cancel, later, approve]) assert.equal(b.getAttribute('aria-disabled'), 'true', `${b.id} looks inactive at ${ms} ms`);
+    assert.equal(approve.disabled, true);
+    $('aura-owner-password-form').dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event);
+    for (const b of [block, cancel, later, approve]) { b.click(); tap(b); }
+    dlg.dispatchEvent(new dom.Event('cancel', { cancelable: true }) as unknown as Event);
+    for (const b of [block, cancel, later]) {
+      b.focus();
+      assert.equal(focused()?.id, b.id, 'still a Tab stop');
+      assert.equal(key('Enter'), true);
+      assert.equal(key(' '), true);
+      assert.equal(key(' ', { type: 'keyup' }), true);
+    }
+    await sleep(10);
+    assert.equal(dlg.open, true);
+    assert.equal(decisions.length, 0, `nothing at ${ms} ms`);
+  }
+  await until(() => !dlg.hasAttribute('data-guarded'), 'the guard ends');
+  assert.ok(Date.now() - at >= KEYBOARD_GUARD_MS - 10, 'not early');
+  for (const b of [block, cancel, later, approve]) assert.equal(b.hasAttribute('aria-disabled'), false, `${b.id} active with the mark gone`);
+  assert.equal(approve.disabled, false);
+  key('Escape');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['deny'], 'a fresh Esc denies');
+});
+
+test('guards: checkboxes, the expiry and a custom time are usable at once (owner, 2026-12-28)', async () => {
+  const at = await serve(grantView());
+  const box = items()[0]!;
+  assert.equal(box.checked, true);
+  box.click();
+  assert.equal(box.checked, false, 'a click unticks');
+  box.focus();
+  assert.equal(key(' '), false, 'Space on a checkbox is the browser\'s: not held');
+  assert.equal(key(' ', { type: 'keyup' }), false);
+  expirySelect.focus();
+  assert.equal(key('ArrowDown'), false);
+  expirySelect.value = 'custom';
+  change(expirySelect);
+  assert.equal(customLabel.hidden, false);
+  assert.ok(Date.now() - at < 1000, 'all in the first second');
+  assert.equal(decisions.length, 0);
+  await guardsOver(at);
+  key('Escape');
+  await closed();
+  decisions.splice(0);
+});
+
+test('guards: a close the browser does on its own inside them decides nothing and keeps the request; it can be answered afterwards', async () => {
+  const view = approval({ level: 'fresh' });
+  const at = await serve(view);
+  typeInto(current, 'pw');
+  dlg.close();
+  await until(() => dlg.open, 'shown again');
+  await sleep(20);
+  assert.equal(decisions.length, 0, 'not a deny');
+  assert.equal(focused()?.id, dlg.id, 'the focus on the dialog itself');
+  assert.equal(current.value, 'pw', 'the same request, what was typed kept');
+  assert.equal(dlg.hasAttribute('data-guarded'), true);
+  await guardsOver(at);
+  current.focus();
+  key('Enter');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['password']]), [[view.id, 'approve', 'pw']]);
+});
+
+test('guards: a press begun before their end decides nothing after it (pointer, Space, held Enter and Esc); fresh ones do', async () => {
+  const view = approval({ level: 'fresh', blockable: 'com.example.notes' });
+  const at = await serve(view);
+  current.value = 'pw';
+  cancel.focus();
+  key(' ');
+  pointerDown(cancel);
+  await guardsOver(at);
+  assert.equal(key(' ', { type: 'keyup' }), true, 'the Space pressed before: its keyup makes no click');
+  assert.equal(letGo(cancel), true, 'nor does the pointer pressed before');
+  assert.equal(key('Escape', { repeat: true }), true);
+  assert.equal(key('Enter', { repeat: true }), true);
+  assert.equal(key('Enter', { repeat: true, ctrlKey: true }), true, 'with a modifier too (the browser would click)');
+  current.focus();
+  assert.equal(key('Enter', { repeat: true }), true);
+  assert.equal(key('Enter', { repeat: true, ctrlKey: true }), true, 'nor its implicit submit');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.equal(decisions.length, 0);
+  // Fresh ones.
+  cancel.focus();
+  assert.equal(key(' '), false);
+  assert.equal(key(' ', { type: 'keyup' }), false, 'a fresh Space is the browser\'s click');
+  pointerDown(cancel);
+  assert.equal(letGo(cancel), false);
   await closed();
   assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'deny']]);
+});
+
+test('guards: a press held from one request never answers the next', async () => {
+  const first = approval();
+  const second = approval();
+  await guardsOver(await serve(first, second));
+  pointerDown(cancel); // held down…
+  key('Escape');
+  await until(() => decisions.length === 1 && dlg.hasAttribute('data-guarded'), 'the next request shown');
+  await guardsOver(Date.now());
+  assert.equal(letGo(cancel), true, '…and let go after the next one\'s guards');
+  await sleep(20);
+  assert.equal(dlg.open, true);
+  assert.deepEqual(decisions.splice(0).map((d) => d.id), [first.id]);
+  tap(cancel);
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => d.id), [second.id]);
+});
+
+test('while an answer is being sent every answer button is disabled, a tool tick does not wake Approve; a failure wakes them', async () => {
+  const view = grantView({ blockable: 'com.example.notes' });
+  await guardsOver(await serve(view));
+  current.value = PW;
+  let go!: () => void;
+  inFlight = new Promise((r) => { go = () => r('fail'); });
+  tap(approve);
+  await until(() => decisions.length === 1, 'sent');
+  const all = [block, cancel, later, approve];
+  for (const b of all) assert.equal(b.disabled, true, `${b.id} disabled while sending`);
+  change(items()[0]!);
+  assert.equal(approve.disabled, true, 'a tick does not enable it');
+  for (const b of all) tap(b);
+  key('Escape');
+  await sleep(20);
+  assert.equal(decisions.splice(0).length, 1, 'sent once');
+  inFlight = null;
+  go();
+  await until(() => !cancel.disabled, 'enabled again');
+  await sleep(10);
+  for (const b of all) assert.equal(b.disabled, false, `${b.id} enabled again`);
+  assert.equal(focused()?.id, cancel.id, 'and Deny can take the focus');
+  assert.equal(dlg.open, true);
+  key('Escape');
+  await closed();
+  assert.deepEqual(decisions.splice(0).map((d) => d.decision), ['deny']);
 });
 
 test('guards: a new request starts both again (the next in the queue, and a Review)', async () => {
   const first = approval();
   const second = approval({ action: 'credential.store', display: { title: 'STORE TOKEN', details: [], requestedBy: 'Terminal' } });
-  const at = await serve(first, second);
-  await sleep(Math.max(0, at + POINTER_GUARD_MS + 50 - Date.now()));
-  tap(cancel);
-  await until(() => decisions.length === 1 && dlg.open && approve.textContent === 'APPROVE (3)', 'the next request shown');
+  await serve(first, second);
+  // Decided in another tab after 1.5 s: the next shows while the first one's guards would still run.
+  await sleep(1500);
+  first.state = 'denied';
+  await until(() => !!release, 'poll waiting');
+  const r = release!;
+  release = null;
+  r([second]);
+  await until(() => dlg.open && dlg.open && approve.textContent === 'APPROVE (3)', 'the next request shown');
   const next = Date.now();
-  assert.ok(next - at < KEYBOARD_GUARD_MS, 'shown while the first one\'s keyboard guard would still run');
   assert.equal(focused()?.id, dlg.id);
   assert.equal(tap(cancel), true, 'its pointer guard is fresh');
   assert.equal(key('Escape'), true);
-  await sleep(Math.max(0, at + KEYBOARD_GUARD_MS + 100 - Date.now()));
+  await sleep(1700);
   assert.equal(dlg.open, true, 'the first request\'s guard ending does not end the new one\'s');
   assert.match(approve.textContent ?? '', /^APPROVE \(\d\)$/, 'the new request\'s keyboard guard still runs');
   key('Escape');
@@ -547,7 +718,7 @@ test('guards: a new request starts both again (the next in the queue, and a Revi
   await guardsOver(next);
   key('Escape');
   await closed();
-  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[first.id, 'deny'], [second.id, 'deny']]);
+  assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[second.id, 'deny']]);
 });
 
 test('guards: the same for forced and deferrable approvals, credential requests and interface grants', async () => {

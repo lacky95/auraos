@@ -138,29 +138,38 @@ export interface DialogGuards {
   pointer(): boolean;
   /** Milliseconds of the keyboard guard left (0: none). */
   keysLeft(): number;
+  /** A press that began at `since` began before the guards' end: its release (a keyup, a click) must not decide later. */
+  beganInside(since: number): boolean;
 }
 
 /**
  * The KBD-GUARD timing (lib/approvals/dialogClient.ts, owner 2026-11-29).
  * `data-guarded` is on the dialog while the keyboard guard runs (styling, and
- * what tests and e2e wait on).
+ * what tests and e2e wait on); `onMark` runs each time it is set or removed.
  */
-export function createGuards(dlg: HTMLElement, lengths: { keyboardMs: number; pointerMs: number }): DialogGuards {
+export function createGuards(dlg: HTMLElement, lengths: { keyboardMs: number; pointerMs: number }, onMark?: () => void): DialogGuards {
   let guard: { keysUntil: number; pointerUntil: number } | null = null;
   let guardEnd: ReturnType<typeof setTimeout> | null = null;
-  const mark = (on: boolean) => { dlg.toggleAttribute('data-guarded', on); };
+  const mark = (on: boolean) => { dlg.toggleAttribute('data-guarded', on); onMark?.(); };
   return {
     arm(at) {
       guard = { keysUntil: at + lengths.keyboardMs, pointerUntil: at + lengths.pointerMs };
       mark(true);
       if (guardEnd) clearTimeout(guardEnd);
       const mine = guard;
-      guardEnd = setTimeout(() => { if (guard === mine) mark(false); }, lengths.keyboardMs);
+      // A timer may fire a moment early: the mark goes only once the clock says so.
+      const end = () => {
+        if (guard !== mine) return;
+        const left = mine.keysUntil - Date.now();
+        if (left > 0) guardEnd = setTimeout(end, left); else mark(false);
+      };
+      guardEnd = setTimeout(end, lengths.keyboardMs);
     },
     clear() { guard = null; mark(false); },
     keys: () => !!guard && Date.now() < guard.keysUntil,
     pointer: () => !!guard && Date.now() < guard.pointerUntil,
     keysLeft: () => (guard ? guard.keysUntil - Date.now() : 0),
+    beganInside: (since) => !!guard && since < Math.max(guard.keysUntil, guard.pointerUntil),
   };
 }
 
