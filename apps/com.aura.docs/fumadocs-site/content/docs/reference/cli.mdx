@@ -1756,30 +1756,6 @@ End the master sessions of a Terminal instance (all without one).
 |---|---|
 | `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
-### `aura root [cmd...]`
-
-Deprecated: the same as `aura master`. Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or `aura approve` on the host). `exit` ends it.
-
-| Flag | Meaning |
-|---|---|
-| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
-
-#### `aura root ls`
-
-The open master sessions.
-
-| Flag | Meaning |
-|---|---|
-| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
-
-#### `aura root end [instance]`
-
-End the master sessions of a Terminal instance (all without one).
-
-| Flag | Meaning |
-|---|---|
-| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
-
 ### `aura release`
 
 Locked releases of a Normal-mode install: status, build, activate, rollback.

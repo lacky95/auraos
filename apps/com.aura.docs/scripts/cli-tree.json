@@ -3760,7 +3760,7 @@
       "args": "[cmd...]",
       "description": "Deprecated: the same as `aura master`. Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or `aura approve` on the host). `exit` ends it.",
       "aliases": [],
-      "hidden": false,
+      "hidden": true,
       "options": [
         {
           "flags": "--purpose <text>",
