@@ -439,8 +439,24 @@ test('an existing aura-shell: the preflight warns, an install refuses before it 
   const r = install(['--source', src.url, '--trusted-key', src.keyFile], { fake });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /already exists on this host: nothing was changed/);
+  // The truth for a 0.0.x installation, in both places; never the advice to remove it.
+  for (const out of [pre.out, r.out]) {
+    assert.match(out, /Removing the container is not an upgrade: a new installation starts without your apps and data/);
+    assert.match(out, /from 0\.0\.x is done with the migration tool \(os\/release\/migrate-d121\.mjs\) and is not a self-service step yet/);
+    assert.doesNotMatch(out, /docker rm|[Rr]emove it first|until it is removed|from Settings/);
+  }
   assert.equal(existsSync(join(r.state, 'source.git')), false);
   assert.doesNotMatch(r.calls, /docker (compose .* up|run |volume create)/);
+});
+
+test('a newer installation on the daemon: an install refuses and names how that one is updated, never its removal', () => {
+  const src = signedSource();
+  const fake = fakeBin();
+  fake.env.FAKE_OTHER_SHELL = 'aura-1ed9012b-shell';
+  const r = install(['--source', src.url, '--trusted-key', src.keyFile], { fake });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /\(shell aura-1ed9012b-shell\): nothing was changed\. .*Update that one instead: Settings > About, or aura update where its version has that command\. Removing it is not an update/);
+  assert.doesNotMatch(r.out, /aura release\b|remove it first/);
 });
 
 test('the trust anchor: the shipped keys are listed with their fingerprints and need an explicit --accept-shipped-key unattended', () => {

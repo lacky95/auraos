@@ -235,6 +235,9 @@ node_image_fix() {
   echo "$(pull_diagnosis "$TMP/pull"); or name it on your mirror: --node-image <your mirror>/library/${NODE_IMAGE##*/} (this pull happens before --config applies: registries.oci.mirrors does not reach it, a registry mirror of the Docker daemon does)"
 }
 
+# An AuraOS from before the named installations (0.0.x, container aura-shell): what is true for it, in one place.
+LEGACY_ADVICE="This installer installs fresh only. Removing the container is not an upgrade: a new installation starts without your apps and data. The upgrade from 0.0.x is done with the migration tool (os/release/migrate-d121.mjs) and is not a self-service step yet: keep this installation as it is until the release notes give the steps"
+
 # ── 1. preflight ─────────────────────────────────────────────────────────────
 preflight() {
   say "AuraOS installer: preflight"
@@ -251,7 +254,7 @@ preflight() {
   fi
   ok "Docker daemon reachable"
   if docker container inspect aura-shell >/dev/null 2>&1; then
-    warn "an AuraOS shell (container aura-shell) already exists on this host: an install refuses until it is removed (this installer installs fresh; update an existing install from Settings or aura release)"
+    warn "an AuraOS shell (container aura-shell) already exists on this host: an install refuses. $LEGACY_ADVICE"
   elif [ -n "$(other_shells)" ]; then
     warn "an AuraOS installation (a shell labelled aura.kind=shell) already runs on this Docker daemon: an install refuses (several installations per daemon come with the beta, D121 D-14)"
   fi
@@ -422,9 +425,9 @@ fi
 # A fresh install only: replacing a running install is an update (or a deliberate removal), not this.
 # The pre-D121 shell is named aura-shell; a D121 one is found by its ownership label (never by a name).
 docker container inspect aura-shell >/dev/null 2>&1 \
-  && die 1 "an AuraOS shell (container aura-shell) already exists on this host: nothing was changed. Remove it first (docker rm -f aura-shell; its data volume stays), or update the existing install"
+  && die 1 "an AuraOS shell (container aura-shell) already exists on this host: nothing was changed. $LEGACY_ADVICE"
 [ -z "$(other_shells)" ] \
-  || die 1 "an AuraOS installation already runs on this Docker daemon (shell $(other_shells)): nothing was changed. One installation per daemon in the alpha (D121 D-14); update it, or remove it first"
+  || die 1 "an AuraOS installation already runs on this Docker daemon (shell $(other_shells)): nothing was changed. One installation per daemon in the alpha (D121 D-14). Update that one instead: Settings > About, or aura update where its version has that command. Removing it is not an update"
 
 # ── 2. config before any download or build (D94 §6.2) ───────────────────────
 mkdir -p "$STATE_DIR"; chmod 750 "$STATE_DIR"; hmount "$STATE_DIR"
