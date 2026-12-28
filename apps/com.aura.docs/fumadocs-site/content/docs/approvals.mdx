@@ -16,11 +16,13 @@ approval: it can only point back at the dialog.
 
 Every request first opens the **full blocking dialog**:
 
-- **Approve** wakes after a short delay (1.5 s) every time the dialog is shown, so a
-  click or an Enter that was meant for something else cannot approve it.
+- **Guards** start every time the dialog is shown, so a click or a key that was meant
+  for something else cannot decide it: for 3 s no deciding key acts (Enter outside the
+  feedback box, Esc, Space on a button), and for 1 s no click or tap on a button.
+  Typing into the feedback box, Tab and the arrows work at once.
 - **Deny** has the first focus. **Esc always means Deny.**
 - **Feedback for the requester (optional):** words typed here go back to the requester
-  with the denial, so an agent can change its plan. They grant nothing.
+  with Approve as well as Deny, so an agent can adjust its plan. They grant nothing.
 - **Deny and block this app** stops an app from asking again until you lift the block.
 - A request that needs a fresh confirmation asks for your password, in this dialog only.
 - A secret request (`credential.store`) asks for the secret, in this dialog only.
@@ -81,6 +83,8 @@ Outcomes are distinguishable: `approved`, `denied` (with the owner's feedback, i
   goes ahead at once.
 - Other outcomes print the same JSON line (`denied` with `feedback`, `expired`,
   `cancelled`) when stdout is not a terminal.
+- An approval with the owner's words prints them on stderr
+  (`Approved, with the owner's note: …`) before the command goes on.
 - On the host, `aura approve <id>` (and `--deny`) decides any pending or held request as
   the operator.
 
@@ -89,7 +93,7 @@ Outcomes are distinguishable: `approved`, `denied` (with the owner's feedback, i
 | Call | D102 behaviour |
 |---|---|
 | `approvals.wait(id, { returnOnHold: true })` | Returns `{ outcome: 'on_hold', heldUntil }` at once when the owner chose Later. Without it, it keeps waiting until decided (up to 24 h). |
-| `approvals.request` / `wait` | A denial returns `{ outcome: 'denied', feedback? }`. |
+| `approvals.request` / `wait` | A denial returns `{ outcome: 'denied', feedback? }`; `approvals.request` also returns the owner's `feedback` with an approval. |
 | `approvals.cancel(id)` | Withdraws a request your app no longer needs. |
 | `credentials.request(req, { returnOnHold })` | `{ ok: false, outcome, approvalId, feedback?, heldUntil? }`; asking again for the same name resumes the same request. |
 | `user.confirm` | `{ confirmed: false, feedback? }` when the owner denied with words. |
@@ -105,7 +109,7 @@ goes straight to your vault on Approve; the app gets a handle, never the value.
 ## Under the hood
 
 - `POST /api/approvals/<id>/approve | deny | hold` — the owner, in the desktop (an
-  unlocked tab, never a token or an app); `deny` takes `{ feedback }`.
+  unlocked tab, never a token or an app); `approve` and `deny` take `{ feedback }`.
 - `POST /api/approvals/<id>/cancel` — the requester withdraws its own request.
 - `GET /api/approvals/<id>` — the requester reads `state`, `class`, `heldAt`,
   `expiresAt`, `feedback` (denied) and `cancelledBy` (cancelled).

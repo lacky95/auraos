@@ -492,6 +492,41 @@ test('guard shell.flight (target) → a take-off or a flight open needs the app\
   }
 });
 
+test('guard shell.overlays → creating, reading and removing overlays needs the owner\'s grant, in every mode; interactions are the desktop\'s (owner 2026-12-23)', async () => {
+  // com.acme.notes requests shell.overlays and holds the owner's grant; com.other.app only requests it; com.aura.console neither.
+  const ovlDeclared: Record<string, string[]> = { ...declared, 'com.acme.notes': ['shell.overlays'], 'com.other.app': ['shell.overlays'] };
+  const ovlAuthz = new Authorizer({
+    grants: { get: async (s: { kind: string; id: string }, p: string) => (s.kind === 'app' && s.id === 'com.acme.notes' && p === 'shell.overlays'
+      ? { subject: s, permission: p, scope: { kind: 'os' }, appScope: 'user', installationId: 'inst-1', grantedAt: 1, grantedBy: { kind: 'system' } }
+      : null) } as never,
+    declared: (id: string) => ovlDeclared[id],
+    appBinding: async (id: string) => ({ scope: scopes[id], installationId: scopes[id] ? 'inst-1' : null }),
+  });
+  const ogate = async (mode: string, principal: AccessPrincipal, call: Call): Promise<string> => {
+    const via: AccessVia = principal.kind === 'user' ? 'login-session' : 'instance-token';
+    const r = await accessGate(ctx(call), { ...deps(mode, { principal, via }), authorizer: ovlAuthz });
+    if (!r.refused) return 'pass';
+    return `${r.refused.status} ${(await r.refused.json() as { error: string }).error}`;
+  };
+  const create = { method: 'POST', path: '/api/overlays', route: '/api/overlays', params: {}, body: { type: 'popover' } };
+  const list = { method: 'GET', path: '/api/overlays', route: '/api/overlays', params: {} };
+  const patch = { method: 'PATCH', path: '/api/overlays/ovl_1', route: '/api/overlays/[id]', params: { id: 'ovl_1' }, body: {} };
+  const stream = { method: 'GET', path: '/api/overlays/stream', route: '/api/overlays/stream', params: {} };
+  const interact = { method: 'POST', path: '/api/overlays/ovl_1/interact', route: '/api/overlays/[id]/interact', params: { id: 'ovl_1' }, body: { kind: 'button', id: 'next' } };
+  for (const mode of MODES) {
+    for (const call of [create, list, patch, stream]) {
+      assert.equal(await ogate(mode, inst('com.acme.notes'), call), 'pass', `${mode} granted ${call.method} ${call.route}`);
+      assert.equal(await ogate(mode, inst('com.other.app'), call), '403 access-denied', `${mode} requested only: ${call.method} ${call.route}`);
+      assert.equal(await ogate(mode, inst('com.aura.console'), call), '403 access-denied', `${mode} undeclared: ${call.method} ${call.route}`);
+    }
+    // The desktop reads and dismisses what it draws; the handler refuses it a create (no instance).
+    assert.equal(await ogate(mode, owner, list), 'pass', `${mode} the desktop lists`);
+    // Interactions come from the desktop only, never from an app (not even the granted owner of the overlay).
+    assert.equal(await ogate(mode, owner, interact), 'pass', `${mode} the desktop reports an interaction`);
+    assert.equal(await ogate(mode, inst('com.acme.notes'), interact), '403 access-denied', `${mode} an app cannot report interactions`);
+  }
+});
+
 test('guard Referer trust (kv) → the KV checks apply to verified app callers in every mode; anyone else is the old `system`', async () => {
   const kv = (p: string, method = 'GET') => ({ method, path: `/api/kv/${p}`, route: '/api/kv/[...path]', params: { path: p }, ...(method === 'PUT' ? { body: { value: 1 } } : {}) });
   for (const mode of NON_ENFORCE) {

@@ -92,6 +92,7 @@ export function installRisks(binding: InstallBinding, diff: PermissionDiff): App
     else if (p === 'sidecars.mounts') add(`Permission: ${p}`, 'Its sidecars may get other apps\' files mounted at runtime.', permAdded(p));
     else if (p === 'apps.port') add(`Permission: ${p}`, 'It may pull other apps\' ports onto its loopback and publish its own ports on the host.', permAdded(p));
     else if (p === 'shell.flight') add(`Permission: ${p}`, 'It may open floating windows (flights) above every workspace (once you grant it).', permAdded(p));
+    else if (p === 'shell.overlays') add(`Permission: ${p}`, 'It may draw hints and highlights over the desktop, marked with its name, below every AuraOS dialog (once you grant it).', permAdded(p));
   }
   if ((binding.context ?? []).length) {
     const added = newInstall ? binding.context : (diff.contextAdded ?? []);

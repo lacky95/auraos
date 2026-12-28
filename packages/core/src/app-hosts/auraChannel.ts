@@ -163,6 +163,13 @@ export const AURA_CHANNEL_MESSAGES = {
   'aura.flight.closing': TO_APP,
   'aura.flight.action': TO_APP,
 
+  // App overlays (owner, 2026-12-23: the Shell Overlay API). Only an overlay's
+  // own frame may send them (shell auraChannelShell.ts OVERLAY_FRAME_ONLY);
+  // the shell names the overlay from the frame, never from the payload.
+  'aura.overlay.resize': TO_SHELL,
+  'aura.overlay.close': TO_SHELL,
+  'aura.overlay.action': TO_SHELL,
+
   // Terminal embed
   'aura.terminal.ready': FROM_EMBEDDED,
   'aura.terminal.locked': FROM_EMBEDDED,
