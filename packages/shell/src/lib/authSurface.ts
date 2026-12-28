@@ -21,6 +21,7 @@ import type {
 import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import { authenticate } from './auth.js';
 import type { CallerPrincipal } from './access/identify.js';
+import { hostCommand } from './hostCommand.js';
 import { isTrustedProxy } from '../../server/host-policy.mjs';
 import { membersAllowed } from '../../server/access-mode.mjs';
 
@@ -44,12 +45,16 @@ type AuditActor =
 /** D38: a desktop notice for each use of a host code. Carries no secret. */
 export type AuthNotice = 'setup' | 'reset' | 'reset-sessions-kept';
 
-const RESET_HINT = 'If this was not you, reset the password from the host: docker exec -it aura-shell aura user reset-password <username>';
 const NOTICES: Record<AuthNotice, { title: string; text: string }> = {
-  setup: { title: 'AuraOS owner account created', text: `A one-time host code was used to create the owner account. ${RESET_HINT}` },
-  reset: { title: 'AuraOS owner password reset', text: `A one-time host code was used to reset the password, and all login sessions were signed out. ${RESET_HINT}` },
-  'reset-sessions-kept': { title: 'AuraOS owner password reset, sessions not revoked', text: `The password was reset, but existing login sessions could not be revoked. Run the reset again. ${RESET_HINT}` },
+  setup: { title: 'AuraOS owner account created', text: 'A one-time host code was used to create the owner account.' },
+  reset: { title: 'AuraOS owner password reset', text: 'A one-time host code was used to reset the password, and all login sessions were signed out.' },
+  'reset-sessions-kept': { title: 'AuraOS owner password reset, sessions not revoked', text: 'The password was reset, but existing login sessions could not be revoked. Run the reset again.' },
 };
+/** What the desktop notice says: what happened, and how to undo it from the host. */
+export const authNotice = (notice: AuthNotice): { title: string; text: string } => ({
+  title: NOTICES[notice].title,
+  text: `${NOTICES[notice].text} If this was not you, reset the password from the host: ${hostCommand('aura user reset-password <username>')}`,
+});
 
 export interface AuthAudit {
   record(entry: {
@@ -102,7 +107,7 @@ export function coreAuthServices(): AuthSurfaceServices | null {
     ...(svc.securityPolicy ? { securityPolicy: svc.securityPolicy } : {}),
     initializeRuntimeSettings: async () => { await core.getAppManager().lifecycle.initializeRuntimeSettingsOnce('setup'); },
     notify: (notice) => core.getNotificationService().create(
-      { type: 'simple', ...NOTICES[notice] } as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0],
+      { type: 'simple', ...authNotice(notice) } as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0],
       core.SYSTEM_CALLER,
     ),
   };

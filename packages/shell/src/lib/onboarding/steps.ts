@@ -71,14 +71,14 @@ export interface SetupHeadline {
   priority: 'medium' | 'urgent';
 }
 
-/** Title, text and priority of the setup card for these steps. */
-export function setupHeadline(steps: SetupStep[], opts: { firstBoot: boolean; settled: boolean }): SetupHeadline {
+/** Title, text and priority of the setup card for these steps; `logs`: the host command that shows the shell's log. */
+export function setupHeadline(steps: SetupStep[], opts: { firstBoot: boolean; settled: boolean; logs: string }): SetupHeadline {
   const failed = failedSteps(steps);
   if (failed.length) {
     return {
       phase: 'failed',
       title: 'AuraOS setup needs attention',
-      text: `${failed.map((s) => s.label).join(', ')} failed. Retry, or see the shell log (\`docker logs aura-shell\`). Image build log: /api/admin/first-boot?log=1`,
+      text: `${failed.map((s) => s.label).join(', ')} failed. Retry, or see the shell log (\`${opts.logs}\`). Image build log: /api/admin/first-boot?log=1`,
       priority: 'urgent',
     };
   }

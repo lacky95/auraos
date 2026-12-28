@@ -11,7 +11,7 @@ import { ownerAction } from '../../../../lib/approvals/admin.ts';
  * The config, its render, the certificates, the D64 `infra-*` switches, the credential refs
  * (names only) and, unless `offline=1`, the proxy and every configured endpoint, through the
  * shell's own proxy and CA. Categories and plain words only, never a value. Read-only (a GET: no write, no approval record for the operator; `offline=1` sends nothing off the
- * host); an owner view (the operator from the host: `docker exec aura-shell aura admin infra doctor`).
+ * host); an owner view (the operator from the host: `aura exec master -- aura admin infra doctor`).
  */
 export const GET: APIRoute = async (ctx) => {
   const offline = ctx.url.searchParams.get('offline') === '1';

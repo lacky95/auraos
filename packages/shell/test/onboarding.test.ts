@@ -116,18 +116,21 @@ test('the cards are valid notifications for core’s schema', () => {
   }));
 });
 
+const LOGS = 'docker logs aura-6cd3d3e7-shell';
+
 test('setup card: medium priority while running, urgent only when the app image fails', () => {
   const running = [step({ id: 'image', status: 'running', progress: 0.5 }), step({ id: 'sdk', status: 'pending', optional: true })];
-  const h = setupHeadline(running, { firstBoot: true, settled: false });
+  const h = setupHeadline(running, { firstBoot: true, settled: false, logs: LOGS });
   assert.equal(h.phase, 'running');
   assert.equal(h.priority, 'medium');
-  assert.match(setupHeadline(running, { firstBoot: false, settled: false }).text, /rebuilding the image/);
+  assert.match(setupHeadline(running, { firstBoot: false, settled: false, logs: LOGS }).text, /rebuilding the image/);
 
   const imageFailed = [step({ id: 'image', label: 'App image', status: 'failed' })];
-  const f = setupHeadline(imageFailed, { firstBoot: true, settled: false });
+  const f = setupHeadline(imageFailed, { firstBoot: true, settled: false, logs: LOGS });
   assert.equal(f.phase, 'failed');
   assert.equal(f.priority, 'urgent');
   assert.match(f.text, /App image failed/);
+  assert.ok(f.text.includes(`\`${LOGS}\``), 'the log command it was given');
 });
 
 test('setup card: failed optional steps (SDK, docs) still end in "ready", with a warning', () => {
@@ -137,9 +140,9 @@ test('setup card: failed optional steps (SDK, docs) still end in "ready", with a
     step({ id: 'docs', label: 'Aura Docs', status: 'warn', optional: true }),
   ];
   assert.ok(steps.every(isSettled));
-  const h = setupHeadline(steps, { firstBoot: true, settled: true });
+  const h = setupHeadline(steps, { firstBoot: true, settled: true, logs: LOGS });
   assert.equal(h.phase, 'ready');
   assert.equal(h.priority, 'medium');
   assert.match(h.text, /App registry and SDK, Aura Docs/);
-  assert.equal(setupHeadline([step({ id: 'image', status: 'done' })], { firstBoot: true, settled: true }).text, 'Setup is finished.');
+  assert.equal(setupHeadline([step({ id: 'image', status: 'done' })], { firstBoot: true, settled: true, logs: LOGS }).text, 'Setup is finished.');
 });

@@ -1,20 +1,24 @@
 ---
+import * as core from '@aura/core';
 import AuthLayout from '../layouts/AuthLayout.astro';
 import { authPageHeaders } from '../lib/authSurface.js';
 
 const gate = authPageHeaders();
 for (const [name, value] of Object.entries(gate.headers)) Astro.response.headers.set(name, value);
+// No scope: this page needs no login, and the container's name comes from the systemId, which no public answer carries.
+const setupCommand = core.hostShellCommand('aura setup-code');
+const resetCommand = core.hostShellCommand('aura user reset-password <username>');
 ---
 <AuthLayout title="Set up" nonce={gate.nonce}>
   <div id="intro-setup">
     <h1>Create the owner account</h1>
     <p>On the server running AuraOS, create a one-time code. It works once and expires after 10 minutes.</p>
-    <p><code>docker exec -it aura-shell aura setup-code</code></p>
+    <p><code>{setupCommand}</code></p>
   </div>
   <div id="intro-reset" hidden>
     <h1>Reset your password</h1>
     <p>On the server running AuraOS, create a one-time reset code. Resetting signs that account out in every browser.</p>
-    <p><code>docker exec -it aura-shell aura user reset-password &lt;username&gt;</code></p>
+    <p><code>{resetCommand}</code></p>
   </div>
   <form id="setup" method="post" novalidate>
     <label>One-time code <input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required /></label>

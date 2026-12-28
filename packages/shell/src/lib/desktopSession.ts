@@ -8,7 +8,7 @@
  *
  *   • Auto-save — every activity open / close / navigate / state save and
  *     instance change rewrites the snapshot (debounced), so a crash or a bare
- *     `docker restart aura-shell` loses at most a second.
+ *     `docker restart` of the shell loses at most a second.
  *   • Freeze — a planned restart (POST /api/admin/restart) flushes and then
  *     freezes the snapshot: the shutdown itself (instances stopping, activities
  *     purged) must not overwrite what is to be restored.

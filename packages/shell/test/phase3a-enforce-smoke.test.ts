@@ -156,7 +156,7 @@ async function middleware(c: Call): Promise<string> {
 
 const desktop = { cookie: 'sess=ok', origin: 'http://127.0.0.1:3000' };
 const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
-/** `docker exec aura-shell aura …`: a fresh one-time ticket for exactly this request (aura-cli lib/identity.ts). */
+/** The host operator's `aura …` in the shell container: a fresh one-time ticket for exactly this request (aura-cli lib/identity.ts). */
 const operator = (method: string, path: string) => ({
   'x-aura-operator': createSetupTicket(dataDir, { purpose: 'operator', subject: operatorRequestSubject(method, path) }).code,
 });
