@@ -42,6 +42,42 @@ Terminal sessions end. App data is kept, and the host is not rebooted.
   standard port, which becomes `https`. A user name or token in it is left out.
   With no remote, an `http` address or a directory of the host, the switch is
   refused before anything stops.
+- Then choose a release line once: `aura update --line <name>`
+  ([release lines](/docs/updates-and-rollback#release-lines)). Until then `aura update`
+  answers `no-line`.
+
+### Back to Developer Mode after converting
+
+A release has no checkout, so the way back starts on the host and takes two
+steps:
+
+```bash
+cd auraos                 # your checkout
+docker compose up -d      # 1. AuraOS runs from the checkout again
+docker exec -it aura-<scope>-shell aura mode developer   # 2. Developer Mode on
+```
+
+Step 1 keeps your data, users and apps, but the recorded mode stays `normal`:
+only you turn Developer Mode on. Do step 2 right after it, as shown or in
+Settings → System ([find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)).
+System apps that kept running use the release's code until you restart them.
+
+Until step 2, and whenever Developer Mode is off in the checkout, `aura update`,
+`aura release` and system patches refuse and name this step: they need an AuraOS
+that runs from a release. If AuraOS does not run at all, start it with
+`docker compose up -d` in the checkout, not with `release-ctl.sh`: that would start
+the old release, which can be older than your data.
+
+Before step 1, bring the checkout to the version AuraOS runs (`aura status`
+shows it) or a newer one. Older code must not start on newer data, and
+`docker compose` does not check that.
+
+In this version you can convert only once: a second `aura mode normal --convert` is
+refused before it asks for your password, because the record of the first release
+stays in the data volume. Keep running AuraOS from the checkout and update it in
+Settings → About.
+
+### Turning it off without converting
 
 Turning Developer Mode off **without** converting (Settings → System → TURN
 OFF, or `aura mode normal`) keeps the same guarantee in this checkout install.

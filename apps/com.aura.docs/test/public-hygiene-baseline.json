@@ -1,9 +1,6 @@
 {
   "note": "Public-hygiene debt per docs page and rule (scripts/public-hygiene.mjs). It only shrinks: `node scripts/public-hygiene.mjs --update` after removing hits.",
   "pages": {
-    "alpha/release-notes.mdx": {
-      "phase-label": 5
-    },
     "alpha/security-model.mdx": {
       "decision-id": 3,
       "planned-wording": 1
@@ -16,9 +13,6 @@
     },
     "deep-dive/content-providers-and-intents.mdx": {
       "planned-wording": 1
-    },
-    "developer-mode.mdx": {
-      "phase-label": 2
     },
     "infrastructure-configuration.mdx": {
       "private-ref": 2

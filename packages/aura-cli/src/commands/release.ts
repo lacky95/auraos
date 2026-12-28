@@ -73,7 +73,12 @@ const errText = (err: unknown): string => {
 
 async function status(): Promise<void> {
   const s = await api.get<Status>('/api/admin/release');
-  if (s.mode === 'developer' && !s.pointer) { console.log(`mode:      ${color.yellow('developer')}\n${color.dim(s.message ?? '')}`); return; }
+  // Not run from a release (Developer Mode, or the checkout started again after one): the shell says what to do instead.
+  if (s.message && !s.pointer) {
+    console.log(`mode:      ${color.yellow(s.mode)}\n${color.dim(s.message)}`);
+    if (s.held?.abandoned) console.log(color.red('held:      changes are held since an interrupted activation: run `aura release accept` to keep the data as it is now'));
+    return;
+  }
   console.log(`channel:   ${s.channel}${s.channel === 'main' ? color.yellow(' (unsigned)') : ''}  security updates: ${s.securityPolicy}`);
   if (s.pointer?.line) console.log(`line:      ${s.pointer.line}`);
   line('current:   ', s.current);

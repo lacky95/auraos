@@ -7,7 +7,7 @@
 //   node tools/run-tests.mjs --only=shell
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as core from '@aura/core';
@@ -545,8 +545,14 @@ test('D117.9 deployment probes: the Normal layout\'s compose.env first, else the
   writeFileSync(join(data, 'aura', 'release', 'compose.env'), 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=false\n');
   // Left behind by a switch to Normal that was undone (no pointer): the Developer layout still runs, its .env counts.
   assert.deepEqual(await deploymentProbes({ dataDir: data, workspace: ws, env: {} }), dev);
+  // The checkout started again after a switch to Normal: the pointer stays too, and the checkout's .env still counts.
   writeFileSync(join(data, 'aura', 'release', 'pointer.json'), '{"v":1,"current":"x"}');
-  const normal = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
+  assert.deepEqual(await deploymentProbes({ dataDir: data, workspace: ws, env: {} }), dev);
+  // The Normal layout: the workspace is a link to a complete release (os/release-entry.sh).
+  mkdirSync(join(data, 'releases', 'x'), { recursive: true });
+  writeFileSync(join(data, 'releases', 'x', '.complete'), 'x\n');
+  symlinkSync(join(data, 'releases', 'x'), join(data, 'workspace'));
+  const normal = await deploymentProbes({ dataDir: data, workspace: join(data, 'workspace'), env: {} });
   assert.deepEqual([normal['deploy.port-binding'], normal['deploy.shell-hardening'], normal['deploy.compose-files']], ['loopback', 'hardened', []]);
   const shown = core.resolveSecurityOptions({}, {}, () => null, { probes: dev });
   assert.equal(shown.find((o) => o.id === 'deploy.port-binding')!.weakened, true);

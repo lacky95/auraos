@@ -54,7 +54,7 @@ function deps(o: { mode?: 'developer' | 'normal'; who?: P } = {}) {
   const mounts = new Map<string, core.AuraMount[]>();
   const who = () => o.who ?? TERMINAL;
   const d: SystemPatchDeps = {
-    dataDir: data, auraRoot: '/workspace', mode: () => o.mode ?? 'normal',
+    dataDir: data, auraRoot: join(data, 'releases', RID), mode: () => o.mode ?? 'normal',
     authenticate: async () => who(),
     owner: { approvals: {} as never, authenticate: async () => who(), shellOwner: async () => ({ identity: {} }) },
     engine: core.systemPatches,

@@ -8,14 +8,15 @@ import Icon from '../components/Icon.astro';
  * Developer Mode: AuraOS runs from its /workspace checkout and the owner
  * develops it (`aura dev rebuild|restart`, `aura mount workspace` in the
  * System Terminal). Turning it on asks for the owner's password in AuraOS's
- * own dialog (over plain HTTP the host operator confirms it: `aura approve`).
+ * own dialog (over plain HTTP with fresh-auth-require-https on, the host operator confirms it: `aura approve`).
  * Turning it off runs the clean-tree flow: when /workspace differs from the
  * release, this page lists what differs and recommends, in order, to clean
  * up, to save the changes as patch files, or (the owner's explicit choice)
  * the automatic clean-up to a dev/<date> branch.
  *
- * Normal mode is recorded and shown, not enforced: AuraOS keeps running from
- * /workspace until Phase 6. Every call goes to the shell's
+ * Normal mode: a release install runs the read-only release; a checkout install
+ * keeps running from /workspace, with the system code read-only for apps (the
+ * convert to a release is `aura mode normal --convert`). Every call goes to the shell's
  * /api/admin/system-mode through the gateway as the owner acting through
  * Settings (D45); a change opens the Shell's approval dialog.
  */
@@ -74,11 +75,13 @@ import Icon from '../components/Icon.astro';
         In Developer Mode AuraOS runs from its <code>/workspace</code> checkout and you develop it: <code>aura dev rebuild</code>
         and <code>aura dev restart</code>, and <code>aura mount workspace</code> in the System Terminal mounts the source
         writable there. The desktop shows a "Developer mode" indicator while it is on. Turning it on asks for your
-        password in AuraOS's own dialog (over plain HTTP: <code>aura approve</code> on the host).
+        password in AuraOS's own dialog. If "Require HTTPS for password confirmations" is on and you use plain HTTP,
+        confirm it with <code>aura approve</code> on the host instead.
       </p>
       <p class="sys-note">
-        Normal mode is recorded and shown, but not enforced yet: AuraOS keeps running from <code>/workspace</code> until
-        Phase 6 ships the locked release.
+        What Normal mode means depends on the installation. Installed as a release, AuraOS runs from that release and its
+        system code is read-only. Installed from a checkout, AuraOS keeps running from <code>/workspace</code>, and apps get
+        the system code read-only; <code>aura mode normal --convert</code> switches such an installation to a release.
       </p>
     </section>
 

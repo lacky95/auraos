@@ -30,6 +30,7 @@ import type { CallerPrincipal } from './access/identify.ts';
 import { auditOwner, ownerAction, type OwnerActionDeps, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
 import { failureResponse } from './appResponse.js';
+import { backOnCheckout } from './release/releaseAdmin.ts';
 
 type SP = typeof core.systemPatches;
 type RouteCtx = Pick<APIContext, 'request' | 'cookies'> & { clientAddress?: string };
@@ -84,7 +85,9 @@ export interface SystemPatchDeps {
 
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(f, 'utf8')) as T; } catch { return null; } };
 
-export function currentRelease(dataDir: string): ReleaseInfo | null {
+/** The release this shell runs from: null on a checkout, also when a release ran there before and left its pointer. */
+export function currentRelease(dataDir: string, auraRoot: string): ReleaseInfo | null {
+  if (!core.runningRelease(auraRoot)) return null;
   const p = readJson<{ current?: string }>(join(dataDir, POINTER));
   if (!p?.current || !RELEASE_ID_RE.test(p.current)) return null;
   const dir = join(dataDir, 'releases', p.current);
@@ -102,7 +105,10 @@ const newJobId = (): string => new Date().toISOString().replace(/[:.]/g, '-');
 /** Whether system patches can run here (a Normal-mode install running from a release). */
 export function availability(deps: SystemPatchDeps): { ok: true; release: ReleaseInfo } | { ok: false; status: number; error: string; message: string } {
   if (deps.mode() === 'developer') return { ok: false, status: 409, error: 'developer-mode', message: DEVELOPER_MODE_ANSWER };
-  const release = currentRelease(deps.dataDir);
+  const release = currentRelease(deps.dataDir, deps.auraRoot);
+  if (!release && !core.runningRelease(deps.auraRoot) && existsSync(join(deps.dataDir, POINTER))) {
+    return { ok: false, status: 409, error: 'no-release', message: backOnCheckout() };
+  }
   if (!release) {
     return { ok: false, status: 409, error: 'no-release', message: 'This install does not run from a release (the Phase 6 Normal layout): system patches need one (D68).' };
   }

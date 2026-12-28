@@ -1,26 +1,20 @@
 ---
 title: Alpha release notes
-description: "DRAFT. The first AuraOS alpha: what is in it, how to upgrade, and its known limitations. Filled in at the alpha release gate."
-status: internal-draft
+description: "AuraOS 0.1.0-alpha.rc.10: what is in it, what to know before you upgrade, and its known limitations."
+status: alpha
+verified: "0.1.0-alpha.rc.10 @ d101cad2"
 ---
-
-<Callout type="warn">
-**Draft.** This page is a skeleton, filled in at the alpha release gate from
-the release's own validation report. Nothing here is a statement about a
-released version yet. Items marked *(verify at the gate)* are not confirmed.
-</Callout>
 
 ## Version
 
-- **Version:** `0.1.0-alpha.1` *(verify at the gate)*, a **signed** alpha
-  release. Maturity (alpha, beta, stable) is a label on the signed release;
-  every channel is signed the same way.
-- **Released:** *(date at the gate)*
-- **Release commit:** *(the exact commit the release validation ran on)*
+`0.1.0-alpha.rc.10`, a release candidate of the first AuraOS alpha, in the
+release line `rc10`.
+
+Every signed release is signed the same way; its maturity (alpha, beta, stable)
+is a label on it. The channel `main` is different: it is unsigned, and AuraOS
+does not check a signature there.
 
 ## What is in the alpha
-
-*(One line each, from the release's train notes.)*
 
 - Apps in their own sandboxes and on their own origins, with the
   [app contract](/docs/app-contract) and the
@@ -31,42 +25,113 @@ released version yet. Items marked *(verify at the gate)* are not confirmed.
   activations ([Approvals](/docs/approvals)).
 - App setup and operating profiles ([App setup and profiles](/docs/app-setup-and-profiles)).
 - Errors that say what is missing and the fix ([Errors by code](/docs/reference/errors)).
-- Releases, updates and rollback; Normal and Developer Mode *(the release
-  pages land with their train: link them here)*.
+- Releases, updates and rollback ([Updates and rollback](/docs/updates-and-rollback)),
+  in Normal and [Developer Mode](/docs/developer-mode).
+- **Release lines and `aura update`.** A signed release belongs to a line, and
+  an installation stays in its line until you choose another:
+
+  | Command | What it does |
+  |---|---|
+  | `aura update` | updates to the newest version your line announces |
+  | `aura update --list` | shows every line and what is available; changes nothing |
+  | `aura update --line <name>` | switches to another line; asks for your password |
+  | `aura update --list -o json` | the same list for scripts and agents |
+
+  They need a source with signed release lines. Without one, `aura update`
+  changes nothing and says why.
 
 ## Upgrading
 
-- **Oldest version that can be moved:** the migration tool accepts 0.0.70 and
-  later *(verify at the gate: the release's upgrade floor)*. An older
-  installation has to get to 0.0.70 or later first; the steps for that are not
-  published yet. This is a transitional rule for the first alpha; from the
-  first public alpha on an explicit upgrade compatibility policy applies.
-- **From 0.0.x there is no self-service upgrade yet.** The alpha uses new names
-  and settings for its containers, volumes and network, so an existing
-  installation has to be moved with the migration tool that comes with the
-  release (`os/release/migrate-d121.mjs`). Its steps for owners are not
-  published yet. Until they are, keep your installation as it is.
+- **From 0.0.x there is no self-service upgrade in this version.** The alpha
+  uses new names and settings for its containers, volumes and network, so an
+  existing installation has to be moved with a migration tool. The tool comes
+  with the release and accepts 0.0.70 and later, but there are no steps for
+  owners. Keep your installation as it is.
 - **On 0.0.x, do not press Settings → About → Update to get the alpha.** It
-  does not lead there. *(Verify this whole point at the gate, on a real 0.0.72
-  installation: so far it is read from the old updater's code only.)*
-  The old updater does not know the new settings, so Docker Compose should
-  refuse the new version, and the updater should then restore the previous
-  one. If that restore fails, AuraOS may stay off and the updater asks for
-  manual attention. Pressing it again should end the same way.
+  does not lead there. The old updater does not know the new settings, so
+  Docker Compose should refuse the new version and the updater should restore
+  the previous one. If that fails, AuraOS may stay off. This comes from reading
+  the old updater's code; it was not tried on a real installation.
 - **Removing the `aura-shell` container and installing again is not an
   upgrade:** the new installation starts without your apps and data. The
   installer refuses while that container exists.
-- **Before you upgrade:** *(backup step, with the published steps)*
-- **After you upgrade:** *(restart steps, if any; verify at the gate)*
-- **Rollback:** *(how to return to the old installation, and until when; with
-  the published steps)*
+- **From an earlier 0.1 build: restart your apps before you update to this
+  version.** The earlier build removes old releases without checking whether an
+  app still runs from one. From this version on, a release in use stays.
+
+What changes at the first start:
+
+- **Grants of `terminal.agent.transcript.read` are removed.** The feature they
+  allowed no longer exists. The audit log records each one.
+- **Flights (floating windows) need your grant, `shell.flight`.** Apps that are
+  installed at the first start and ask for it get it once, without a dialog; the
+  audit log records it. For an app you install later, you decide.
 
 ## Known limitations
 
-From the known-failures record of the release validation and the trains'
-acknowledged limits *(each train updates this list: drop what is fixed, add
-what is new; re-read at the gate)*:
+### Updates and release lines
 
+- **After switching from Developer to Normal, choose a release line once:**
+  `aura update --line <name>`. Until then `aura update` answers `no-line`.
+- **If AuraOS then already runs the newest version of that line,** the command
+  says "up to date" and does not save the line. Build and activate the signed
+  release of the same version instead: `aura release build v<version>`, then
+  `aura release activate <id>`. Or wait for the line's next version.
+- **The switch to Normal needs a Git remote with an `https` address,** or `ssh`
+  on the standard port. With no remote, an `http` address or a local directory
+  it is refused.
+- **The switch to Normal works once.** After going
+  [back to Developer Mode](/docs/developer-mode#back-to-developer-mode-after-converting),
+  a second conversion is refused. AuraOS then stays on the checkout and updates in
+  Settings → About.
+- **Failed switches leave files behind in Developer Mode.** A release that was
+  built but never started stays on disk. The first update after a successful
+  switch removes it; if no switch ever succeeds, you have to remove it by hand.
+- **After an update was cut off hard** (its updater was killed, or the host
+  restarted), a new update is refused for up to 5 minutes with "already running".
+  Wait, then start it again.
+- **An ended line** updates to its final version and no further. No other
+  installation can switch to it.
+- **`aura release build <tag>` followed by `aura release activate` is your exact
+  choice** and is not held to your release line.
+- **A source can hide the end of a line.** If it holds back newer signed line
+  files, an installation that never saw them cannot tell.
+- **A damaged `/data/aura/release/lines.json`** stops updates in release lines.
+  Repairing it needs access to the host.
+
+### The migration tool for 0.0.x
+
+- An app that had two instances for one user comes back with one, and the
+  report keeps saying "1 of 2 running".
+- While apps are being rebuilt, the report can say that an app is not running.
+  Run the report again later.
+- A plan saved by an older build can lose the recorded network address and PRoot
+  setting. Make a new plan.
+- `release-ctl.sh rollback` is not the way back to the old installation;
+  `release-ctl.sh migrate-d121 <id> rollback` is, until you accept the result.
+
+### Apps and patches
+
+- **Many patches block AuraOS.** While it checks a patch series, AuraOS answers
+  nothing else: in one measurement about 3 seconds for 50 patches and 26 seconds
+  for 400.
+- **An app's own `patches/*.patch` files can't be changed by a patch.** The patch
+  is refused, because AuraOS keeps its own series under that name. This affects
+  apps that use pnpm or patch-package patches.
+- **Patch file names with control characters or line breaks are refused.** Rename
+  the file.
+- **Copying an app folder that something else can write to is not safe against
+  changes during the copy.** This affects publishing, cloning, previewing and
+  installing from a local path. Code already running in that app or Terminal
+  could swap a file for a link at that moment and get a file copied that it
+  can't read itself. Stop the app first if you don't trust it.
+- **Publishing while the store refreshes** can show the older version again for
+  about a minute.
+
+### General
+
+- **Plain HTTP by default.** For access from other devices set up HTTPS
+  ([Reaching AuraOS](/docs/reaching-auraos)).
 - **PRoot runtime:** `aura jump`, closed installs and cross-app mounts are
   refused there with `capability-missing` (by design: PRoot can't enforce
   them). Use the container runtime.
@@ -83,17 +148,11 @@ what is new; re-read at the gate)*:
 - **Exit code `5`** means "not approved" for most CLI commands but "invalid
   input" for `aura app setup|config|profile`
   ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).
-- **`apps.embed`, known limits until R3** (owner-acknowledged limits, not
-  waivers):
+- **`apps.embed`:**
   1. When two apps embed the same target, the most recent one's grant applies.
      Revoking one breaks the other's open frame until it asks again.
   2. After a revoke, your own window of the target is refused for up to 12 h,
      or until you sign out.
-
-  Both are fixed by the R3 embed label: one origin per consumer and target.
-- **Fresh install before R1.1:** a fresh install needs
-  `aura admin homes ownership --dry-run`, then `--apply <digest>`, before your
-  Terminal starts. R1.1 provisions fresh homes correctly.
 - **Uninstalling an app detaches its mounts.** Uninstalling or deleting an app
   detaches it from every app that had it mounted and forgets those mounts:
   reinstalling it does not bring them back (mount it again with
@@ -102,13 +161,6 @@ what is new; re-read at the gate)*:
   the shell is up: it detaches every cross-app mount and checks none remains.
   It covers only the mounts AuraOS makes under its mount roots, so check for
   any mount under the data volume yourself before removing the volume.
-- *(Each accepted `blocks: release` row of the known-failures record, in user
-  terms, with its workaround.)*
-
-## Security fixes in this release
-
-*(The resolved critical fixes the rollback target must not predate, and every
-later security hotfix, each with one line on what it closed.)*
 
 ## Not in the alpha
 

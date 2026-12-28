@@ -165,11 +165,12 @@ These are planned for the beta. Until then, treat them as not provided:
 - **Security policy profiles** (presets over the security options) come after
   the beta.
 - **Not every rule refuses yet.** A permission outside the enforced set is
-  still auto-granted with a warning, and the route access manifest refuses
-  server-side calls only when the security option `access-enforce` is
-  `enforce`: the default of a new installation; an upgraded installation keeps
-  its mode, `report` unless you set it (calls through the App Host gateway are
-  enforced in every mode).
+  still auto-granted with a warning. What the route access manifest denies is
+  refused while the security option `access-enforce` is `enforce`. That is the
+  default, on a new installation and after an upgrade. Only you, the owner, can
+  choose `report` or `off`; the host variable `AURA_ACCESS_ENFORCE` can only make
+  it stricter, and a file `/data/aura/access-enforce` from an earlier build is
+  ignored. Calls through the App Host gateway are enforced in every mode.
   `aura admin security` shows the value on your system
   ([Permissions reference](/docs/reference/permissions#manifest-permissions),
   [Access enforcement modes](/docs/core-concepts#access-enforcement-modes),

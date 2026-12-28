@@ -288,6 +288,10 @@ test('Developer -> Normal: refused on a release or a dirty tree; the password, t
   assert.equal(dev.asked[0]!.level, 'fresh');
   assert.deepEqual(dev.asked[0]!.payload, { op: 'system-mode.convert', head: 'h'.repeat(40), composition: 'server' });
   assert.ok(dev.asked[0]!.details!.some((d) => d.startsWith('Updates come from https://git.example.invalid/x.git ')), 'the approval names where updates come from');
+  // The way back: the compose start alone leaves the recorded mode at normal (only the owner turns Developer Mode on).
+  const back = dev.asked[0]!.details!.filter((d) => d.includes('Going back to Developer Mode'));
+  assert.equal(back.length, 1);
+  assert.match(back[0]!, /two steps: docker compose up -d in the checkout on the host, then Developer Mode on \(Settings → System, or on the host: docker exec -it \S.* aura mode developer\)\.$/);
   assert.deepEqual(dev.restarts, [{ mode: 'to-normal', composition: 'server' }]);
   assert.equal(dev.audits[0]!.action, 'system-mode.convert');
 });
