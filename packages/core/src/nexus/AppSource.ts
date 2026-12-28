@@ -36,7 +36,6 @@ import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
 import { assertGitUrl, GIT_PROTOCOLS, gitEnv, withAuthorGit, type AuthorRepo } from '../patches/index.js';
-export { withoutCredentials } from '../patches/index.js';
 
 /** Marker written into every published bundle (git work tree and OCI tarball). */
 export const PUBLISH_MARKER = '.nexus-published.json';

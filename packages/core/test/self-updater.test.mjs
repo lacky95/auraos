@@ -192,8 +192,8 @@ test('releaseSourceUrl: the right address without user and token, or a refusal t
   assert.equal(anonymousFetchUrl('git@h.invalid:a/x.git'), 'https://h.invalid/a/x.git');
 });
 
-test('releaseSourceUrl: no form of an address lets a token through, neither recorded nor in the refusal', async () => {
-  const { releaseSourceUrl } = await import('../dist/updater/releaseSource.js');
+test('releaseSourceUrl: no form of an address lets a token through, neither recorded nor in the refusal, the update check or a status', async () => {
+  const { releaseSourceUrl, anonymousFetchUrl, shownRemote, unreachable } = await import('../dist/updater/releaseSource.js');
   const S = 'SECRET', H = 'h.invalid';
   const NO = null;
   // [remote, what is recorded; null: refused]
@@ -219,7 +219,21 @@ test('releaseSourceUrl: no form of an address lets a token through, neither reco
     const r = releaseSourceUrl(remote);
     assert.doesNotMatch(JSON.stringify(r), /secret/i, JSON.stringify(remote));
     assert.deepEqual(r.ok ? r.url : null, url, JSON.stringify(remote));
+    assert.doesNotMatch(shownRemote(remote), /secret/i, JSON.stringify(remote));
+    const fetchUrl = anonymousFetchUrl(remote);
+    const line = unreachable(fetchUrl, 'main', `Command failed: git fetch --quiet ${fetchUrl} main\nfatal: no route`);
+    assert.doesNotMatch(line, /secret/i, JSON.stringify(remote));
+    assert.match(line, /^Could not reach .+ \(main\): Command failed: git fetch --quiet .+ main$/s);
   }
+});
+
+test('shownRemote: what an address needs to be recognised stays', async () => {
+  const { shownRemote } = await import('../dist/updater/releaseSource.js');
+  for (const [url, shown] of [
+    ['https://user:tok@github.com/a/b.git', 'https://github.com/a/b.git'], ['https://h.invalid:8443/a/b.git', 'https://h.invalid:8443/a/b.git'],
+    ['git@github.com:o/r.git', 'git@github.com:o/r.git'], ['u:p@x@h.invalid:/o/r', 'h.invalid:/o/r'], ['ssh://git@h.invalid:2222/x', 'ssh://h.invalid:2222/x'],
+    ['/srv/a@b', '/srv/a@b'], ['https://u:12/p@h.invalid/x', 'an address that is not shown (it may hold a password)'],
+  ]) assert.equal(shownRemote(url), shown);
 });
 
 test('checkoutRemote: the tracked remote only when git lists it; the way out names the remote it is about', async () => {
