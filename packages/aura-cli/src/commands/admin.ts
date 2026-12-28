@@ -18,7 +18,7 @@ import { color, fail, info, ok, table, warn } from '../lib/format.js';
  * There is no admin login: the shared admin credential is gone. In the
  * System Terminal each call asks the owner, who approves it in the desktop
  * (one click; the password for privileged grants); the CLI waits and retries
- * (lib/client.ts). On the host (`docker exec -it aura-shell aura admin …`)
+ * (lib/client.ts). On the host (`aura admin …` in the shell container)
  * the operator acts directly. Every change is audited with the owner or the
  * operator who decided.
  */
@@ -573,7 +573,7 @@ interface InfraDoctorDto {
  * IC-7, O9). `doctor`: the infrastructure configuration checked against the
  * running system. Categories and plain words only, never
  * a value; exits 1 when a check fails. On the host:
- * `docker exec aura-shell aura admin infra doctor`.
+ * `aura exec master -- aura admin infra doctor`.
  */
 function registerAdminInfra(admin: Command): void {
   const infra = admin

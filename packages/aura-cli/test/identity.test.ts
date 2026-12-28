@@ -255,7 +255,7 @@ test('D50: an app refused on an owner route is told where it works', async () =>
   process.env['OS_API_BASE'] = shell.base;
   process.env['AURA_INSTANCE_TOKEN'] = 'inst-token';
   process.env['APP_INSTANCE_ID'] = 'com.example.counter-1';
-  await assert.rejects(api.get('/api/admin/audit'), /System Terminal.*docker exec -it aura-shell aura/s);
+  await assert.rejects(api.get('/api/admin/audit'), /System Terminal.*docker exec -it \$\(docker ps -q --filter label=aura\.kind=shell\) aura …/s);
 });
 
 test('credentialed requests never follow a redirect; anonymous ones still do', async () => {

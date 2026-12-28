@@ -95,7 +95,7 @@ On the OS path a volume lives in your app's own data dir:
 
 The last row is for migration: a service that the SDK's docker path ran
 before keeps its data when it moves to the OS path. Only a volume this
-installation owns is used (D121), in this order: the installation's scoped
+installation owns is used, in this order: the installation's scoped
 `aura-<scope>-aura-<appId>-<volume>` when its ownership labels verify; else
 the unscoped `aura-<appId>-<volume>` when it is labelled for this installation
 or recorded in its adopt claim; else, when neither name exists, the subpath
@@ -103,7 +103,7 @@ above. A volume of either name that is not verified as this installation's
 refuses the sidecar start (`runtime-ownership-ambiguous`, or
 `runtime-ownership-foreign` for another installation's): it is never mounted,
 and never silently replaced by an empty subpath. `aura runtime ownership`
-names it. The D121 migration claims a legacy `aura-<appId>-<volume>` that an
+names it. The migration to these names claims a legacy `aura-<appId>-<volume>` that an
 installed app's manifest declares and copies it, labelled, to the scoped name
 (the original stays untouched as the rollback point), so a migrated
 installation mounts the copy. An installation migrated before that, or a

@@ -22,6 +22,7 @@
  * feedback (owner, 2026-12-23) prints it on stderr before the command goes on.
  */
 import { APPROVAL_REFUSAL_TEXT } from '@aura/core';
+import { hostShellCommand } from '@aura/core/runtime-master';
 import type { Command } from 'commander';
 import { issueSetupCode } from './setup-ticket.js';
 import { shellFetch } from './identity.js';
@@ -353,7 +354,7 @@ export async function askOwner(
 ): Promise<{ approvalId: string } | { refused: string; outcome?: ApprovalOutcome; feedback?: string }> {
   const print = opts.print ?? ((line: string) => process.stderr.write(`${line}\n`));
   if (!asked.approvalId) {
-    if (asked.operatorOnly) return { refused: 'only the host operator can confirm this: run the same command on the host (docker exec -it aura-shell aura …)' };
+    if (asked.operatorOnly) return { refused: `only the host operator can confirm this: run the same command on the host (${hostShellCommand('aura …')})` };
     return { refused: asked.refused ? `no approval was offered: ${presentedRefusal(asked.refused)}` : 'no approval was offered for this request (it cannot be approved from here)' };
   }
   const id = asked.approvalId;
@@ -366,7 +367,7 @@ export async function askOwner(
     exitOnHold(id, { expiresAt: asked.expiresAt, ...(asked.display ? { display: asked.display } : {}) }, print);
   }
   if (asked.state !== 'approved') {
-    print(`Approve in the AuraOS desktop${asked.level === 'fresh' ? ' (with your password)' : ''}, or on the host: docker exec -it aura-shell aura approve ${id}. Waiting… (Ctrl-C withdraws the request)`);
+    print(`Approve in the AuraOS desktop${asked.level === 'fresh' ? ' (with your password)' : ''}, or on the host: ${hostShellCommand(`aura approve ${id}`)}. Waiting… (Ctrl-C withdraws the request)`);
   }
   const r = await (opts.wait ?? waitForApproval)(id, {
     onHold: (v) => print(`On hold in the AuraOS desktop until ${heldUntil(v)}. Still waiting; Ctrl-C withdraws it.`),

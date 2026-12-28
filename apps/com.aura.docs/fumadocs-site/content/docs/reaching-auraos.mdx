@@ -16,7 +16,9 @@ The installer asks who may reach port 3000 and defaults to this host only
 (`127.0.0.1`; an unattended install does not ask). Then only the machine itself
 and an SSH tunnel work. For a nip.io address, a raw IP or an edge on another
 machine, install with `install.sh --bind all` (or `--bind <address>` for one
-interface). The choice is recorded as `AURA_BIND`.
+interface). The choice is recorded as `AURA_BIND`. With Docker Engine older than
+28.0.0, other hosts on the same network segment can still reach a port published
+on `127.0.0.1` ([Docker's documentation](https://docs.docker.com/engine/network/port-publishing/)).
 </Callout>
 
 ## The ways in
@@ -157,8 +159,10 @@ host: an IP, a nip.io name and a custom domain each ask once. Moving from the
 raw IP's setup bar to the nip.io address, for example, means signing in again
 there. App windows need nothing extra: the desktop signs each App Host in.
 
-Agents' machine paths (the MCP URLs under `/api/proxy/<app>/…`) need no
-sign-in.
+Agents don't use the sign-in page. Their machine paths (the MCP URLs under
+`/api/proxy/<app>/…`) need the session credential instead:
+`Authorization: Bearer $AURA_INSTANCE_TOKEN`. A call without a credential is
+refused ([Interfaces](/docs/interfaces)).
 
 ## Raw IP
 

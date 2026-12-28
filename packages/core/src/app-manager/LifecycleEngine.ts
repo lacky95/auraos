@@ -30,7 +30,7 @@ import type { AppCatalogService, AppRegistry } from '../catalog/index.js';
 import { PortAllocator } from './PortAllocator.js';
 import { LifecycleStateMachine } from './LifecycleStateMachine.js';
 import { ProotRunner, killProcessGroup } from './ProotRunner.js';
-import { buildSpawnSpec, runnerContextOf, systemTreeRel } from '../runtimes/index.js';
+import { buildSpawnSpec, deriveScope, hostShellCommand, runnerContextOf, systemTreeRel } from '../runtimes/index.js';
 import { ContainerRunner } from './ContainerRunner.js';
 import {
   BASE_IMAGE, INSTANCE_LIB_DIR, clearBuildSnapshot, currentToolsMode, needsProvisioning, readLibMap, serveState, sweepBuildSnapshots, toolchainMirrorBin, type BaseImage, type BuildLifecycleSteps, type BuildService, type ProvisionResult,
@@ -65,6 +65,7 @@ import { defaultIdentityKeyFile } from '../auth/identityKey.js';
 import { HomeDeniedError, type HomeResolver, type ResolvedHome } from '../homes/types.js';
 import { kernelHomeResolver } from '../homes/index.js';
 import { isUserEnvironment, TERMINAL_APP_ID } from '../system/systemApps.js';
+import { localSystemId } from '../system/systemIdentity.js';
 import { requirePrivateHomeIsolation } from './privateHomeNetwork.js';
 import type { PrivateHomeSpawnPort } from '../setup/homeEnvironment.js';
 import { appGrantCounts, appJumpPermission, homeInheritSidecarPermission } from '../auth/index.js';
@@ -172,11 +173,11 @@ export function terminalRootTransitionOpen(
   return (io.read(file) ?? '').trim() === 'deploy';
 }
 
-/** Stream T: why the owner's Terminal does not start while its existing Private Home is root's, and what to run. */
-export function ownershipPendingMessage(appId: string): string {
+/** Stream T: why the owner's Terminal does not start while its existing Private Home is root's, and what to run (`scope`: this installation's). */
+export function ownershipPendingMessage(appId: string, scope?: string): string {
   return `${appId}: the owner's Private Home still belongs to root, so the owner's `
     + 'Terminal (uid 1000) can\'t start: run `aura admin homes ownership --dry-run`, then `--apply <digest>` '
-    + '(from the host: docker exec -it aura-shell aura admin homes ownership …). No root fallback (stream T).';
+    + `(from the host: ${hostShellCommand('aura admin homes ownership …', scope)}). No root fallback (stream T).`;
 }
 
 /**
@@ -1939,7 +1940,7 @@ export class LifecycleEngine {
       // @security-control terminal-root-transition
       const effective = sessionHostEffectiveIdentity(identity, home, () => terminalRootTransitionOpen(this.dataDir));
       if (!effective) {
-        throw new HomeDeniedError('ownership-pending', ownershipPendingMessage(appId));
+        throw new HomeDeniedError('ownership-pending', ownershipPendingMessage(appId, deriveScope(localSystemId(this.dataDir))));
       }
       if (effective !== identity) {
         console.warn(`[AppManager] ${instanceId}: deploy migration window: the owner's Private Home is still root's, `

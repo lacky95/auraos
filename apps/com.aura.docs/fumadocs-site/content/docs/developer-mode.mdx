@@ -25,7 +25,7 @@ Converting to the Normal layout (`aura mode normal --convert`) restarts AuraOS
 from the release. Every app and Terminal session that still runs with the
 checkout mounted (a Developer mount; a system app's source is even writable) is
 then restarted through its normal lifecycle with read-only release mounts.
-Terminal sessions end. App data is kept, and the host is not rebooted (D80).
+Terminal sessions end. App data is kept, and the host is not rebooted.
 
 - Before you turn Developer Mode on, and at the switch button while it is on,
   Settings → System lists what that switch restarts, computed from the apps
@@ -38,9 +38,8 @@ Terminal sessions end. App data is kept, and the host is not rebooted (D80).
   the error names the app and the command that fixes it.
 
 Turning Developer Mode off **without** converting (Settings → System → TURN
-OFF, or `aura mode normal`) keeps the same guarantee in this checkout install
-(owner decisions D80/D57 Option A, 2026-12-07). The install stays a checkout
-install: nothing is converted and your checkout is not changed. But Normal mode
+OFF, or `aura mode normal`) keeps the same guarantee in this checkout install.
+The install stays a checkout install: nothing is converted and your checkout is not changed. But Normal mode
 is never only recorded while an app keeps writable access to the code:
 
 - every app and Terminal session that runs with a **writable** checkout mount
@@ -57,24 +56,24 @@ is never only recorded while an app keeps writable access to the code:
   `mode-switch-unsafe` or `mode-switch-unverified`) says which app and what to
   do. Apps already restarted keep read-only code until their next start.
 
-**System read-only and app read-only are separate** (owner decision
-2026-12-08). The system mode decides only about the AuraOS system code: in
+**System read-only and app read-only are separate.** The system mode decides only about the AuraOS system code: in
 Normal mode the system tree (checkout or release) is read-only, and it changes
 only through system patches or a regular system update. An app installed in
 the data volume (your own apps, `user`/`global` scope, Nexus installs) keeps
 its own app write protection in every mode: its source is open or closed
-(`aura dev open` / `aura dev close`, with the permissions these always need),
+(`aura dev open <app>`, and `aura dev open <app> --close` to close it again,
+with the permissions these always need),
 and that rule applies in Normal mode just as in Developer Mode. Normal mode
 does not make such an app's code read-only (an app that runs a dev server,
 for example, keeps writing its own `.astro/` cache), and opening an app never
 makes system code writable.
 
-### The contract (D80/D57)
+### The contract
 
 | Path | What restarts | Reported successful only when |
 |---|---|---|
 | `aura mode normal --convert` (the Normal layout) | every workload with any checkout mount, and the kernel | no container binds the checkout (the updater's `mounts` step; else rollback to the Developer layout with the data) |
-| TURN OFF / `aura mode normal` (checkout install) | every workload with a writable checkout mount | no workload has a writable checkout mount (else Developer Mode stays on, D105 error) |
+| TURN OFF / `aura mode normal` (checkout install) | every workload with a writable checkout mount | no workload has a writable checkout mount (else Developer Mode stays on, with an [error code](/docs/reference/errors)) |
 | TURN ON / `aura mode developer` | nothing | — (apps get writable source again at their next start) |
 
 Not covered by the guarantee: the shell itself, which in a checkout install
@@ -88,8 +87,7 @@ and secrets stay isolated, and installed apps keep the permissions they had.
 
 ## What Developer Mode relaxes
 
-Developer Mode relaxes **only** these documented development restrictions (D117,
-owner Q13):
+Developer Mode relaxes **only** these documented development restrictions:
 
 - `source-from-checkout`: AuraOS runs from its `/workspace` git checkout, which
   you may change (Normal: the read-only release).
@@ -127,9 +125,11 @@ Only you, the owner, can turn Developer Mode on, and your password confirms it:
   asks for your password.
 - **`aura mode developer`** in the System Terminal asks the same dialog; the
   CLI waits for your answer.
-- **On the host** (also over plain HTTP, where the dialog can't take a
-  password): `docker exec -it aura-shell aura mode developer`, or approve a
-  pending request with `aura approve <id>`.
+- **On the host** (needed over plain HTTP only when **Require HTTPS for
+  password confirmations** is on; otherwise the dialog takes your password
+  there too): `docker exec -it aura-<scope>-shell aura mode developer`, or
+  approve a pending request with `aura approve <id>` in the same way
+  ([find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)).
 
 An agent in the Terminal can ask for it, but it can't approve it.
 
@@ -137,8 +137,7 @@ An agent in the Terminal can ask for it, but it can't approve it.
 (the file `/data/aura/system-mode`), like `AURA_SHELL_MODE` does for the shell.
 
 Without the file the mode is `normal`. An install that runs from a git
-checkout of AuraOS (every install from before Phase 6, and the Developer
-layout) gets `developer` written into the file at boot, so its mode does not
+checkout of AuraOS (the Developer layout) gets `developer` written into the file at boot, so its mode does not
 change; the audit log records it as `system-mode.migrated`.
 
 ## Rebuild and restart
@@ -176,13 +175,14 @@ aura mount rm workspace   # detach it
   instance stops, or Developer Mode is switched off.
 
 For anything beyond the source (Docker, the master container) use the host
-shell, `docker exec -it aura-shell bash`.
+shell, `docker exec -it aura-<scope>-shell bash`
+([find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)).
 
 ## Switch it off
 
 Normal mode starts from the exact release commit, so switching off first
-checks `/workspace` against the release — until Phase 6, the remote's `main`
-as last fetched. When it differs (uncommitted changes, untracked files, or
+checks `/workspace` against the release: the remote's `main` as last fetched.
+When it differs (uncommitted changes, untracked files, or
 local commits the release doesn't have), Developer Mode **stays on** and you
 get the list and three recommendations, in this order:
 
@@ -220,7 +220,7 @@ afterwards.
 | Route | What |
 |---|---|
 | `GET /api/admin/system-mode[?tree=1][&scope=1]` | The mode, the writable source mounts, with `tree=1` what differs, with `scope=1` the restart scope and the notices (`enable`, `switchBack`, `convert`) |
-| `PUT /api/admin/system-mode { mode, cleanup?, convert? }` | Switch (on: password; off: the clean-tree flow, `cleanup: 'branch'` for the automatic clean-up, then the read-only-code restart: `restart` in the answer, 409 with a D105 body and Developer Mode kept when it is not verified safe; `convert: true` for the Normal layout) |
+| `PUT /api/admin/system-mode { mode, cleanup?, convert? }` | Switch (on: password; off: the clean-tree flow, `cleanup: 'branch'` for the automatic clean-up, then the read-only-code restart: `restart` in the answer, 409 with an [error body](/docs/reference/errors#the-error-body) and Developer Mode kept when it is not verified safe; `convert: true` for the Normal layout) |
 | `POST /api/admin/system-mode { action: 'export-patches' }` | Save the patch files |
 | `POST /api/admin/dev/restart { build?, restore? }` | `aura dev rebuild` / `restart` |
 | `POST /api/instances/<id>/mounts { kind: 'workspace' }` | `aura mount workspace` |

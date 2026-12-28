@@ -13,8 +13,9 @@ only what is specific to Docs.
 The AuraOS documentation site: Fumadocs on Next.js in `fumadocs-site/`, pages
 in `fumadocs-site/content/docs/*.mdx` (order in `meta.json` per folder). It
 also serves the docs to agents as an MCP server (`provides[]` `docs`,
-`/mcp`: `list_docs`, `search_docs`, `get_doc`; read-only, no auth), which
-agents reach at `$OS_API_BASE/api/proxy/com.aura.docs/mcp`.
+`/mcp`: `list_docs`, `search_docs`, `get_doc`; read-only), which
+agents reach at `$OS_API_BASE/api/proxy/com.aura.docs/mcp` with their session
+credential.
 
 - **Docs follow the code.** A page describes what the AuraOS it ships with
   does; a feature's page lands on the branch that ships the feature.

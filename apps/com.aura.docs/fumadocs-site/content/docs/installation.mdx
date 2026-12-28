@@ -1,6 +1,6 @@
 ---
 title: Installation
-description: Run AuraOS on a host machine in a single docker compose command.
+description: Run AuraOS on a host machine with Docker, from the clone to the owner account.
 ---
 
 AuraOS ships as one Docker image — `aura-shell` — that hosts the
@@ -9,7 +9,10 @@ on demand. You don't install per-app dependencies on the host.
 
 ## Prerequisites
 
-- **Docker** + **docker compose** (Compose v2 syntax).
+- **Docker Engine** 26 or newer with the **Docker Compose plugin 2.24.4 or
+  newer** (`docker compose version` shows it). Older Compose versions can't read
+  the file that leaves the PRoot runtime off. All host requirements:
+  [Platforms and deployment profiles](/docs/platforms-and-profiles#host-requirements).
 - A modern browser (anything with WebGL2 + ES2022 support; we test
   Firefox + Chromium).
 - About 10 GB free disk space for the first build. Once it is running,
@@ -74,20 +77,40 @@ Podman's Docker emulation (`podman-docker`) is not supported.
 ```bash
 git clone https://github.com/lacky95/auraos.git
 cd auraos
+sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
+sh os/install/identity-env.sh .env
 docker compose up
 ```
 
-That one command is the whole installation. The first run builds two
-images and takes a few minutes; later boots take seconds:
+The two `sh` lines run once per checkout. The first records who can reach port 3000
+(`127.0.0.1` is this computer only; `0.0.0.0` is every network interface, so other
+devices can open AuraOS, over plain HTTP) and leaves the PRoot runtime off. The second creates this installation's identity.
+Both go into the checkout's `.env`; without them `docker compose up` stops with a
+message that names what is missing.
 
-- **`aura-shell`** — the desktop, AppManager and reverse proxy.
-- **`aura-base`** — the image every `sandbox: "container"` app (and the
+To change the address later, don't run the first line again: it refuses to
+overwrite a recorded value. Edit `AURA_BIND` in `.env`, then run
+`docker compose up -d`.
+
+The first run builds two images and takes a few minutes; later boots take
+seconds:
+
+- **The shell**: the desktop, AppManager and reverse proxy.
+- **`aura-base`**: the image every `sandbox: "container"` app (and the
   OS's helper containers) runs from. Compose builds it first; the shell
   starts once it is there.
 
 Open `http://localhost:3000` in your browser as soon as the containers
-are up — you don't have to wait for the build to finish. From another
-device, use the host's nip.io address, e.g. `http://10-0-0-2.nip.io:3000`
+are up. You don't have to wait for the build to finish. When the page asks
+for a one-time code, create it in a second terminal, in the `auraos` folder:
+
+```bash
+docker compose exec aura-os aura setup-code
+```
+
+Enter the code with a username and a password: that is the owner account, and
+the installation is complete (details [below](#create-the-owner-account)). From another
+device (only with `--bind 0.0.0.0`), use the host's nip.io address, e.g. `http://10-0-0-2.nip.io:3000`
 for `10.0.0.2`, or your own domain: see [Reaching AuraOS](/docs/reaching-auraos).
 
 ## First boot
@@ -130,8 +153,19 @@ AuraOS always requires a sign-in. On first start, `/setup` asks for a
 one-time code that only the machine running AuraOS can create:
 
 ```bash
-docker exec -it aura-shell aura setup-code
+docker compose exec aura-os aura setup-code   # in the folder of your checkout
 ```
+
+An installation made with `install.sh` in Normal Mode has no checkout. The
+installer prints the command at its end; this one works from any folder:
+
+```bash
+docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura setup-code
+```
+
+The commands below use this second form; it works for a checkout too. With
+more than one AuraOS on the host, name the container instead:
+[Find the AuraOS container](/docs/troubleshooting#find-the-auraos-container-on-the-host).
 
 The code works once and expires after 10 minutes. Enter it with a username
 and password; that is the owner account. By default a password needs at
@@ -145,7 +179,7 @@ Each address you open AuraOS at signs in separately
 `/setup`. A reset signs out every browser.
 
 ```bash
-docker exec -it aura-shell aura user reset-password <username>
+docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura user reset-password <username>
 ```
 
 ## Users & Identities
@@ -175,7 +209,7 @@ unencrypted)". To require HTTPS, check **Require HTTPS for password
 confirmations** under **Global** (it asks for your password), or on the host:
 
 ```bash
-docker exec -it aura-shell aura admin security set fresh-auth-require-https on
+docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura admin security set fresh-auth-require-https on
 ```
 
 Over HTTP those approvals then show `aura approve <id>`, which you run on the
@@ -199,7 +233,8 @@ and `?log=1` its log.
 answers 503 until the AppManager's health probe passes, and the page
 reloads itself until then.
 
-**Nothing in the launcher.** Check `docker logs aura-shell` for
+**Nothing in the launcher.** Check the shell's log on the host
+(`docker logs $(docker ps -q --filter label=aura.kind=shell)`) for
 `[AppRegistry] Loaded: <id>` lines — if your app isn't in the list,
 its manifest probably failed schema validation. Run
 `aura dev validate --all` from inside the master container

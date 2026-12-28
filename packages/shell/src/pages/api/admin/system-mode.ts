@@ -10,6 +10,7 @@ import {
 import { accessMode } from '../../../../server/access-mode.mjs';
 import { currentSecurityPolicyState } from '../../../lib/access/policyMode.ts';
 import { deploymentProbes } from '../../../lib/deploymentProbes.ts';
+import { hostCommand } from '../../../lib/hostCommand.ts';
 import { enableNotice, readRestartScope, switchBackNotice } from '../../../lib/modeSwitchNotice.ts';
 
 /**
@@ -152,7 +153,7 @@ export const PUT: APIRoute = async (ctx) => {
         // D80 Option A: what returning to Normal mode will restart, from the real state.
         ...enableNotice(await readRestartScope(() => core.getAppManager())),
       ],
-      confirmed: { where: 'Turn Developer Mode on in Settings → System (your password confirms it), or on the host: docker exec -it aura-shell aura mode developer' },
+      confirmed: { where: `Turn Developer Mode on in Settings → System (your password confirms it), or on the host: ${hostCommand('aura mode developer')}` },
     });
     if (actor instanceof Response) return actor;
     const state = writeSystemMode('developer');

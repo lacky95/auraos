@@ -20,6 +20,7 @@ import { auditOwner, ownerAction, type OwnerActor } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
 import { refreshAccessPolicy } from './access/policyMode.ts';
 import { deploymentProbes } from './deploymentProbes.ts';
+import { hostCommand } from './hostCommand.ts';
 
 type Ctx = Parameters<typeof ownerAction>[0];
 
@@ -103,7 +104,8 @@ export const POLICY_RECOVERY = (state: string) =>
   + (state === 'unreadable'
     ? 'because identity.key is unusable. The host operator restores /data/aura/secrets/identity.key from its backup, then reconfirms.'
     : 'and nothing becomes permissive by itself. Reconfirm it with `aura admin security reconfirm --reason "<why>"` (your password; '
-      + 'or the host operator on the host: docker exec -it aura-shell aura admin security reconfirm; `aura root` is off while failed closed): the damaged record is kept for review and the fail-closed values are written; set any '
+      + `or the host operator on the host: ${hostCommand('aura admin security reconfirm')}; `
+      + '`aura root` is off while failed closed): the damaged record is kept for review and the fail-closed values are written; set any '
       + 'permissive option again on purpose afterwards.');
 
 /** D117.5: the Runtime Settings' state, or null when there are none here (or they can't be read: shown by `aura runtime`). */

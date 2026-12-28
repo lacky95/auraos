@@ -31,6 +31,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { INSTALL_CEILING_MS } from '@aura/core';
+import { hostShellCommand } from '@aura/core/runtime-master';
 import { api, type ShellError } from '../lib/client.js';
 import { inSandbox } from '../lib/identity.js';
 import { askOwner, operatorCode, postJson, type ApprovalView } from '../lib/approval.js';
@@ -911,7 +912,7 @@ export async function installWithChoices(
       // D31: only the owner, the System Terminal and the host operator install.
       fail(`${verb} refused: only the owner may ${verb} apps. Use the Nexus app in the desktop, `
         + 'run this command in the System Terminal (the owner approves it there), '
-        + 'or run it on the host: docker exec -it aura-shell aura …');
+        + `or run it on the host: ${hostShellCommand('aura …')}`);
     }
     if (res.needsIdentityChoice && res.conflict) {
       if (identity) fail('the store asked about the app identity again — giving up');

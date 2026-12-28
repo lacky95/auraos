@@ -20,14 +20,27 @@ characters the installer derives from your installation's identity; the
 installer prints the name at the end. To find it again:
 
 ```sh
-docker ps --filter label=aura.kind=shell --format '{{.Names}}'
+docker ps -a --filter label=aura.kind=shell --format '{{.Names}}'
 ```
 
-With more than one AuraOS on the host, add
+`-a` lists stopped ones too. With more than one AuraOS on the host, add
 `--filter label=aura.system-id=<system id>`. The pages write it as
 `aura-<scope>-shell`, for example
 `docker exec -it aura-<scope>-shell aura setup-code`. Installations from
-before this naming keep the name `aura-shell`.
+before this naming keep the name `aura-shell` until they are updated; after
+that, `aura-shell` is only a name inside the Docker network.
+
+A command can also find the container by itself. AuraOS prints this form where
+it does not know or show the name:
+
+```sh
+docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura setup-code
+```
+
+If this host has more than one AuraOS, running or stopped, use the name: this
+form finds running ones only, so it can reach the wrong one. `No such
+container: aura` means that no AuraOS with this label is running. If you run
+Docker with `sudo`, put `sudo` before both `docker` words.
 
 ## `localhost:3000` is already in use
 

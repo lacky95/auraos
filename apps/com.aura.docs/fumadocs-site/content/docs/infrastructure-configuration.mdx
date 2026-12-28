@@ -35,8 +35,8 @@ network:
     https: http://proxy.corp.example:3128
     noProxy: [".corp.example", "10.0.0.0/8"]        # AuraOS's internal names are added for you
     credential: { ref: "bootstrap:proxy" }         # Basic auth, by reference only
-  dns: host                                        # host (default) | [10.1.1.1] | { servers, search }
-  hosts: { "nexus.corp.example": "10.1.2.3" }      # host mappings, for names no resolver serves
+  dns: host                                        # host (default) | [192.0.2.53] | { servers, search }
+  hosts: { "nexus.corp.example": "192.0.2.10" }      # host mappings, for names no resolver serves
 trust:
   caCertificates:
     - { name: corp-root, file: ./certs/corp-root.pem }
@@ -125,17 +125,17 @@ release verification (signature, tree digest) is unchanged.
 
 ## Name resolution (DNS and host mappings)
 
-**Alpha status:** in the alpha (D94-DNS-1). The forms below are stable; per-runtime
+**Alpha status:** in the alpha. The forms below are stable; per-runtime
 capabilities may grow in the beta.
 
 `network.dns` sets the DNS servers and search domains, `network.hosts` maps names to IP addresses:
 
 ```yaml
 network:
-  dns: { servers: ["10.1.1.1", "10.1.1.2"], search: ["corp.example"] }   # or: dns: ["10.1.1.1"]
+  dns: { servers: ["192.0.2.53", "192.0.2.54"], search: ["corp.example"] }   # or: dns: ["192.0.2.53"]
   hosts:
-    nexus.corp.example: 10.1.2.3
-    git.corp.example: 10.1.2.4
+    nexus.corp.example: 192.0.2.10
+    git.corp.example: 192.0.2.11
 ```
 
 - **No setting is the default.** `dns: host` (or no `dns`) keeps the host's resolver, as Docker
@@ -218,9 +218,14 @@ removes it from the file. From then on the options are the only truth.
 ## Troubleshooting
 
 ```bash
-aura admin infra doctor            # from the System Terminal (asks the owner) or on the host:
-docker exec aura-shell aura admin infra doctor
+aura admin infra doctor            # from the System Terminal (asks the owner)
 aura admin infra doctor --offline  # without contacting the proxy and registries
+```
+
+On the host ([more on this command](/docs/troubleshooting#find-the-auraos-container-on-the-host)):
+
+```bash
+docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura admin infra doctor
 ```
 
 | Message | Fix |

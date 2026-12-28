@@ -79,6 +79,29 @@ export const instanceNetworkName = (scope: string, instanceId: string): string =
 /** The master (shell) container, `aura-<scope>-shell`. A handle for host tools after `resolveMasterTarget` verified it. */
 export const shellContainerName = (scope: string): string => scoped(scope, 'shell');
 
+/**
+ * How a command typed on the host names the shell container when the text cannot know the scope (the CLI in an app
+ * sandbox, the help) or must not show it (pages without a login): the shell substitutes the id of the running
+ * container with the shell's label. Only for a host with one AuraOS. With more than one, running or stopped, use the
+ * name: two running shells give two ids and the command fails, but when the other one is stopped or unlabelled the one
+ * id left may be the wrong installation. No running shell leaves no id: docker then takes `aura` for the container.
+ */
+export const SHELL_BY_LABEL = `$(docker ps -q --filter label=${OWNERSHIP_KEYS.kind}=shell)`;
+
+/**
+ * The one source of the host commands AuraOS shows people: `command` in the shell container, typed on the host.
+ * With this installation's scope it names the container, without one it finds it (`SHELL_BY_LABEL`). Never
+ * `aura-shell`: that is the shell's DNS alias on the Docker network, which the docker CLI does not know (D121 OQ-7).
+ */
+export function hostShellCommand(command: string, scope?: string | null): string {
+  return `docker exec -it ${scope ? shellContainerName(scope) : SHELL_BY_LABEL} ${command}`;
+}
+
+/** The host command that shows the shell's log; the container as in `hostShellCommand`. */
+export function hostShellLogs(scope?: string | null): string {
+  return `docker logs ${scope ? shellContainerName(scope) : SHELL_BY_LABEL}`;
+}
+
 /** The session broker container (C9), `aura-<scope>-session-broker`. */
 export const sessionBrokerName = (scope: string): string => scoped(scope, 'session-broker');
 

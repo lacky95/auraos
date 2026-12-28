@@ -30,6 +30,7 @@
 // Namespace import: the running shell may cache a core build without newer exports.
 import * as core from '@aura/core';
 import { ensureSdkPublished, type SdkPhase } from '../sdkBootstrap.js';
+import { hostLogs } from '../hostCommand.js';
 import { SystemCard } from './card.js';
 import {
   SETUP_LABELS, failedSteps, isSettled, renderSetupChecklist, setupHeadline, setupProgress,
@@ -163,7 +164,7 @@ export class SetupCard {
     const steps = [...this.steps.values()];
     const settled = this.tracking && steps.length > 0 && steps.every(isSettled);
     const image = this.steps.get('image');
-    const head = setupHeadline(steps, { firstBoot: this.opts.firstBoot, settled });
+    const head = setupHeadline(steps, { firstBoot: this.opts.firstBoot, settled, logs: hostLogs() });
 
     // Not a first boot: only show while the image is being (re)built or broken.
     if (!this.opts.firstBoot && !this.card.pending && image?.status !== 'failed'

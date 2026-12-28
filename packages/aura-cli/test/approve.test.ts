@@ -228,7 +228,7 @@ test('an install the shell refuses (not the owner, D31) says how to install', as
   }
   assert.match(lines.join('\n'), /only the owner may install apps/);
   assert.match(lines.join('\n'), /System Terminal/);
-  assert.match(lines.join('\n'), /docker exec -it aura-shell aura/);
+  assert.match(lines.join('\n'), /on the host: docker exec -it \$\(docker ps -q --filter label=aura\.kind=shell\) aura …/);
 });
 
 test('D109 AF2: the requester\'s summary prints under its label as plain text; escape sequences and bidi controls go', async () => {

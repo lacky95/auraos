@@ -15,7 +15,7 @@ Higher levels state principles; lower levels the specifics. Don't repeat a rule 
 
 ## What AuraOS is (architecture in one screen)
 
-A self-hosted WebOS for humans and their agents (`VISION.md`). One master container, `aura-shell`, runs the **Application Kernel** and its servers; apps run in sandboxes beside it.
+A self-hosted WebOS for humans and their agents (`VISION.md`). One master container, `aura-<scope>-shell`, runs the **Application Kernel** and its servers; apps run in sandboxes beside it.
 
 ```
 Clients      Web Shell (packages/shell pages, components) · aura CLI (packages/aura-cli) · apps via SDK (packages/app-sdk)
@@ -109,8 +109,8 @@ Edit them there; app `CLAUDE.md` files elsewhere are older copies.
 ## Running it
 
 ```sh
-make up          # builds aura-base, then the shell (container aura-shell)
-make restart     # restart the shell container
+make up          # builds aura-base, then the shell (aura-<scope>-shell)
+make restart     # restart the shell
 make logs        # follow shell logs (app logs are prefixed [<appId>])
 make ps          # Aura workloads, by label
 ```
@@ -118,10 +118,10 @@ make ps          # Aura workloads, by label
 The shell serves `http://localhost:3000`. Each app is its own Astro dev server
 on a port in 4001–4999, reached through `/api/proxy/<appId>/<path>`.
 
-Volumes are named after the compose project (the checkout folder). Act on the shell with
-`docker restart|exec aura-shell`, not `docker compose`.
+Volumes: `aura-<scope>-…`. Act on the shell with `docker restart|exec aura-<scope>-shell`
+(`make ps`; DNS alias `aura-shell`), not `docker compose`.
 
-**You may be running inside `aura-shell` yourself** (`hostname`): restarting it, or killing its
+**You may be running inside the shell yourself** (`hostname`): restarting it, or killing its
 `astro dev` (its foreground process), ends your session. Ask before doing either.
 
 ## The build model — read this before debugging "my change did nothing"
@@ -134,7 +134,7 @@ recompiles a library while the OS is up.
 So a source edit under `packages/` is invisible to the running OS until:
 
 ```sh
-docker exec aura-shell pnpm --filter @aura/<pkg> build   # then restart the shell
+docker exec aura-<scope>-shell pnpm --filter @aura/<pkg> build   # then restart the shell
 ```
 
 Skipping it shows as a **500 on one route** (a new export) or a silently old value. The shell's own

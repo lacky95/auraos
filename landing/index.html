@@ -512,7 +512,7 @@
     <details class="acc" name="aura" id="quickstart" open>
       <summary>
         <span class="tag">// Quick start</span>
-        <h2>Running in one command</h2>
+        <h2>Running in a few commands</h2>
         <span class="chev">&#9656;</span>
       </summary>
       <div class="acc-in">
@@ -520,14 +520,19 @@
           <div class="term-bar"><span>bash</span><button class="copy" id="copy-btn" type="button">Copy</button></div>
           <div class="term-body"><pre><span class="ps1">$</span> git clone https://github.com/lacky95/auraos.git
 <span class="ps1">$</span> cd auraos
-<span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span></pre></div>
+<span class="ps1">$</span> sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
+<span class="ps1">$</span> sh os/install/identity-env.sh .env
+<span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span>
+
+<span class="cm"># the page asks for a one-time code: create it in a second terminal, in the same folder</span>
+<span class="ps1">$</span> docker compose exec aura-os aura setup-code</pre></div>
         </div>
-        <p class="term-note">Docker is the only dependency. The desktop comes up in seconds after the first build &mdash;
+        <p class="term-note">Docker is the only dependency, with Compose 2.24.4 or newer. The one-time code creates your owner account. The desktop comes up in seconds after the first build &mdash;
           press <code style="font-family:var(--mono);color:var(--text)">Ctrl+Alt+Space</code> for the launcher.
-          Full guide in the <a href="https://docs.aura.lakner.io/docs/quick-start/">Quick Start</a> docs;
+          Full guide on the <a href="https://docs.aura.lakner.io/docs/installation/">Installation</a> page;
           the complete documentation is at <a href="https://docs.aura.lakner.io">docs.aura.lakner.io</a>,
           and ships inside the OS as the Docs app.</p>
-        <p class="prealpha">Pre-alpha &mdash; dev mode by default, no auth or TLS yet. Don&rsquo;t expose it to a public network.</p>
+        <p class="prealpha">Pre-alpha: you sign in with your owner account, but AuraOS itself serves plain HTTP. HTTPS needs your own reverse proxy. These commands run a development server, reachable from this computer only. Don&rsquo;t expose it to a public network.</p>
       </div>
     </details>
 
@@ -684,7 +689,7 @@
     var btn = document.getElementById("copy-btn");
     if (!btn) return;
     btn.addEventListener("click", function () {
-      var cmd = "git clone https://github.com/lacky95/auraos.git\ncd auraos\ndocker compose up";
+      var cmd = "git clone https://github.com/lacky95/auraos.git\ncd auraos\nsh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false\nsh os/install/identity-env.sh .env\ndocker compose up";
       navigator.clipboard.writeText(cmd).then(function () {
         btn.textContent = "Copied";
         setTimeout(function () { btn.textContent = "Copy"; }, 1600);

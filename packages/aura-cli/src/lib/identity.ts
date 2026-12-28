@@ -15,7 +15,7 @@
  * sees the instance and the user it acts for. What the owner decides (grants,
  * API keys, the audit trail, manifest edits, installs) answers 202
  * needs-approval there, and the CLI waits for the owner's approval in the
- * desktop (lib/client.ts). On the host (`docker exec aura-shell aura …`) a
+ * desktop (lib/client.ts). On the host (`aura …` in the shell container) a
  * call with no other credential carries a one-time operator ticket for
  * exactly that request (`X-Aura-Operator`), and the operator acts directly.
  * There is no shared admin credential: no `aura admin login`, no

@@ -33,11 +33,11 @@ import { json } from './approvals/service.ts';
 
 type Ctx = Pick<APIContext, 'request' | 'params'>;
 
-/** The host operator, else the refusal. The manifest refuses everyone else first. */
+/** The host operator, else the refusal (its text names no container: it answers any caller). The manifest refuses everyone else first. */
 async function operator(ctx: Ctx): Promise<Response | null> {
   const p = await authenticate(ctx.request);
   if (p instanceof Response) return p;
-  return p.kind === 'operator' ? null : json({ error: 'host-operator-only', message: 'Accounts are managed on the host: docker exec -it aura-shell aura admin user …' }, 403);
+  return p.kind === 'operator' ? null : json({ error: 'host-operator-only', message: `Accounts are managed on the host: ${core.hostShellCommand('aura admin user …')}` }, 403);
 }
 
 async function body(ctx: Ctx): Promise<Record<string, unknown> | Response> {

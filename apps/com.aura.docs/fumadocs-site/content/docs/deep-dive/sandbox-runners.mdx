@@ -364,7 +364,7 @@ what may be asked live, pure and docker-free, in `sidecar-spec.ts`:
   `image` ≠ template → `sidecars.anyImage`; `privileged` / `capabilities` /
   `devices` / `publish` → `sidecars.privileged`; `inheritDockerSocket` →
   403, always (no sidecar gets the Docker socket); `volume` / `subpath` → 400.
-  Volumes resolve (only for the template-named sidecar; D121 F1,
+  Volumes resolve (only for the template-named sidecar,
   `perAppVolumeSource`) to the owned scoped `aura-<scope>-aura-<appId>-<vol>`
   (an unowned volume at that name refuses, even beside an owned legacy one),
   else the owned or claimed legacy `aura-<appId>-<vol>`; an existing unowned

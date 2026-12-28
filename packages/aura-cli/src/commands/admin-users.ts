@@ -17,12 +17,13 @@
  * line. `<user>` is a user id or a username.
  */
 import type { Command } from 'commander';
+import { hostShellCommand } from '@aura/core/runtime-master';
 import { api } from '../lib/client.js';
 import { color, fail, info, ok, table, warn } from '../lib/format.js';
 import { inSandbox } from '../lib/identity.js';
 import { issueSetupCode, SetupCodeRefused } from '../lib/setup-ticket.js';
 
-const HOST_ONLY = 'this is a host command. Run it from the host: docker exec -it aura-shell aura admin user …';
+const HOST_ONLY = `this is a host command. Run it from the host: ${hostShellCommand('aura admin user …')}`;
 
 interface UserRow { id: string; username: string; role: string; status: string; uid: number | null; gid: number | null; createdAt: number; grants: string[]; linux?: { name: string | null; legacy: boolean; reason?: string } }
 

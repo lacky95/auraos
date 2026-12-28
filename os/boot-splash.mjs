@@ -87,7 +87,7 @@ function draw(s) {
     return '<li class="' + c + '"><span class="dot"></span>' + label + '</li>';
   }).join('');
   if (failed) {
-    $('sub').innerHTML = '<span class="err">Starting AuraOS failed.</span> See the log below or <code>docker logs aura-shell</code>. The container retries in a few minutes.';
+    $('sub').innerHTML = '<span class="err">Starting AuraOS failed.</span> See the log below or <code>docker logs $(docker ps -q --filter label=aura.kind=shell)</code>. The container retries in a few minutes.';
   }
   const log = $('log');
   const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
