@@ -8,6 +8,8 @@
  *   GET    /api/admin/release                 current / previous release, channel, provenance, the
  *                                             held state (abandoned or verifying), snapshots, last jobs
  *   POST   /api/admin/release/build           build a release from the update channel (one click)
+ *   GET    /api/admin/release/lines           the release lines (releaseUpdate.ts)
+ *   POST   /api/admin/release/update          `aura update` (releaseUpdate.ts)
  *   POST   /api/admin/release/activate        { releaseId, when?, confirmInsecure? } preflight, the approval
  *                                             `system.release.activate` on the release binding (forced),
  *                                             then drain → updater `release`
@@ -19,8 +21,9 @@
  *   GET    /api/admin/release/jobs/<id>       a build or activation job checklist
  *
  * Developer Mode (live): 409 `developer-mode` with the workflow: the
- * Developer update is `aura update` (fast-forward only, SelfUpdater `update`).
+ * Developer update is Settings → About (fast-forward only, SelfUpdater `update`).
  */
+import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -33,11 +36,12 @@ import { failureResponse } from '../appResponse.ts';
 import { isDeveloperMode } from '../systemMode.ts';
 import { TERMINAL_APP_ID } from '../../../server/session-hosts.mjs';
 
-type RouteCtx = Pick<APIContext, 'request' | 'cookies'> & { clientAddress?: string };
+export type RouteCtx = Pick<APIContext, 'request' | 'cookies'> & { clientAddress?: string };
 
 /** The audit actions of a release (AdminAudit `release.*`). */
 export const RELEASE_AUDIT = {
   build: 'release.build',
+  update: 'release.update',
   activate: 'release.activate',
   activated: 'release.activated',
   rolledBack: 'release.rolled-back',
@@ -48,8 +52,8 @@ export const RELEASE_AUDIT = {
   acceptedByOwner: 'release.accepted-by-owner',
 } as const;
 
-export const DEVELOPER_MODE_RELEASE = 'Developer Mode runs /workspace, not a release: update with `aura update` '
-  + '(Settings → About), which fast-forwards the checkout and rebuilds (the owner manages git).';
+export const DEVELOPER_MODE_RELEASE = 'Developer Mode runs /workspace, not a release: update in '
+  + 'Settings → About, which fast-forwards the checkout and rebuilds (the owner manages git).';
 
 /** The parts of os/release/activate.mjs the shell uses (one implementation, D36). */
 export interface ActivationModule {
@@ -96,6 +100,26 @@ export interface ReleaseStatusView {
   lock: unknown;
 }
 
+/** What os/release/lines.mjs answers (its `list`, `plan` and `check`), and the refusal. */
+export interface ReleaseLineView {
+  line: string; type: 'default' | 'release'; state: string | null; latest: string | null; qualification: 'candidate' | 'release' | null; tag: string | null;
+  originLine: string | null; successor: string | null; latestCandidate: string | null; latestRelease: string | null; notAnnounced: string | null;
+  installed: boolean; installedVersion: string | null; update: 'available' | 'none' | 'switch' | 'refused' | null; updateVersion: string | null;
+  reason: { code: string; message: string } | null;
+}
+export interface ReleaseLineTarget {
+  line: string; from: string | null; state: string; successor: string | null; version: string; tag: string; qualification: string | null; upToDate: boolean;
+  manifests: Array<{ line: string; serial: number; commit: string }>;
+  commit?: string; tree?: string; securityUpdate?: boolean; severity?: string | null; advisories?: string[];
+}
+export type ReleaseLinesAnswer =
+  | { ok: true; source: string | null; readAt: string | null; installed: { line: string | null; saved: boolean; version: string | null; signed: boolean; releaseId: string | null }; lines: ReleaseLineView[]; target?: ReleaseLineTarget }
+  | { ok: false; code: string; message: string };
+
+/** The running `aura update` (process state; the build and the switch have their own job records). */
+export interface UpdateRun { state: 'building' | 'switching' | 'stopped'; job: string; version: string; line: string; message: string | null }
+export const updateState: { run: UpdateRun | null } = { run: null };
+
 type Updater = Pick<core.SelfUpdater, 'isRunning' | 'readJob' | 'startBuild'>;
 
 export interface ReleaseAdminDeps {
@@ -117,7 +141,7 @@ export interface ReleaseAdminDeps {
   /** The drain + the detached updater (lib/plannedRestart.ts). */
   plannedRestart(opts: {
     mode: 'release' | 'rollback' | 'to-normal'; releaseId?: string; when?: 'now' | 'next-start'; restoreData?: boolean; confirmInsecure?: string;
-    composition?: 'desktop' | 'server'; infra?: { file: string; dir: string };
+    composition?: 'desktop' | 'server'; infra?: { file: string; dir: string }; line?: string;
   }): Promise<{ ok: true; job: unknown } | { ok: false; error: string }>;
   /** Installed apps whose `auraContract` major the target release does not support (listed, never blocking: G refuses them at start). */
   incompatibleApps(auraContract: number | null): string[];
@@ -135,16 +159,20 @@ export interface ReleaseAdminDeps {
   convertSource(): { ok: true; head: string } | { ok: false; reason: string };
   /** D94: the build's infrastructure inputs (core releaseBuildInfra); null without a config. Optional: absent = none. */
   buildInfra?(runId: string): Promise<{ file: string; dir: string } | null>;
+  /** os/release/lines.mjs of the running release, in its own process (git and the network never block the shell). */
+  releaseLines?(o: { url: string; plan?: boolean; line?: string } | { stored: true } | { check: string; line: string }): Promise<ReleaseLinesAnswer>;
+  /** Tests: how often a followed build job is read. */
+  pollMs?: number;
 }
 
 const readJson = <T>(f: string): T | null => { try { return JSON.parse(readFileSync(f, 'utf8')) as T; } catch { return null; } };
 
-function developer(deps: ReleaseAdminDeps): Response | null {
+export function developer(deps: ReleaseAdminDeps): Response | null {
   if (!deps.developerMode()) return null;
   return json({ error: 'developer-mode', message: DEVELOPER_MODE_RELEASE }, 409);
 }
 
-function trusted(deps: ReleaseAdminDeps): string | Response {
+export function trusted(deps: ReleaseAdminDeps): string | Response {
   const t = deps.trustedTree();
   return t ?? json({ error: 'no-release', message: 'This install does not run from a release (no pointer): releases need the Normal layout (install.sh).' }, 409);
 }
@@ -217,7 +245,7 @@ export async function auditKeySet(deps: ReleaseAdminDeps, { strict = false, time
 }
 
 /** The strict audit before a build/activation, as a refusal response (null = audited, go on). */
-async function keyAuditRefusal(deps: ReleaseAdminDeps): Promise<Response | null> {
+export async function keyAuditRefusal(deps: ReleaseAdminDeps): Promise<Response | null> {
   try { await auditKeySet(deps, { strict: true }); return null; } catch (err) {
     // The cause (the audit store's error text) goes to the log only, never into the answer.
     console.warn(`[release] key-set audit refused: ${(err as Error).message}`);
@@ -246,8 +274,15 @@ export async function getStatus(deps: ReleaseAdminDeps): Promise<Response> {
     held: heldState(deps, st.writesHeld),
     running: updater.isRunning(),
     job: lastJob,
+    update: updateState.run,
   });
 }
+
+/** Where releases come from (install.sh wrote it), or null. */
+export const releaseSource = (): string | null => readJson<{ url?: string }>(core.releasePaths.dataLayout().source)?.url ?? null;
+
+/** The builder's own job record. */
+export const getJobRecord = (id: string): Record<string, unknown> | null => readJson(core.releasePaths.dataLayout().job(id));
 
 export function getJob(deps: ReleaseAdminDeps, id: string): Response {
   if (!core.releasePaths.JOB_ID_RE.test(id)) return json({ error: 'invalid-job-id' }, 400);
@@ -642,6 +677,21 @@ export function releaseActivator(deps: ReleaseAdminDeps): ReleaseActivation {
 // ── live dependencies ───────────────────────────────────────────────────────
 
 const ACTIVATE_MODULE = 'os/release/activate.mjs';
+const LINES_MODULE = 'os/release/lines.mjs';
+
+/** Runs lines.mjs: its JSON answer whatever its exit code; anything else is one generic refusal (the cause goes to the log). */
+export function runLines(tree: string, dataDir: string, o: Parameters<NonNullable<ReleaseAdminDeps['releaseLines']>>[0]): Promise<ReleaseLinesAnswer> {
+  const args = [join(tree, LINES_MODULE), 'check' in o ? 'check' : 'plan' in o && o.plan ? 'plan' : 'list', '--data', dataDir, '--trusted', tree,
+    ...('check' in o ? ['--to', o.check] : 'url' in o ? ['--url', o.url] : ['--stored']), ...('line' in o && o.line ? ['--line', o.line] : [])];
+  return new Promise((resolve) => {
+    execFile(process.execPath, args, { timeout: 150_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      try { resolve(JSON.parse(stdout) as ReleaseLinesAnswer); } catch {
+        console.warn(`[release] lines.mjs gave no answer: ${stderr || err?.message}`);
+        resolve({ ok: false, code: 'lines-failed', message: 'The release lines could not be read.' });
+      }
+    });
+  });
+}
 
 export function liveReleaseDeps(): ReleaseAdminDeps {
   const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
@@ -663,6 +713,7 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
     dataDir,
     buildInfra: (runId) => core.releaseBuildInfra({ runId, dataDir }),
     developerMode: isDeveloperMode,
+    releaseLines: async (o) => runLines(trustedTree()!, dataDir, o),
     activation: async () => {
       const base = trustedTree() ?? process.env['AURA_WORKSPACE_DIR'] ?? '/workspace';
       return await import(/* @vite-ignore */ pathToFileURL(join(base, ACTIVATE_MODULE)).href) as ActivationModule;

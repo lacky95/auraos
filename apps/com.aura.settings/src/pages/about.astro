@@ -594,6 +594,7 @@ const S = {
       const b = await r.json().catch(() => ({}));
       return { ok: r.ok, status: r.status, body: b };
     }
+    let relSigned = false;
     async function loadRelease() {
       let s;
       try { const r = await fetch(osUrl('/api/admin/release')); if (!r.ok) return; s = await r.json(); } catch { return; }
@@ -602,7 +603,10 @@ const S = {
       btn.hidden = true; rebuildBtn.hidden = true;   // Normal mode updates by release, not by git
       document.getElementById('rel-current').textContent = relLabel(s.current);
       document.getElementById('rel-previous').textContent = relLabel(s.previous);
-      document.getElementById('rel-channel').textContent = `${s.channel}${s.channel === 'main' ? ' (unsigned)' : ''} · security updates: ${s.securityPolicy}`;
+      document.getElementById('rel-channel').textContent = `${s.channel}${s.channel === 'main' ? ' (unsigned)' : ''}${s.pointer.line ? ` · release line ${s.pointer.line}` : ''} · security updates: ${s.securityPolicy}`;
+      relSigned = s.channel === 'signed';
+      relBuildBtn.textContent = relSigned ? 'Update' : 'Build latest release';
+      if (s.update && s.update.state === 'stopped') relSay(`The update to ${s.update.version} stopped: ${s.update.message}`);
       relRollbackBtn.disabled = !s.previous || s.running;
       relBuildBtn.disabled = s.running;
       relHeld.hidden = !s.held;
@@ -635,10 +639,21 @@ const S = {
         li.appendChild(b);
         relBuilt.appendChild(li);
       }
-      if (!ready.length) relSay(s.running ? 'A release job is running.' : 'No other release is built. Build the latest one from the update channel.');
+      if (!ready.length && !(s.update && s.update.state === 'stopped')) relSay(s.running ? 'A release job is running.' : 'No other release is built. Build the latest one from the update channel.');
     }
     relBuildBtn?.addEventListener('click', async () => {
       relBuildBtn.disabled = true;
+      // The signed channel follows this installation's release line (`aura update`); a source that has no lines yet builds as before.
+      if (relSigned) {
+        const up = await relSend('/api/admin/release/update', {});
+        if (!(up.status === 409 && up.body.error === 'no-lines')) {
+          relSay(!up.ok ? (up.body.message || up.body.error || `Could not update (HTTP ${up.status}).`)
+            : up.body.upToDate ? `Nothing newer in release line ${up.body.line}.${up.body.successor ? ` It has a successor: aura update --line ${up.body.successor}` : ''}`
+              : `Building ${up.body.version} (job ${up.body.job}). AuraOS restarts on it when it is ready.`);
+          if (!up.ok || up.body.upToDate) relBuildBtn.disabled = false;
+          return;
+        }
+      }
       const res = await relSend('/api/admin/release/build', {});
       relSay(res.ok ? `Building (job ${res.body.job}). It appears here when it is ready; the running release is untouched.` : (res.body.message || res.body.error || `Could not build (HTTP ${res.status}).`));
       if (!res.ok) relBuildBtn.disabled = false;

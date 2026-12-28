@@ -1802,6 +1802,17 @@ Keep a release whose activation was interrupted before it was checked (the owner
 
 One build or activation job checklist.
 
+### `aura update`
+
+Update AuraOS itself within its release line (apps: aura nexus app update).
+
+| Flag | Meaning |
+|---|---|
+| `--list` | show every release line and what is available; changes nothing |
+| `--line <name>` | switch to another release line, e.g. rc11, or to the one main recommends (your password) |
+| `-o, --output <format>` | with --list: wide \| json \| yaml |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 ### `aura completion <shell>`
 
 Print a shell completion script (bash | zsh): eval "$(aura completion bash)"

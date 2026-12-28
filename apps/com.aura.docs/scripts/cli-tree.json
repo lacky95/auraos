@@ -3797,7 +3797,7 @@
     {
       "path": "release",
       "args": "",
-      "description": "Locked releases of a Normal-mode install: status, build, activate, rollback (Phase 6).",
+      "description": "Locked releases of a Normal-mode install: status, build, activate, rollback.",
       "aliases": [],
       "hidden": false,
       "options": []
@@ -3880,6 +3880,31 @@
       "aliases": [],
       "hidden": false,
       "options": []
+    },
+    {
+      "path": "update",
+      "args": "",
+      "description": "Update AuraOS itself within its release line (apps: aura nexus app update).",
+      "aliases": [],
+      "hidden": false,
+      "options": [
+        {
+          "flags": "--list",
+          "description": "show every release line and what is available; changes nothing"
+        },
+        {
+          "flags": "--line <name>",
+          "description": "switch to another release line, e.g. rc11, or to the one main recommends (your password)"
+        },
+        {
+          "flags": "-o, --output <format>",
+          "description": "with --list: wide | json | yaml"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "app",

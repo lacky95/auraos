@@ -57,7 +57,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { layout, RELEASE_ID_RE } from '../release/paths.js';
+import { layout, LINE_NAME_RE, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
@@ -255,6 +255,8 @@ export interface StartOptions {
   infra?: { file: string; dir: string } | null;
   /** `release`: the built release to switch to. */
   releaseId?: string;
+  /** `release`: the release line the installation follows from this switch on (`aura update`; os/release/lines.mjs checks it again). */
+  line?: string;
   /** `release`: D35, Terminal sessions switch now or on their next start (default). */
   when?: 'now' | 'next-start';
   /** `rollback`: also restore the data snapshot of the switch into the current release (Q35). */
@@ -861,6 +863,7 @@ export class SelfUpdater {
     if (!to || !RELEASE_ID_RE.test(to)) {
       return { ok: false, reason: mode === 'release' ? 'No release id to activate.' : 'There is no previous release to roll back to.' };
     }
+    if (opts.line !== undefined && !LINE_NAME_RE.test(opts.line)) return { ok: false, reason: `Not a release line: ${opts.line}` };
     if (to === from && !restoreOnly) return { ok: false, reason: `Release ${to} is already current.` };
     const toRec = readJsonFile<ReleaseRecordLite & { meta?: { signed?: boolean; securityUpdate?: boolean; severity?: string } }>(join(L.release(to), 'release.json'));
     const fromRec = readJsonFile<ReleaseRecordLite>(join(L.release(from), 'release.json'));
@@ -896,7 +899,7 @@ export class SelfUpdater {
     writeFileSync(this.jobFile(id), JSON.stringify(job, null, 2));
     const script = releaseScript({
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode,
-      from, to, restoreSnapshot, fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
+      from, to, restoreSnapshot, ...(mode === 'release' && opts.line ? { line: opts.line } : {}), fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container,
       confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
     });
@@ -959,6 +962,8 @@ export class SelfUpdater {
    */
   startBuild(opts: {
     fetchFrom: string; channel: 'signed' | 'main'; maturity?: string; ref?: string; composition: 'desktop' | 'server';
+    /** The release line the build follows and the commit it must be (`aura update`: what the owner approved). */
+    line?: string; expectCommit?: string;
     /**
      * D94: the build's infrastructure inputs (infra/build.ts `releaseBuildInfra`, prepared by the async
      * caller): `file` goes to the builder as `--infra`, `dir` (its secrets) is removed when the build ends.
@@ -974,6 +979,8 @@ export class SelfUpdater {
     if (!pointer?.current || !RELEASE_ID_RE.test(pointer.current)) return { ok: false, reason: 'This install does not run from a release (Normal mode): the first release is built by install.sh.' };
     if (!/^(https:\/\/|\/)\S+$/.test(opts.fetchFrom)) return { ok: false, reason: 'The release source must be an https URL or a local path (aura/release/source.json).' };
     if (opts.ref !== undefined && !/^v?[0-9A-Za-z][0-9A-Za-z.+_-]{0,100}$/.test(opts.ref)) return { ok: false, reason: `Invalid release ref: ${opts.ref}` };
+    if (opts.line !== undefined && opts.line !== 'main' && !LINE_NAME_RE.test(opts.line)) return { ok: false, reason: `Not a release line: ${opts.line}` };
+    if (opts.expectCommit !== undefined && !/^[0-9a-f]{40,64}$/.test(opts.expectCommit)) return { ok: false, reason: 'Invalid commit.' };
     if (opts.maturity !== undefined && !['alpha', 'beta', 'stable'].includes(opts.maturity)) return { ok: false, reason: `Invalid maturity: ${opts.maturity}` };
     if (renderDigest(this.dataDir) !== null && !opts.infra) {
       return { ok: false, reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
@@ -988,6 +995,8 @@ export class SelfUpdater {
       ...(opts.channel === 'signed' ? ['--keys', `${trusted}/os/release-keys`, ...(existsSync(L.trustedKeys) ? ['--keys', '/data/aura/release/trusted-keys'] : [])] : []),
       ...(opts.maturity ? ['--maturity', opts.maturity] : []),
       ...(opts.ref ? ['--ref', opts.ref] : []),
+      ...(opts.line ? ['--line', opts.line] : []),
+      ...(opts.expectCommit ? ['--expect-commit', opts.expectCommit] : []),
       ...(opts.infra ? ['--infra', opts.infra.file] : []),
     ];
     const script = builderScript({ jobId, argv, infraDir: opts.infra?.dir ?? null });
@@ -1783,6 +1792,8 @@ interface ReleaseScriptInput {
   project: string; composeFiles: string[]; workDir: string; confirmInsecure: string;
   /** The shell's container name (probe(); D121 aura-<scope>-shell), the script's docker handle; default the legacy aura-shell. */
   shellContainer?: string;
+  /** `release`: the release line that is saved with the switch. */
+  line?: string;
   /** The data volume by name (the builder's mounts; release-ctl.sh in a throwaway container). */
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
@@ -1790,7 +1801,7 @@ interface ReleaseScriptInput {
   /** `to-normal`: where later releases come from (source.json, written once the install is Normal). */
   sourceUrl?: string;
   /** Tests: the data root, the activation module, release-ctl, the builder, the shell's base URL, the health budget and poll (s). */
-  dataDir?: string; activate?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
+  dataDir?: string; activate?: string; lines?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
 }
 
 /** Render the release program (exported for tests, like renderUpdaterScript: it is generated shell). */
@@ -1811,6 +1822,7 @@ function releaseScript(o: ReleaseScriptInput): string {
   const trusted = o.mode === 'to-normal' ? o.workDir : `${data}/releases/${o.from}`;
   const act = o.activate ?? `${trusted}/os/release/activate.mjs`;
   const builder = o.builder ?? `${trusted}/os/release/builder.mjs`;
+  const lines = o.lines ?? `${trusted}/os/release/lines.mjs`;
   const url = o.shellUrl ?? 'http://aura-shell:3000';
   return `
 set -uo pipefail
@@ -1827,6 +1839,8 @@ TO_IMAGE=${JSON.stringify(o.toImage)}
 CONFIRM_INSECURE=${JSON.stringify(o.confirmInsecure)}
 TRUSTED=${JSON.stringify(trusted)}
 ACT=${JSON.stringify(act)}
+LINES=${JSON.stringify(lines)}
+LINE=${JSON.stringify(o.line ?? '')}
 BUILDER=${JSON.stringify(builder)}
 VOL=${JSON.stringify(o.dataVolume ?? '')}
 HEAD_COMMIT=${JSON.stringify(o.headCommit ?? '')}
@@ -2018,6 +2032,10 @@ if [ "$MODE" = "rollback" ] && [ "$FROM" != "$TO" ]; then
 fi
 if [ "$MODE" = "release" ]; then
   # D71 on every activation (8.SR M-B): an older release is a rollback for the same rule, re-checked on the trusted side.
+  if [ -n "$LINE" ]; then
+    # An update in or into a release line: the signed manifests are read again, after the approval and before anything stops.
+    CHECK=$(node "$LINES" check --data "$DATA" --trusted "$TRUSTED" --to "$TO" --line "$LINE" 2>>"$LOGFILE") || { step verify failed "release line"; fail "release line $LINE refused: $(printf '%s' "$CHECK" | field message)"; }
+  fi
   CHECK=$(act activation-check --to "$TO" --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
 fi
 V=$(act verify --id "$TO" --trusted "$TRUSTED") || { step verify failed "$(printf '%s' "$V" | field error)"; fail "release $TO refused: $(printf '%s' "$V" | field error)"; }
@@ -2040,7 +2058,7 @@ if [ "$MODE" = "release" ] || [ "$MODE" = "to-normal" ]; then
     P=$(act adopt-first --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: $(printf '%s' "$P" | field error)"; }
     printf 'normal\n' > "$MODE_FILE"
   else
-    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
+    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP" \${LINE:+--line "$LINE"}) || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
   fi
   step switch done "$FROM → $TO (writes held)"
   step restore skipped "a release activation keeps the data"

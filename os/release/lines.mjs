@@ -27,6 +27,7 @@
 // Everything else is an error with a code: shown as unknown, and refused for updates (no fallback).
 //
 //   node lines.mjs list --data D --trusted T --url URL                 every line, as JSON (the interface for agents)
+//        --stored instead of --url: the copy the last build fetched, without the network (`readAt` null: not current)
 //   node lines.mjs plan --data D --trusted T --url URL [--line L]      what an update would install; exit 3 = refused
 //   node lines.mjs check --data D --trusted T --to R --line L          right before a switch: may this installation take release R in L?
 //
@@ -41,6 +42,7 @@ import {
   maturityOfVersion, meetsMaturity, parseArgs, resolveCommit, selectRelease, seriesOf, tryGit, verifySignature, verifyTagWithChain,
   LINE_SIG_DOMAIN,
 } from '../release-verify.mjs';
+import { FLOOR_FILE, FloorError, effectiveFloor, floorRefusal, parseFloor } from './floor.mjs';
 import { currentTrust, readPointer, readRelease } from './activate.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { LINE_NAME_RE, layout } from './layout.mjs';
@@ -422,26 +424,43 @@ export async function withSource({ url, mirror = null, timeoutMs = 120_000 }, fn
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** `list` and `plan` (the CLI below, and the shell's routes through it). */
+/** What the approval of an update names besides the version, and the supported upgrade floor (floor.mjs) before anything is built. */
+function targetMeta(repo, t, trust, current) {
+  const { meta, commit, gitTree } = verifyTagWithChain(repo, t.tag, trust);
+  const floor = floorRefusal({ from: current, to: t.version, minFrom: effectiveFloor(meta.minFrom ?? null, parseFloor(tryGit(repo, ['cat-file', 'blob', `${commit}:${FLOOR_FILE}`]))) });
+  if (floor) refuse(floor.code, floor.message);
+  return { commit, tree: gitTree, securityUpdate: meta.securityUpdate === true, severity: meta.severity ?? null, advisories: meta.advisories ?? [] };
+}
+
+/**
+ * `list` and `plan` (the CLI below, and the shell's routes through it). It writes nothing under the data root: the
+ * accepted serials, the pointer and the mirror are a build's and a switch's.
+ */
 export async function query({ dataRoot, trusted, url, choice }) {
   const trust = currentTrust(dataRoot, trusted);
   const accepted = readAccepted(dataRoot);
   const inst = installedState(dataRoot);
-  return withSource({ url, mirror: layout(dataRoot).mirror }, (repo) => {
+  const mirror = layout(dataRoot).mirror;
+  const read = (repo) => {
     const res = resolveLines(repo, { trust, accepted });
-    const view = { source: shownUrl(url), readAt: new Date().toISOString(), ...listView(res, inst) };
+    const view = { source: url ? shownUrl(url) : null, readAt: url ? new Date().toISOString() : null, ...listView(res, inst) };
     if (choice === undefined) return view;
+    if (!res.anyManifest) refuse('no-lines', 'the source has no release line manifest yet: name a version instead (aura release build <tag>)');
     const from = installedLine(res, inst);
     const line = choice ?? from ?? refuse('no-line', 'the release line of this installation is not known: choose one with aura update --line <name>');
-    return { ...view, target: chooseTarget(res, { choice: line, from, current: inst.version }) };
-  });
+    const target = chooseTarget(res, { choice: line, from, current: inst.version });
+    return { ...view, target: target.upToDate ? target : { ...target, ...targetMeta(repo, target, res.trust, inst.version) } };
+  };
+  if (url) return withSource({ url, mirror }, read);
+  if (!existsSync(join(mirror, 'HEAD'))) refuse('source-unreachable', 'nothing was fetched from the release source yet');
+  return read(mirror);
 }
 
 export async function main(argv = process.argv.slice(2)) {
   const a = parseArgs(argv, []);
   const out = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
   const [cmd] = a._;
-  if (!['list', 'plan', 'check'].includes(cmd) || !a.data || (cmd !== 'check' && !a.url)) { process.stderr.write('usage: lines.mjs list|plan|check --data D --trusted T … (see the file header)\n'); return 64; }
+  if (!['list', 'plan', 'check'].includes(cmd) || !a.data || (cmd === 'plan' && !a.url) || (cmd === 'list' && !a.url === !a.stored)) { process.stderr.write('usage: lines.mjs list|plan|check --data D --trusted T … (see the file header)\n'); return 64; }
   try {
     if (cmd === 'check') {
       const no = lineCheck(a.data, { to: String(a.to), line: String(a.line), trust: currentTrust(a.data, a.trusted) });
@@ -451,8 +470,9 @@ export async function main(argv = process.argv.slice(2)) {
     out({ ok: true, ...await query({ dataRoot: a.data, trusted: a.trusted, url: a.url, ...(cmd === 'plan' ? { choice: a.line ?? null } : {}) }) });
     return 0;
   } catch (e) {
-    out({ ok: false, code: e.code ?? 'lines-failed', message: e instanceof LineError || e instanceof ReleaseVerifyError ? e.message : 'the release lines could not be read' });
-    if (!(e instanceof LineError || e instanceof ReleaseVerifyError)) process.stderr.write(`${e.stack ?? e}\n`);
+    const named = e instanceof LineError || e instanceof ReleaseVerifyError || e instanceof FloorError;
+    out({ ok: false, code: named ? e.code : 'lines-failed', message: named ? e.message : 'the release lines could not be read' });
+    if (!named) process.stderr.write(`${e.stack ?? e}\n`);
     return 3;
   }
 }

@@ -5,8 +5,10 @@ import { color, fail, ok } from '../lib/format.js';
 /**
  * `aura release` (Phase 6 stream U): the locked releases of a Normal-mode
  * install (shell lib/release/releaseAdmin.ts, `/api/admin/release/**`).
- * Developer Mode answers with its own workflow: `aura update` (Settings →
- * About) fast-forwards /workspace and rebuilds; the owner manages git.
+ * Developer Mode answers with its own workflow: Settings → About
+ * fast-forwards /workspace and rebuilds; the owner manages git. The newest
+ * version of the release line is `aura update` (update.ts); this group is for
+ * exact versions and the way back.
  *
  *   aura release status              current and previous release, channel, provenance, held state, last job
  *   aura release ls                  the releases on disk
@@ -31,13 +33,15 @@ interface Status {
   message?: string;
   channel?: string;
   securityPolicy?: string;
-  pointer?: { current: string; previous: string | null; switchedAt: string } | null;
+  pointer?: { current: string; previous: string | null; switchedAt: string; line?: string } | null;
   current?: ReleaseView | null;
   previous?: ReleaseView | null;
   releases?: ReleaseView[];
   held?: { abandoned: boolean; marker: { jobId: string | null; to: string | null; at: string | null } } | null;
   snapshots?: Array<{ id: string; createdAt: string; toRelease: string }>;
   running?: boolean;
+  /** `aura update`: building, switching, or why it stopped. */
+  update?: { state: 'building' | 'switching' | 'stopped'; job: string; version: string; line: string; message: string | null } | null;
   job?: Job | null;
 }
 
@@ -71,6 +75,7 @@ async function status(): Promise<void> {
   const s = await api.get<Status>('/api/admin/release');
   if (s.mode === 'developer' && !s.pointer) { console.log(`mode:      ${color.yellow('developer')}\n${color.dim(s.message ?? '')}`); return; }
   console.log(`channel:   ${s.channel}${s.channel === 'main' ? color.yellow(' (unsigned)') : ''}  security updates: ${s.securityPolicy}`);
+  if (s.pointer?.line) console.log(`line:      ${s.pointer.line}`);
   line('current:   ', s.current);
   line('previous:  ', s.previous);
   if (s.held) {
@@ -79,6 +84,10 @@ async function status(): Promise<void> {
       : color.yellow(`held:      verifying ${s.held.marker.to ?? 'the new release'}: changes are held until it is healthy`));
   }
   if (s.snapshots?.length) console.log(`snapshots: ${s.snapshots.map((x) => `${x.id} ${color.dim(x.createdAt)}`).join(', ')}`);
+  if (s.update) {
+    const u = s.update;
+    console.log(u.state === 'stopped' ? color.red(`update:    ${u.version} stopped: ${u.message ?? ''}`) : `update:    ${u.version} (${u.line}) ${u.state}, build job ${u.job}`);
+  }
   if (s.job) printJob(s.job);
 }
 
@@ -95,7 +104,7 @@ async function list(): Promise<void> {
 export function registerRelease(program: Command): void {
   const release = program
     .command('release')
-    .description('Locked releases of a Normal-mode install: status, build, activate, rollback (Phase 6).');
+    .description('Locked releases of a Normal-mode install: status, build, activate, rollback.');
   release.command('status').description('The current and previous release, channel, provenance, held state and the last job.')
     .action(async () => { try { await status(); } catch (err) { fail(`release status: ${errText(err)}`); } });
   release.command('ls').description('The releases on disk.')
