@@ -178,6 +178,11 @@ command for the one-time code at its end, and this one works from any folder:
 docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura setup-code
 ```
 
+Use it only when this host has one AuraOS, and it is running. `No such container: aura`
+means that none is running. With more than one, running or stopped, use the
+container's name:
+[Find the AuraOS container](https://docs.aura.lakner.io/docs/troubleshooting/#find-the-auraos-container-on-the-host).
+
 On the desktop, the bell at the bottom right holds a *Welcome to AuraOS*
 checklist with the next steps. Open the launcher with the `⣿` button in the
 dock or `Ctrl+Alt+Space`.
