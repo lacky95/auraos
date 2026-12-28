@@ -68,6 +68,22 @@ const refuse = (code, message) => { throw new LineError(code, message); };
 
 const NO_LINE_YET = 'this installation follows no release line yet: aura update --list shows them, and aura update --line <name> chooses one';
 
+
+/**
+ * A build on an installation without a line (0.0.x, an unsigned one; also the target of a D121 migration, built on the
+ * legacy volume, where no `aura update` exists): it chooses nothing, and says what to add to the same command.
+ */
+function noLineForBuild(res) {
+  const open = res.rows.filter((r) => r.type === 'release' && !r.error && r.latest && r.state !== 'eol');
+  const main = res.rows.find((r) => r.type === 'default' && !r.error && r.latest);
+  const own = main && open.find((r) => r.line === main.originLine);
+  const named = own ? [{ line: own.line, version: main.latest.version }] : open.map((r) => ({ line: r.line, version: r.latest.version }));
+  const why = 'this installation follows no release line yet, and a build does not choose one';
+  if (!named.length) return `${why}. The source has no line to choose now: ${res.rows.map((r) => `${r.line}: ${r.error?.code ?? r.state ?? 'nothing published'}`).join(', ')}`;
+  return `${why}. Run the same command again with the exact version: ${named.map((n) => `--ref v${n.version} (line ${n.line}${own ? ', recommended by main' : ''})`).join(' or ')}. `
+    + `In a running AuraOS with \`aura update\`: ${named.map((n) => `aura update --line ${n.line}`).join(' or ')}`;
+}
+
 const isChoice = (l) => l === DEFAULT_LINE || (typeof l === 'string' && LINE_NAME_RE.test(l));
 export const branchOf = (line) => (line === DEFAULT_LINE ? DEFAULT_LINE : `release/${line}`);
 export const lineTag = (line, serial) => `line/${line}/${serial}`;
@@ -374,7 +390,7 @@ export function selectForBuild(repo, { channel = 'signed', maturity = 'alpha', r
   if (line === undefined && !res.anyManifest) return before('the source has no release line manifest yet: the newest signed release is taken');
   const from = firstInstall ? null : lineLeft(res, installed);
   const choice = line ?? (firstInstall ? DEFAULT_LINE : from);
-  if (!choice) refuse('no-line', NO_LINE_YET);
+  if (!choice) refuse('no-line', noLineForBuild(res));
   if (ref !== undefined && !(ref.startsWith('v') && isSemver(ref.slice(1)))) refuse('line-mismatch', `${ref} is not a release tag: it belongs to no line`);
   const t = chooseTarget(res, { choice, from, version: ref?.slice(1) ?? null });
   if (ref === undefined && !meetsMaturity(maturityOfVersion(t.version), maturity)) refuse('no-release', `${choice} announces ${t.version}, which is below maturity ${maturity}`);
