@@ -7,7 +7,7 @@
 // @security-test system-mode
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +78,29 @@ test('the mode: normal by default (Phase 6), the switch file, AURA_SYSTEM_MODE m
   writeFileSync(systemModeFile(), 'root\n');
   delete process.env['AURA_SYSTEM_MODE'];
   assert.equal(systemModeState().mode, 'normal', 'an invalid file falls back to the default');
+});
+
+test('writing the mode: a full disk or a kill leaves the old value, never an empty file (a checkout would start in Developer Mode)', () => {
+  writeSystemMode('normal');
+  const next = `${systemModeFile()}.new`;
+  symlinkSync('/dev/full', next);
+  assert.throws(() => writeSystemMode('developer'), /ENOSPC/);
+  assert.equal(readFileSync(systemModeFile(), 'utf8'), 'normal\n');
+  assert.equal(systemMode(), 'normal');
+  assert.equal(existsSync(next), false, 'nothing left beside it');
+
+  // Killed between the write and the rename: a process of its own, SIGKILL at the rename.
+  const lib = new URL('../src/lib/systemMode.ts', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    fs.renameSync = () => process.kill(process.pid, 'SIGKILL'); syncBuiltinESMExports();
+    (await import(${JSON.stringify(lib)})).writeSystemMode('developer');`], { cwd: new URL('..', import.meta.url), encoding: 'utf8' });
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  assert.equal(readFileSync(next, 'utf8'), 'developer\n', 'killed right there');
+  assert.equal(readFileSync(systemModeFile(), 'utf8'), 'normal\n');
+  assert.equal(migrateSystemModeFile(), null, 'the next start changes nothing');
+  writeSystemMode('developer');
+  assert.equal(readFileSync(systemModeFile(), 'utf8'), 'developer\n', 'a leftover is written over');
 });
 
 test('Phase 6 migration (D60): a checkout install without a mode gets developer, audited once; set files and release trees are untouched', async () => {

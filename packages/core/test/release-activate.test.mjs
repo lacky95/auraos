@@ -109,8 +109,10 @@ test('crash points: the pointer is old or new, never half; a hold without a job 
 test('snapshot and restore: complete or absent, hashed, the replaced data kept aside, a corrupt snapshot refused', () => {
   const { data, a, b } = install({ b: { record: { migrations: [{ id: 'm1', paths: ['apps/x/db'] }] } } });
   write(data, 'apps/x/db/state.json', '{"v":1}');
+  write(data, 'aura/system-mode', 'normal\n');
   const s = A.snapshot(data, { from: a.id, to: b.id, jobId: JOB2 });
   assert.ok(s.files.some((f) => f.path === 'kv/dump.rdb'));
+  assert.ok(!s.files.some((f) => f.path === 'aura/system-mode'), 'between two releases the mode is not data: a restore never changes it');
   assert.ok(s.files.some((f) => f.path === 'apps/x/db/state.json'), 'a declared migration path is snapshotted');
   assert.equal(s.fromRelease, a.id);
   assert.equal(existsSync(join(data, 'aura/release/snapshots', `${s.id}.tmp`)), false);

@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, V, tmp, write } from './release-fixtures.mjs';
 import { RELEASE_STEPS, renderReleaseScript } from '../dist/updater/SelfUpdater.js';
@@ -299,6 +299,7 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  write(data, 'aura/system-mode', 'developer\n');
   const ws = checkout();
   const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40), sourceUrl: 'https://example.invalid/aura.git' } });
   assert.equal(r.status, 0, r.log);
@@ -323,6 +324,7 @@ test('to-normal: the record of a Developer install (old address, mode developer)
     const CID = 'main-cccccccccccc-33333333';
     putRelease(data, CID);
     write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+    write(data, 'aura/system-mode', 'developer\n');
     write(data, 'aura/release/source.json', old);
     const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...(fails ? { FAIL_RELEASE: CID } : {}) }, extra: { workDir: checkout(), headCommit: 'h'.repeat(40) } });
     assert.equal(r.job.phase, fails ? 'rolled-back' : 'done', r.log);
@@ -358,6 +360,7 @@ function toNormal(env = {}, more = {}) {
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  write(data, 'aura/system-mode', 'developer\n');
   const ws = checkout();
   return { data, ws, r: run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...env }, extra: { workDir: ws, headCommit: 'h'.repeat(40), ...more } }) };
 }
@@ -404,6 +407,7 @@ test('D80 to-normal: a container that still binds the checkout fails the switch,
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  write(data, 'aura/system-mode', 'developer\n');
   const left = `/aura-p-com.aura.counter-2 volume:/v:/data:true bind:${ws0}/apps/com.aura.counter:/workspace/apps/com.aura.counter:true`;
   const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, STUB_LEFT: left }, extra: { workDir: ws0, headCommit: 'h'.repeat(40) } });
   assert.equal(r.status, 1);
@@ -428,6 +432,7 @@ test('to-normal fails before accepting writes: back to the Developer layout with
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  write(data, 'aura/system-mode', 'developer\n');
   const ws = checkout();
   const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
   assert.equal(r.status, 1);
@@ -440,6 +445,90 @@ test('to-normal fails before accepting writes: back to the Developer layout with
   assert.equal(A.readWritesHeld(data), null);
 });
 
+// The switch is possible on a checkout whose owner had recorded Normal: only the owner turns Developer Mode on, so a
+// failed switch puts back what was recorded, from the data snapshot, and never a mode of its own.
+const MODE = 'aura/system-mode';
+const FIRST = 'main-cccccccccccc-33333333';
+const modeOf = (data) => (existsSync(join(data, MODE)) ? readFileSync(join(data, MODE)).toString('latin1') : null);
+function modeSwitch(recorded, { env = { FAIL_RELEASE: FIRST }, edit } = {}) {
+  const data = tmp('aura-relscript-dev-');
+  putRelease(data, FIRST);
+  write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  mkdirSync(join(data, 'aura'), { recursive: true });
+  if (recorded !== null) writeFileSync(join(data, MODE), Buffer.from(recorded, 'latin1'), { mode: 0o600 });
+  const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: FIRST, ...env }, extra: { workDir: checkout(), headCommit: 'h'.repeat(40) }, edit });
+  return { data, r };
+}
+const RECORDED = [['normal', 'normal\n'], ['developer', 'developer\n'], ['no file', null], ['a value that names no mode', 'develop\xff\n\n']];
+
+for (const [what, recorded] of RECORDED) {
+  test(`to-normal fails with ${what} recorded: exactly that is back`, () => {
+    const { data, r } = modeSwitch(recorded);
+    assert.equal(r.job.phase, 'rolled-back', r.log);
+    assert.equal(modeOf(data), recorded);
+    if (recorded !== null) assert.equal(statSync(join(data, MODE)).mode & 0o777, 0o600, 'the file itself, not a new one');
+    assert.equal(readFileSync(join(data, 'kv/dump.rdb'), 'utf8'), 'REDIS0011 developer');
+  });
+
+  test(`to-normal, the updater killed after it wrote normal, ${what} recorded: normal until the snapshot is put back, then exactly that`, () => {
+    // The lock holder dies with it, as it does when its container is killed.
+    const wrote = ` && mv -fT "$MODE_FILE.new" "$MODE_FILE"`;
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(wrote).length, 2); return script.replace(wrote, () => `${wrote} && kill -9 "$LOCKPID" $$`); } });
+    assert.notEqual(r.status, 0);
+    assert.ok(!['done', 'failed', 'rolled-back'].includes(r.job.phase), 'the job never finished');
+    assert.equal(modeOf(data), 'normal\n');
+    assert.equal(A.readWritesHeld(data).snapshot, r.job.snapshot, 'the hold names the snapshot for whoever finishes');
+    A.abandonFirst(data, { jobId: JOB });
+    assert.equal(modeOf(data), 'normal\n', 'setting the pointer aside changes no mode');
+    A.restore(data, { snapshot: r.job.snapshot });
+    assert.equal(modeOf(data), recorded);
+  });
+}
+
+for (const [what, recorded] of RECORDED) {
+  test(`to-normal, normal cannot be recorded (a full disk), ${what} recorded: the switch is undone at once, the mode untouched`, () => {
+    const full = (script) => { const at = `printf 'normal\n' > "$MODE_FILE.new"`; assert.equal(script.split(at).length, 2); return script.replace(at, () => `ln -s /dev/full "$MODE_FILE.new"; ${at}`); };
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: full });
+    assert.equal(r.status, 1);
+    assert.equal(r.job.phase, 'failed', r.log);
+    assert.match(r.step('switch').detail, /the mode could not be recorded/);
+    assert.equal(r.step('start').status, 'pending', 'the release never started');
+    assert.equal(modeOf(data), recorded);
+    assert.equal(existsSync(LAYOUT.layout(data).pointer), false, 'the first pointer is set aside');
+    assert.equal(A.readWritesHeld(data), null);
+    assert.deepEqual(readdirSync(join(data, 'aura')).filter((n) => n.startsWith('system-mode.')), [], 'nothing left beside it');
+    assert.match(r.dockerLog, /^stop -t 15 aura-shell$[\s\S]*^start aura-shell$/m, 'the Developer container runs again');
+  });
+
+  test(`to-normal, the updater killed between writing normal and putting it in place, ${what} recorded: the mode untouched`, () => {
+    const place = 'mv -fT "$MODE_FILE.new" "$MODE_FILE"';
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(place).length, 2); return script.replace(place, () => `kill -9 "$LOCKPID" $$ && ${place}`); } });
+    assert.notEqual(r.status, 0);
+    assert.equal(readFileSync(join(data, `${MODE}.new`), 'utf8'), 'normal\n', 'killed right there');
+    assert.equal(modeOf(data), recorded);
+  });
+}
+
+test('to-normal fails and the way back fails too: the mode stays normal, and is never missing (a checkout without the file starts in Developer Mode)', () => {
+  const aside = modeSwitch('developer\n', { edit: (script) => script.replace('act abandon-first --job "$ID" >/dev/null ||', 'false ||') });
+  assert.match(aside.r.step('rollback').detail, /pointer not set aside/);
+  assert.equal(modeOf(aside.data), 'normal\n');
+  // The copy out of the snapshot fails (a full disk) between the old file and the new one.
+  const cp = tmp('aura-relscript-cp-');
+  writeFileSync(join(cp, 'cp'), '#!/bin/sh\ncase "$*" in *"/data/aura/system-mode "*) exit 1 ;; esac\nexec /bin/cp "$@"\n', { mode: 0o755 });
+  const full = modeSwitch('developer\n', { edit: (script) => script.replace('act restore --snapshot "$SNAP"', `PATH=${cp}:$PATH act restore --snapshot "$SNAP"`) });
+  assert.match(full.r.step('rollback').detail, /snapshot restore failed/);
+  assert.equal(modeOf(full.data), 'normal\n');
+});
+
+test('to-normal succeeds: normal is recorded, whatever was there', () => {
+  for (const [, recorded] of RECORDED) {
+    const { data, r } = modeSwitch(recorded, { env: {} });
+    assert.equal(r.job.phase, 'done', r.log);
+    assert.equal(modeOf(data), 'normal\n');
+  }
+});
+
 // ── D80 #8 (run 20261208-140115-vm4): the first Normal start through the updater ──
 // G1-ARI-1 (owner decision 2026-12-09): the D80 recovery runs through the container runtime's holder ops
 // (runtimes/container/holderOps.ts) inside the updater container, so it works with the kernel and its API DOWN.
@@ -448,6 +537,7 @@ test('G1-ARI-1 to-normal, kernel and API down: the Developer layout comes back t
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  write(data, 'aura/system-mode', 'developer\n');
   const ws = checkout();
   const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, FAIL_RELEASE: CID, STUB_API_FOLLOWS_KERNEL: '1' }, extra: { workDir: ws, headCommit: 'h'.repeat(40) } });
   assert.equal(r.status, 1);
@@ -477,6 +567,7 @@ function toNormalRun(env = {}, edit) {
   const CID = 'main-cccccccccccc-33333333';
   putRelease(data, CID);
   write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+  write(data, 'aura/system-mode', 'developer\n');
   const ws = checkout();
   return { data, r: run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...env }, extra: { workDir: ws, headCommit: 'h'.repeat(40) }, edit }) };
 }
