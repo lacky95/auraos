@@ -279,3 +279,8 @@ export function assertGitUrl(url: string): string {
   if (!ok) throw new Error(`${JSON.stringify(url)} is not a repository address AuraOS uses: give an http(s), ssh, git or file URL, or user@host:path`);
   return url;
 }
+
+/** A git remote URL without any user or password in it (safe to show): everything up to the last `@` before the path. */
+export function withoutCredentials(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/]*@/i, '$1');
+}

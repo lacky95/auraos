@@ -120,7 +120,7 @@ function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = n
   }));
   const script = renderReleaseScript({
     jobFile, logFile: join(work, 'job.log'), jobId: JOB, mode, from, to, restoreSnapshot, fromImage: 'aura-shell:same', toImage: 'aura-shell:same',
-    confirmInsecure: '', dataDir: data, activate: ACT, releaseCtl: join(work, 'bin', 'release-ctl.sh'), builder: join(work, 'bin', 'builder'), dataVolume: 'p_aura-app-data', ...extra, shellUrl: 'http://shell.invalid', healthBudget: 4, poll: 1,
+    confirmInsecure: '', dataDir: data, activate: ACT, releaseCtl: join(work, 'bin', 'release-ctl.sh'), builder: join(work, 'bin', 'builder'), dataVolume: 'p_aura-app-data', ...(mode === 'to-normal' ? { sourceUrl: 'https://example.invalid/aura.git' } : {}), ...extra, shellUrl: 'http://shell.invalid', healthBudget: 4, poll: 1,
   });
   const file = join(work, 'run.sh');
   writeFileSync(file, edit(script));
@@ -313,6 +313,43 @@ test('to-normal: the clean HEAD built under the job lock, snapshot, first pointe
   assert.equal(r.ctl.trim(), 'up', 'the Normal layout comes up through release-ctl.sh');
   assert.equal(A.readWritesHeld(data), null);
   assert.equal(JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8')).url, 'https://example.invalid/aura.git');
+  assert.deepEqual(readdirSync(join(data, 'aura/release')).filter((f) => f.startsWith('source.json.')), [], 'no prepared copy stays');
+});
+
+test('to-normal: the record of a Developer install (old address, mode developer) is replaced, once writes are accepted', () => {
+  const old = JSON.stringify({ v: 1, url: 'https://old.invalid/aura.git', mode: 'developer', commit: 'old' });
+  for (const [fails, url, mode] of [[false, 'https://example.invalid/aura.git', 'normal'], [true, 'https://old.invalid/aura.git', 'developer']]) {
+    const data = tmp('aura-relscript-dev-');
+    const CID = 'main-cccccccccccc-33333333';
+    putRelease(data, CID);
+    write(data, 'kv/dump.rdb', 'REDIS0011 developer');
+    write(data, 'aura/release/source.json', old);
+    const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...(fails ? { FAIL_RELEASE: CID } : {}) }, extra: { workDir: checkout(), headCommit: 'h'.repeat(40) } });
+    assert.equal(r.job.phase, fails ? 'rolled-back' : 'done', r.log);
+    const now = JSON.parse(readFileSync(join(data, 'aura/release/source.json'), 'utf8'));
+    assert.deepEqual([now.url, now.mode], [url, mode]);
+    assert.deepEqual(readdirSync(join(data, 'aura/release')).filter((f) => f.startsWith('source.json.')), []);
+  }
+});
+
+test('to-normal: an update source that cannot be written refuses the switch before anything stops; one that cannot take its place is said', () => {
+  const make = () => { const data = tmp('aura-relscript-dev-'); const CID = 'main-cccccccccccc-33333333'; putRelease(data, CID); write(data, 'kv/dump.rdb', 'x'); return { data, CID }; };
+  const go = ({ data, CID }, more = {}) => run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID }, extra: { workDir: checkout(), headCommit: 'h'.repeat(40), ...more } });
+  const full = make();
+  mkdirSync(join(full.data, `aura/release/source.json.${JOB}`), { recursive: true }); // the write fails (also for root)
+  for (const r of [go(full), go(make(), { sourceUrl: '' })]) {
+    assert.equal(r.job.phase, 'failed', r.log);
+    assert.match(r.job.log.at(-1), /update source .* could not be written .*the Developer layout is unchanged/);
+    assert.equal(r.step('verify').status, 'failed');
+    assert.equal(r.step('stop').status, 'pending', 'nothing was stopped');
+    assert.doesNotMatch(r.dockerLog, /^(stop|rm)/m);
+  }
+  const taken = make();
+  mkdirSync(join(taken.data, 'aura/release/source.json/x'), { recursive: true });
+  const r = go(taken);
+  assert.equal(r.job.phase, 'done', r.log);
+  assert.match(r.job.sourceError, /source\.json could not be written/);
+  assert.match(r.job.log.join('\n'), /WARNING: the update source \(https:\/\/example\.invalid\/aura\.git\) could not be recorded .*gets no updates/);
 });
 
 // ── D80 Option A (owner decision 2026-12-07): the switch reports success only in a verified safe state ──
@@ -450,6 +487,7 @@ test('G1-ARI-1 fault, SELinux/socket denial: a refused container listing fails t
   assert.equal(r.step('mounts').status, 'failed');
   assert.match(r.step('mounts').detail, /could not list the running containers/);
   assert.match(r.job.error, /Developer mounts unverified/);
+  assert.equal(r.step('health').status, 'done', 'the kernel was healthy: the mounts step names what failed');
   assert.match(r.log, /avc: denied/, 'the engine\'s refusal is in the job log');
   assert.equal(r.job.phase, 'rolled-back', r.log);
   assert.notEqual(r.step('accept').status, 'done');
