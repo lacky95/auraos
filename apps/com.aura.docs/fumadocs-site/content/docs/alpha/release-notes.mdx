@@ -41,11 +41,23 @@ released version yet. Items marked *(verify at the gate)* are not confirmed.
   minimum)*. Older installations upgrade through that release first. This
   is a transitional rule for the first alpha; from the first public alpha on
   an explicit upgrade compatibility policy applies.
-- **Before you upgrade:** *(backup step, from the release's upgrade guide)*
-- **After you upgrade:** *(restart steps, if any; for example whether running
-  apps must be restarted to take on new container settings, verify at the
-  gate)*
-- **Rollback:** *(where and how, from the release page)*
+- **From 0.0.x there is no self-service upgrade yet.** The alpha uses new names
+  and settings for its containers, volumes and network, so an existing
+  installation has to be moved with the migration tool that comes with the
+  release (`os/release/migrate-d121.mjs`). Its steps for owners are not
+  published yet. Until they are, keep your installation as it is.
+- **Settings → About → Update on 0.0.72 does not lead to the alpha.** The old
+  updater cannot write the new settings, so Docker Compose refuses the new
+  version. The updater then restores the previous one, and AuraOS should come
+  back as it was *(verify at the gate, on a real 0.0.72 installation)*. Trying
+  again gives the same result.
+- **Removing the `aura-shell` container and installing again is not an
+  upgrade:** the new installation starts without your apps and data. The
+  installer refuses while that container exists.
+- **Before you upgrade:** *(backup step, with the published steps)*
+- **After you upgrade:** *(restart steps, if any; verify at the gate)*
+- **Rollback:** *(how to return to the old installation, and until when; with
+  the published steps)*
 
 ## Known limitations
 
