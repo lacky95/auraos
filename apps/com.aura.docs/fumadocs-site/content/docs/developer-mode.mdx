@@ -42,6 +42,9 @@ Terminal sessions end. App data is kept, and the host is not rebooted.
   standard port, which becomes `https`. A user name or token in it is left out.
   With no remote, an `http` address or a directory of the host, the switch is
   refused before anything stops.
+- Then choose a release line once: `aura update --line <name>`
+  ([release lines](/docs/updates-and-rollback#release-lines)). Until then `aura update`
+  answers `no-line`.
 
 ### Back to Developer Mode after converting
 
@@ -63,7 +66,7 @@ Before step 1, bring the checkout to the version AuraOS runs (`aura status`
 shows it) or a newer one. Older code must not start on newer data, and
 `docker compose` does not check that.
 
-In this version the way back is final: a second `aura mode normal --convert` is
+In this version you can convert only once: a second `aura mode normal --convert` is
 refused with `already-normal`, because the record of the first release stays in
 the data volume.
 

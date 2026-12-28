@@ -1,8 +1,8 @@
 ---
 title: Updates and rollback
-description: "How an AuraOS installation is updated and rolled back: what you can rely on in this alpha, and what is present but not validated in this release."
+description: "How an AuraOS installation is updated and rolled back: the commands, the release lines, and what was not tested."
 status: alpha
-verified: "0.1.0-alpha.1 @ dba574f3"
+verified: "0.1.0-alpha.rc.10 @ d101cad2"
 ---
 
 How an installation changes version depends on its layout ([Configuration](/docs/configuration)):
@@ -16,21 +16,20 @@ How an installation changes version depends on its layout ([Configuration](/docs
   checkout is older than the AuraOS that runs.
 
 <Callout type="warn" title="Known limitation">
-In this alpha, the switch between releases (`aura update`, `aura release build`, `activate`, `rollback`, `accept`), the
-Developer-layout update from Settings → About, and the host recovery below are present but **have not passed
-their end-to-end validation** for this release. Do not rely on them to update an installation you cannot
-reinstall. Before trying one, keep a copy of the data volume. Installing a newer version fresh with
-`install.sh` is the supported path.
+This version was made before any signed release was published. Switching between **published** releases
+(`aura update`, `aura release build`, `activate`, `rollback`, `accept`), updating a Developer checkout to one from
+Settings → About, and the host recovery below on such an installation are therefore **not tested**. Keep a copy of
+the data volume before you try one.
 </Callout>
 
-{/* installer-not-usable-yet: remove when the release key and the first signed release are published */}
-**Not usable yet:** `install.sh` cannot complete an installation until a release key and the first signed release
-are published. Until then, install with [these steps](/docs/installation#run-auraos); only `sh install.sh --check-only`
-is useful today.
+**What needs a published release:** `install.sh` and `aura update` work only with a source that has a signed release
+and signed release lines. `aura update --list` shows whether yours has: without them it lists only `main`, as
+`unknown`, and `aura update` answers `no-lines` and changes nothing. Without a signed release, install with
+[these steps](/docs/installation#run-auraos); `sh install.sh --check-only` works either way.
 
 ## See the current release
 
-These only read, and are supported:
+These only read:
 
 ```bash
 aura release status     # current and previous release, channel, provenance, held state, the last job
@@ -50,8 +49,8 @@ options](/docs/security-options)).
 
 ## Release lines
 
-Signed releases come in **release lines**: `rc10`, `rc11` and so on. An installation follows one line, and
-`aura update` never leaves it. The line is saved with the release and comes back with it on a rollback.
+A signed release belongs to a **release line**, named like `rc10` or `rc11`. A line exists once the maintainer has
+published its signed file in the source. An installation follows one line, and `aura update` never leaves it. The line is saved with the release and comes back with it on a rollback.
 
 | State | Meaning |
 |---|---|
@@ -76,7 +75,7 @@ release, no fetched copy that an update would rely on.
 
 ## How the release switch works
 
-What the commands do, for when they are validated. Each one that changes the installation is the owner's: in
+What the commands do. Each one that changes the installation is the owner's: in
 a Terminal it waits for your approval in the desktop.
 
 | Command | What it does |
