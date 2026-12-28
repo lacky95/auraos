@@ -176,6 +176,12 @@ export interface ReleasePointer {
   previous: string | null;
   switchedAt: string;
   jobId: string;
+  /**
+   * The release line this installation follows (`rc10`), written in the same step as the release, and the line of
+   * `previous`, which a rollback restores. Absent on older pointers: the running signed version names its line.
+   */
+  line?: string;
+  previousLine?: string;
 }
 
 /** `aura/release/source.json`: where releases come from and what was installed (install.sh). */

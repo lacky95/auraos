@@ -37,7 +37,7 @@
 //   activate.mjs activation-check --data D --to R [--confirm-insecure ADVISORIES]   D71 + the D94 infraCheck
 //   activate.mjs rollback-check --data D [--confirm-insecure ADVISORIES]
 //   activate.mjs snapshot --data D --to R --job J
-//   activate.mjs switch   --data D --to R --job J [--snapshot S]
+//   activate.mjs switch   --data D --to R --job J [--snapshot S] [--line L]   L: the release line it follows from now on
 //   activate.mjs health   --data D --since ISO
 //   activate.mjs accept   --data D --job J [--trusted T] [--url URL]
 //   activate.mjs adopt-first --data D --to R --job J [--snapshot S]   Developer → Normal: the first pointer, held
@@ -57,7 +57,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   ReleaseVerifyError, addKeyDir, compareSemver, emptyTrust, gitTreeOfDir, normalizeKeyRef, parseArgs, parsePublicKey, parseRevoked,
-  readTagRelease, verifyMeta,
+  readTagRelease, seriesOf, verifyMeta,
 } from '../release-verify.mjs';
 import { writeFileDurable, writeJsonDurable } from './durable.mjs';
 // The image's host-recovery copy (Dockerfile: layout, lock, durable, activate in /os/release/, used by release-ctl.sh)
@@ -67,7 +67,7 @@ try { ({ infraDigest } = await import('../infra/propagate.mjs')); } catch (e) { 
 import { FloorError, effectiveFloor, floorRefusal, treeFloor } from './floor.mjs';
 import { LockError, acquireLock, lockStatus } from './lock.mjs';
 import {
-  COMPLETE_MARKER, RELEASE_RECORD, assertJobId, assertReleaseId, layout, newJobId,
+  COMPLETE_MARKER, LINE_NAME_RE, RELEASE_RECORD, assertJobId, assertReleaseId, layout, newJobId,
 } from './layout.mjs';
 import { isMainModule } from '../main-module.mjs';
 
@@ -679,8 +679,9 @@ export function restore(dataRoot, { snapshot: snapId, now = new Date() }) {
 // ── the switch and the hold ─────────────────────────────────────────────────
 
 /** pointer.json → `{current: to, previous: <current>}` (temp + fsync + rename), then writes-held. */
-export function switchTo(dataRoot, { to, jobId, snapshot: snapId = null, now = new Date() }) {
+export function switchTo(dataRoot, { to, jobId, snapshot: snapId = null, line, now = new Date() }) {
   assertJobId(jobId);
+  if (line !== undefined) assertLine(line);
   const L = layout(dataRoot);
   const ptr = readPointer(dataRoot);
   if (!ptr?.current) refuse('no-release', 'no current release to switch from');
@@ -688,17 +689,41 @@ export function switchTo(dataRoot, { to, jobId, snapshot: snapId = null, now = n
   if (ptr.current === to) refuse('already-current', `release ${to} is already current`);
   // The hold first: a crash between the two leaves the OLD release held, which the owner sees and accepts.
   holdWrites(dataRoot, { jobId, from: ptr.current, to, snapshot: snapId, now });
-  return writePointer(dataRoot, { current: to, previous: ptr.current, jobId, now });
+  return writePointer(dataRoot, { current: to, previous: ptr.current, jobId, line, now });
+}
+
+function assertLine(line) {
+  if (typeof line !== 'string' || !LINE_NAME_RE.test(line)) refuse('bad-line', `not a release line: ${JSON.stringify(line)}`);
+}
+
+/**
+ * The line that belongs to `current` when the caller names none (a rollback, host recovery, an exact version): the
+ * kept one of the release it goes back to, else the present one while the version stays in its major.minor, else
+ * none (the running version then names its line).
+ */
+function lineOf(dataRoot, ptr, current) {
+  const known = (l) => (typeof l === 'string' && LINE_NAME_RE.test(l) ? l : undefined);
+  if (current === ptr?.current) return known(ptr.line);
+  if (current === ptr?.previous) return known(ptr.previousLine);
+  const series = (id) => seriesOf(readRelease(dataRoot, id)?.version ?? '');
+  return ptr?.line && series(current) !== null && series(current) === series(ptr.current) ? known(ptr.line) : undefined;
 }
 
 /**
  * The ONE pointer writer (temp + fsync + rename, durable.mjs): the updater's switch and revert and the host
  * recovery (os/release-ctl.sh use|rollback) all write pointer.json through it. The caller holds the lock.
  */
-export function writePointer(dataRoot, { current, previous = null, jobId, now = new Date() }) {
+export function writePointer(dataRoot, { current, previous = null, jobId, line, now = new Date() }) {
   assertReleaseId(current);
   if (previous !== null) assertReleaseId(previous);
-  const next = { v: 1, current, previous, switchedAt: nowIso(now), jobId };
+  // The line and the line of `previous` are in the same file: a release and its line change in one step.
+  const ptr = readPointer(dataRoot);
+  const next = {
+    v: 1, current, previous, switchedAt: nowIso(now), jobId,
+    line: line ?? lineOf(dataRoot, ptr, current), previousLine: previous === null ? undefined : lineOf(dataRoot, ptr, previous),
+  };
+  if (next.line === undefined) delete next.line;
+  if (next.previousLine === undefined) delete next.previousLine;
   writeJsonDurable(layout(dataRoot).pointer, next);
   return next;
 }
@@ -1089,7 +1114,7 @@ export async function main(argv = process.argv.slice(2)) {
         out({ ok: true, ...snapshot(data, { from: str(a.from) ?? ptr?.current, to: str(a.to), jobId: str(a.job) }) });
         return 0;
       }
-      case 'switch': out({ ok: true, pointer: switchTo(data, { to: str(a.to), jobId: str(a.job), snapshot: str(a.snapshot) ?? null }) }); return 0;
+      case 'switch': out({ ok: true, pointer: switchTo(data, { to: str(a.to), jobId: str(a.job), snapshot: str(a.snapshot) ?? null, line: str(a.line) }) }); return 0;
       case 'health': { const h = health(data, { since: str(a.since) }); out(h); return h.ok ? 0 : (h.failed ? 1 : 2); }
       case 'accept': out(await accept(data, { jobId: str(a.job), trustedTree: str(a.trusted), url: str(a.url) })); return 0;
       case 'adopt-first': out({ ok: true, pointer: adoptFirst(data, { to: str(a.to), jobId: str(a.job), snapshot: str(a.snapshot) ?? null }) }); return 0;

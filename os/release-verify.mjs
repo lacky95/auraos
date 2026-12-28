@@ -61,6 +61,8 @@ import { isMainModule } from './main-module.mjs';
 
 export const META_VERSION = 1;
 export const SIG_DOMAIN = 'AURAOS-RELEASE-META-V1\n';
+/** The domain of a release line document (os/release/lines.mjs); here so that sign.mjs needs only this file. */
+export const LINE_SIG_DOMAIN = 'AURAOS-RELEASE-LINE-V1\n';
 export const CHANNELS = Object.freeze(['signed', 'main']);
 export const MATURITIES = Object.freeze(['alpha', 'beta', 'stable']);
 export const SEVERITIES = Object.freeze(['low', 'medium', 'high', 'critical']);
@@ -86,6 +88,11 @@ const refuse = (code, message) => { throw new ReleaseVerifyError(code, message);
 
 // ── semver ──────────────────────────────────────────────────────────────────
 
+/** The `major.minor` of a version (a release line owns one, os/release/lines.mjs). */
+export function seriesOf(v) {
+  const m = SEMVER.exec(String(v));
+  return m ? `${m[1]}.${m[2]}` : null;
+}
 export const isSemver = (v) => typeof v === 'string' && SEMVER.test(v);
 
 /** The maturity a version's prerelease part names, or null for a label no maturity covers. */
@@ -274,7 +281,22 @@ export function parseSig(bytes) {
 }
 
 /** The bytes a signature covers. */
-export const signedMessage = (metaBytes) => Buffer.concat([Buffer.from(SIG_DOMAIN, 'utf8'), Buffer.from(metaBytes)]);
+export const signedMessage = (metaBytes, domain = SIG_DOMAIN) => Buffer.concat([Buffer.from(domain, 'utf8'), Buffer.from(metaBytes)]);
+
+/**
+ * The signature check every signed AuraOS document shares: `sigBytes` is the signature of a trusted, unrevoked key
+ * over `domain` + the exact bytes. Returns `{ sig, key }`; `what` names the document in a refusal.
+ */
+export function verifySignature(bytes, sigBytes, trust, { domain = SIG_DOMAIN, what = 'release metadata' } = {}) {
+  if (bytes == null || !Buffer.from(bytes).length) refuse('no-signature', `no ${what}`);
+  if (sigBytes == null || !Buffer.from(sigBytes).length) refuse('no-signature', `the ${what} is not signed`);
+  const sig = parseSig(sigBytes);
+  if (trust.revoked.has(sig.keyId)) refuse('revoked-key', `signed with revoked key ${sig.keyId}`);
+  const key = trust.keys.get(sig.keyId);
+  if (!key) refuse('untrusted-key', `signed with key ${sig.keyId}, which is not trusted here`);
+  if (!edVerify(null, signedMessage(bytes, domain), key.key, sig.raw)) refuse('bad-signature', `the signature does not match the ${what}`);
+  return { sig, key };
+}
 
 export const metaDigest = (metaBytes) => `sha256:${createHash('sha256').update(Buffer.from(metaBytes)).digest('hex')}`;
 
@@ -287,13 +309,7 @@ export const metaDigest = (metaBytes) => `sha256:${createHash('sha256').update(B
  * maturity-mismatch, version-mismatch) otherwise.
  */
 export function verifyMeta(metaBytes, sigBytes, trust, expect = {}) {
-  if (metaBytes == null || !Buffer.from(metaBytes).length) refuse('no-signature', 'no release metadata');
-  if (sigBytes == null || !Buffer.from(sigBytes).length) refuse('no-signature', 'the release metadata is not signed');
-  const sig = parseSig(sigBytes);
-  if (trust.revoked.has(sig.keyId)) refuse('revoked-key', `signed with revoked key ${sig.keyId}`);
-  const k = trust.keys.get(sig.keyId);
-  if (!k) refuse('untrusted-key', `signed with key ${sig.keyId}, which is not trusted here`);
-  if (!edVerify(null, signedMessage(metaBytes), k.key, sig.raw)) refuse('bad-signature', 'the signature does not match the release metadata');
+  const { sig, key: k } = verifySignature(metaBytes, sigBytes, trust);
   // Only signed bytes are interpreted.
   const meta = parseMeta(metaBytes);
   if (meta.keyId !== sig.keyId) refuse('bad-signature', 'the metadata names another signing key than its signature');
@@ -329,7 +345,7 @@ export function tagMessage(metaBytes, sigBytes) {
 const TAG_NAME = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$/;
 export const isReleaseTagName = (name) => typeof name === 'string' && TAG_NAME.test(name);
 
-function git(repo, args, { buffer = false } = {}) {
+export function git(repo, args, { buffer = false } = {}) {
   // safe.directory: the repo may belong to another uid (an installer helper
   // container reading the operator's mirror); it is only read here.
   const out = execFileSync('git', ['-c', 'safe.directory=*', '-C', repo, ...args], {
@@ -338,7 +354,7 @@ function git(repo, args, { buffer = false } = {}) {
   return buffer ? out : out.toString('utf8').trim();
 }
 
-const tryGit = (repo, args) => { try { return git(repo, args); } catch { return null; } };
+export const tryGit = (repo, args) => { try { return git(repo, args); } catch { return null; } };
 
 /** The commit and tree a ref resolves to. */
 export function resolveCommit(repo, ref) {
@@ -351,8 +367,13 @@ export function resolveCommit(repo, ref) {
 /** An annotated tag's message, or null for a lightweight or missing tag. */
 export function readTagMessage(repo, tag) {
   if (!isReleaseTagName(tag)) refuse('malformed', `not a release tag name: ${tag}`);
-  if (tryGit(repo, ['cat-file', '-t', `refs/tags/${tag}`]) !== 'tag') return null;
-  const raw = git(repo, ['cat-file', 'tag', `refs/tags/${tag}`]);
+  return annotatedMessage(repo, `refs/tags/${tag}`);
+}
+
+/** The message of the annotated tag at a full ref the caller checked, or null. */
+export function annotatedMessage(repo, ref) {
+  if (tryGit(repo, ['cat-file', '-t', ref]) !== 'tag') return null;
+  const raw = git(repo, ['cat-file', 'tag', ref]);
   const cut = raw.indexOf('\n\n');
   return cut < 0 ? '' : raw.slice(cut + 2);
 }
@@ -421,8 +442,13 @@ export function verifyTagWithChain(repo, tag, trust, expect = {}) {
   } catch (e) {
     if (e.code !== 'untrusted-key') throw e;
   }
-  const target = tag.slice(1);
-  const older = listReleaseTags(repo).filter((t) => compareSemver(t.slice(1), target) < 0).reverse();
+  const { trust: t, chain } = chainTrust(repo, trust, tag.slice(1));
+  return { ...verifyTag(repo, tag, t, expect), chain };
+}
+
+/** The rotation walk: every release tag (older than `below` when given) that verifies adds its keys and revocations. */
+export function chainTrust(repo, trust, below = null) {
+  const older = listReleaseTags(repo).filter((t) => below === null || compareSemver(t.slice(1), below) < 0).reverse();
   let t = trust;
   const chain = [];
   for (const o of older) {
@@ -431,7 +457,7 @@ export function verifyTagWithChain(repo, tag, trust, expect = {}) {
     t = extendTrust(t, readTreeKeys(repo, r.commit));
     chain.push({ tag: o, keyId: r.keyId });
   }
-  return { ...verifyTag(repo, tag, t, expect), chain };
+  return { trust: t, chain };
 }
 
 /**

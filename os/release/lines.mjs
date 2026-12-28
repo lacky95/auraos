@@ -1,0 +1,460 @@
+#!/usr/bin/env node
+// Release lines (owner decision 2026-12-28): THE one resolver of `release.yaml`, used by install.sh (through
+// os/install/installer.mjs), the release builder, the updater, the shell's routes (`aura update`, Settings) and
+// tools/release. No other parser and no other selection.
+//
+// A line is a branch `release/rc<number>`; `main` (type default) recommends one published version. The manifest
+// `release.yaml` in the root of the branch says what cannot be derived:
+//
+//   schemaVersion: 1             schemaVersion: 1
+//   line: rc10                   line: main
+//   type: release                type: default
+//   series: 0.1                  serial: 7
+//   state: tracking              latest: { … }      (the state and successor shown for main are its line's)
+//   serial: 3
+//   latest: { version: 0.1.0-alpha.rc.10, qualification: candidate, tag: v0.1.0-alpha.rc.10,
+//             commit: <hash>, tree: <hash>, metaDigest: sha256:<hex> }     (or null: nothing published yet)
+//   successor: null
+//   switchFrom: [rc9]
+//
+// A manifest is a CLAIM. It counts only when
+//  - an annotated tag `line/<line>/<serial>` on a commit of the branch carries a document signed for exactly that
+//    commit and tree (its own signature domain; the keys, revocation and rotation of the releases), and the manifest
+//    at the head of the branch is byte for byte the one of that commit;
+//  - no newer signed manifest exists in the source, and none was accepted here before (aura/release/lines.json);
+//  - the release tag it names as `latest` verifies as a release (os/release-verify.mjs) and has that version, commit,
+//    tree, metadata digest and qualification, and belongs to the line.
+// Everything else is an error with a code: shown as unknown, and refused for updates (no fallback).
+//
+//   node lines.mjs list --data D --trusted T --url URL                 every line, as JSON (the interface for agents)
+//   node lines.mjs plan --data D --trusted T --url URL [--line L]      what an update would install; exit 3 = refused
+//   node lines.mjs check --data D --trusted T --to R --line L          right before a switch: may this installation take release R in L?
+//
+// Not copied into the host recovery image (it needs os/infra/config.mjs), so activate.mjs never imports it.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { parseYaml } from '../infra/config.mjs';
+import { isMainModule } from '../main-module.mjs';
+import {
+  ARMOR_SIG, ReleaseVerifyError, annotatedMessage, armor, chainTrust, compareSemver, dearmor, git, isSemver, listReleaseTags,
+  maturityOfVersion, meetsMaturity, parseArgs, resolveCommit, selectRelease, seriesOf, tryGit, verifySignature, verifyTagWithChain,
+  LINE_SIG_DOMAIN,
+} from '../release-verify.mjs';
+import { currentTrust, readPointer, readRelease } from './activate.mjs';
+import { writeJsonDurable } from './durable.mjs';
+import { LINE_NAME_RE, layout } from './layout.mjs';
+import { fetchFailure, localUploadPack, run } from './proc.mjs';
+
+export const MANIFEST_FILE = 'release.yaml';
+export const MANIFEST_MAX_BYTES = 8192;
+export { LINE_SIG_DOMAIN };
+export const ARMOR_LINE = 'AURAOS RELEASE LINE';
+export const DEFAULT_LINE = 'main';
+export const LINE_STATES = Object.freeze(['tracking', 'frozen', 'maintenance', 'eol']);
+export const QUALIFICATIONS = Object.freeze(['candidate', 'release']);
+/** What every fetch of a release source takes besides the tags: main and the canonical line branches (a glob: no remote name is passed to git). */
+export const SOURCE_REFSPECS = Object.freeze(['+refs/heads/main:refs/heads/main', '+refs/heads/release/rc*:refs/heads/release/rc*']);
+const MAX_LINES = 200;
+
+export class LineError extends Error { constructor(code, message) { super(message); this.code = code; } }
+const refuse = (code, message) => { throw new LineError(code, message); };
+
+const isChoice = (l) => l === DEFAULT_LINE || (typeof l === 'string' && LINE_NAME_RE.test(l));
+export const branchOf = (line) => (line === DEFAULT_LINE ? DEFAULT_LINE : `release/${line}`);
+export const lineTag = (line, serial) => `line/${line}/${serial}`;
+const rcOf = (line) => Number(line.slice(2));
+
+/** What a version says about itself: `{ qualification: candidate|release|null, rc: number|null }` (null: any other form). */
+export function identityOf(version) {
+  const pre = isSemver(version) && version.includes('-') ? version.slice(version.indexOf('-') + 1) : '';
+  const rc = /^(?:[a-z]+\.)?rc\.([1-9]\d*)(?:\.(?:0|[1-9]\d*))?$/.exec(pre);
+  if (rc) return { qualification: 'candidate', rc: Number(rc[1]) };
+  return { qualification: /^(?:[a-z]+\.)?release$/.test(pre) ? 'release' : null, rc: null };
+}
+
+// ── the manifest ────────────────────────────────────────────────────────────
+
+const HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const FIELDS = {
+  default: ['schemaVersion', 'line', 'type', 'serial', 'latest'],
+  release: ['schemaVersion', 'line', 'type', 'series', 'state', 'serial', 'latest', 'successor', 'switchFrom'],
+};
+const LATEST_FIELDS = ['version', 'qualification', 'tag', 'commit', 'tree', 'metaDigest'];
+
+function exactFields(o, fields, what) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) refuse('manifest-invalid', `${what} is not a mapping`);
+  const extra = Object.keys(o).filter((k) => !fields.includes(k));
+  if (extra.length) refuse('manifest-invalid', `${what}: unknown field ${extra.map((k) => JSON.stringify(k)).join(', ')}`);
+  const missing = fields.filter((k) => !Object.hasOwn(o, k));
+  if (missing.length) refuse('manifest-invalid', `${what}: missing ${missing.join(', ')}`);
+}
+
+/** Parses and validates a manifest's bytes for the branch of `line`. Throws `LineError('manifest-invalid')`. */
+export function parseManifest(bytes, line) {
+  const bad = (m) => refuse('manifest-invalid', `${MANIFEST_FILE} of ${line}: ${m}`);
+  const text = Buffer.from(bytes).toString('utf8');
+  if (Buffer.byteLength(text) > MANIFEST_MAX_BYTES) bad(`larger than ${MANIFEST_MAX_BYTES} bytes`);
+  // Plain ASCII, and no key the parser's plain objects would swallow.
+  if (/[^\n\x20-\x7e]/.test(text) || text.includes('__proto__')) bad('characters that are not allowed');
+  let m;
+  try { m = parseYaml(text); } catch (e) { bad(e.message); }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) bad('not a mapping');
+  if (m.schemaVersion !== 1) bad(`schemaVersion ${JSON.stringify(m.schemaVersion)} is not known here`);
+  const type = line === DEFAULT_LINE ? 'default' : 'release';
+  if (m.type !== type) bad(`type must be ${type}`);
+  exactFields(m, FIELDS[type], MANIFEST_FILE);
+  if (m.line !== line) bad(`it names line ${JSON.stringify(m.line)}, the branch is ${branchOf(line)}`);
+  if (!Number.isSafeInteger(m.serial) || m.serial < 1) bad('serial must be a positive number');
+  if (m.latest !== null) {
+    exactFields(m.latest, LATEST_FIELDS, 'latest');
+    const l = m.latest;
+    if (!isSemver(l.version)) bad('latest.version is not a version');
+    if (!QUALIFICATIONS.includes(l.qualification)) bad(`latest.qualification must be ${QUALIFICATIONS.join(' or ')}`);
+    if (l.tag !== `v${l.version}`) bad('latest.tag must be v + latest.version');
+    if (!HASH.test(l.commit) || !HASH.test(l.tree)) bad('latest.commit and latest.tree must be full hashes');
+    if (!/^sha256:[0-9a-f]{64}$/.test(l.metaDigest)) bad('latest.metaDigest must be sha256:<64 hex>');
+  }
+  if (type === 'release') {
+    if (typeof m.series !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(m.series)) bad('series must be major.minor');
+    if (!LINE_STATES.includes(m.state)) bad(`state must be one of ${LINE_STATES.join(', ')}`);
+    if (m.successor !== null && (!LINE_NAME_RE.test(m.successor) || m.successor === line)) bad('successor must be another line or null');
+    if (!Array.isArray(m.switchFrom) || !m.switchFrom.every((l) => typeof l === 'string' && LINE_NAME_RE.test(l) && l !== line)) bad('switchFrom must be a list of other lines');
+  }
+  return m;
+}
+
+/** The manifest bytes in a commit's root, or null. A regular file of a sane size only. */
+export function manifestBytes(repo, commit) {
+  const entry = git(repo, ['ls-tree', '-z', '--full-tree', commit, '--', MANIFEST_FILE]).split('\0')[0];
+  if (!entry) return null;
+  const [mode, type, sha] = entry.split('\t')[0].split(' ');
+  if (type !== 'blob' || mode !== '100644') refuse('manifest-invalid', `${MANIFEST_FILE} is not a regular file`);
+  if (Number(git(repo, ['cat-file', '-s', sha])) > MANIFEST_MAX_BYTES) refuse('manifest-invalid', `${MANIFEST_FILE} is larger than ${MANIFEST_MAX_BYTES} bytes`);
+  return git(repo, ['cat-file', 'blob', sha], { buffer: true });
+}
+
+// ── the signature of a manifest commit ──────────────────────────────────────
+
+const DOC_FIELDS = ['v', 'product', 'line', 'serial', 'commit', 'gitTree', 'signedAt', 'keyId'];
+
+/** The document a manifest tag carries; sign it with domain LINE_SIG_DOMAIN. */
+export const lineDocument = ({ line, serial, commit, gitTree, keyId, signedAt = new Date().toISOString().replace(/\.\d+Z$/, 'Z') }) =>
+  Buffer.from(`${JSON.stringify({ v: 1, product: 'auraos', line, serial, commit, gitTree, signedAt, keyId })}\n`);
+
+export const lineTagMessage = (docBytes, sigBytes) => {
+  const d = JSON.parse(Buffer.from(docBytes).toString('utf8'));
+  return `AuraOS release line ${d.line}, manifest ${d.serial}\n\n${armor(ARMOR_LINE, docBytes)}${armor(ARMOR_SIG, sigBytes)}`;
+};
+
+/** Verifies the tag of manifest `serial` of `line`: `{ commit, gitTree, keyId }`. */
+export function verifyLineTag(repo, line, serial, trust) {
+  const name = lineTag(line, serial);
+  const msg = annotatedMessage(repo, `refs/tags/${name}`);
+  if (msg === null) refuse('manifest-unsigned', `manifest ${serial} of ${line} has no signed tag ${name}`);
+  const docBytes = dearmor(msg, ARMOR_LINE);
+  if (!docBytes) refuse('manifest-unsigned', `${name} carries no signed line document`);
+  const { key } = verifySignature(docBytes, dearmor(msg, ARMOR_SIG), trust, { domain: LINE_SIG_DOMAIN, what: `manifest of ${line}` });
+  let d;
+  try { d = JSON.parse(docBytes.toString('utf8')); } catch { refuse('manifest-mismatch', `${name}: the signed document is not JSON`); }
+  exactFields(d, DOC_FIELDS, name);
+  const { commit, gitTree } = resolveCommit(repo, `refs/tags/${name}`);
+  const want = { v: 1, product: 'auraos', line, serial, commit, gitTree, keyId: key.keyId };
+  for (const [k, v] of Object.entries(want)) if (d[k] !== v) refuse('manifest-mismatch', `${name}: the signed ${k} is ${JSON.stringify(d[k])}, not ${JSON.stringify(v)}`);
+  return { commit, gitTree, keyId: key.keyId };
+}
+
+/** The serials of a line's manifest tags in the source, newest first (not verified). */
+export const lineSerials = (repo, line) => (tryGit(repo, ['for-each-ref', '--format=%(refname)', `refs/tags/line/${line}/`]) ?? '').split('\n')
+  .map((r) => /\/([1-9]\d{0,14})$/.exec(r)?.[1]).filter(Boolean).map(Number).sort((a, b) => b - a);
+
+// ── the serials accepted here ───────────────────────────────────────────────
+
+/** `aura/release/lines.json`: `{ v: 1, lines: { <line>: { serial, commit } } }`; unreadable = refused, never "none yet". */
+export function readAccepted(dataRoot) {
+  const file = layout(dataRoot).lines;
+  if (!existsSync(file)) return {};
+  try {
+    const r = JSON.parse(readFileSync(file, 'utf8'));
+    const ok = r?.v === 1 && r.lines && typeof r.lines === 'object' && Object.entries(r.lines).every(([l, x]) => isChoice(l) && Number.isSafeInteger(x?.serial) && HASH.test(x?.commit));
+    if (ok) return r.lines;
+  } catch { /* below */ }
+  return refuse('lines-record', `${file} is not readable: which manifests this installation accepted is unknown`);
+}
+
+/** Remembers the manifests a selection used (serials only rise). The caller holds the activation lock. */
+export function acceptManifests(dataRoot, manifests) {
+  const lines = { ...readAccepted(dataRoot) };
+  for (const m of manifests) if (!lines[m.line] || m.serial > lines[m.line].serial) lines[m.line] = { serial: m.serial, commit: m.commit };
+  mkdirSync(join(layout(dataRoot).lines, '..'), { recursive: true });
+  writeJsonDurable(layout(dataRoot).lines, { v: 1, lines });
+}
+
+// ── the resolver ────────────────────────────────────────────────────────────
+
+const asError = (e) => {
+  if (e instanceof LineError || e instanceof ReleaseVerifyError) return { code: e.code, message: e.message };
+  throw e;
+};
+const fits = (row, version) => {
+  const { rc } = identityOf(version);
+  return seriesOf(version) === row.series && (rc === null || rc === rcOf(row.line));
+};
+
+/** `latest` against its release tag: the verified version, or a named refusal. */
+function verifyLatest(repo, l, trust) {
+  if (tryGit(repo, ['cat-file', '-t', `refs/tags/${l.tag}`]) === null) refuse('latest-missing', `the source has no tag ${l.tag}`);
+  const r = verifyTagWithChain(repo, l.tag, trust);
+  const got = { commit: r.commit, tree: r.gitTree, metaDigest: r.metaDigest, qualification: identityOf(r.meta.version).qualification };
+  for (const [k, v] of Object.entries(got)) if (l[k] !== v) refuse('latest-mismatch', `the manifest says ${k} ${l[k]} for ${l.tag}, the signed release has ${v ?? 'none'}`);
+}
+
+function readLine(repo, line, trust, accepted) {
+  const row = {
+    line, type: line === DEFAULT_LINE ? 'default' : 'release', series: null, state: null, serial: null, successor: null, switchFrom: null,
+    latest: null, originLine: null, newest: { candidate: null, release: null }, notAnnounced: null, manifest: false, commit: null, error: null,
+  };
+  try {
+    const head = resolveCommit(repo, `refs/heads/${branchOf(line)}`).commit;
+    let bytes;
+    try { bytes = manifestBytes(repo, head); } catch (e) { row.manifest = true; throw e; }
+    if (!bytes) refuse('no-manifest', `branch ${branchOf(line)} has no ${MANIFEST_FILE}`);
+    row.manifest = true;
+    const m = parseManifest(bytes, line);
+    const signed = verifyLineTag(repo, line, m.serial, trust);
+    if (tryGit(repo, ['merge-base', '--is-ancestor', signed.commit, head]) === null) refuse('manifest-mismatch', `manifest ${m.serial} of ${line} was signed on a commit that is not on ${branchOf(line)}`);
+    if (!manifestBytes(repo, signed.commit)?.equals(bytes)) refuse('manifest-unsigned', `the ${MANIFEST_FILE} at the head of ${branchOf(line)} is not the signed manifest ${m.serial} (unverified change)`);
+    const known = Object.hasOwn(accepted, line) ? accepted[line] : null;
+    const newer = lineSerials(repo, line).filter((s) => s > m.serial).find((s) => { try { return verifyLineTag(repo, line, s, trust); } catch (e) { asError(e); return false; } });
+    if (newer || (known && (m.serial < known.serial || (m.serial === known.serial && signed.commit !== known.commit)))) {
+      refuse('manifest-replayed', `manifest ${m.serial} of ${line} is not the newest one (${newer ? `${newer} is signed in the source` : `${known.serial} was accepted here`})`);
+    }
+    Object.assign(row, { series: m.series ?? null, state: m.state ?? null, serial: m.serial, successor: m.successor ?? null, switchFrom: m.switchFrom ?? null, commit: signed.commit });
+    if (m.latest) {
+      if (row.type === 'release' && !fits(row, m.latest.version)) refuse('latest-mismatch', `${m.latest.version} does not belong to ${line} (${m.series})`);
+      verifyLatest(repo, m.latest, trust);
+      row.latest = m.latest;
+    }
+  } catch (e) { row.error = asError(e); }
+  return row;
+}
+
+/** The newest verified versions of a line up to `latest`, and the newest one its manifest does not announce. */
+function readVersions(repo, row, trust) {
+  for (const tag of listReleaseTags(repo)) {
+    const version = tag.slice(1);
+    if (!fits(row, version)) continue;
+    const announced = row.latest && compareSemver(version, row.latest.version) <= 0;
+    const { qualification } = identityOf(version);
+    if (announced ? (!qualification || row.newest[qualification]) : row.notAnnounced) continue;
+    try { verifyTagWithChain(repo, tag, trust); } catch (e) { asError(e); continue; }
+    if (announced) row.newest[qualification] = version; else row.notAnnounced = version;
+  }
+}
+
+/**
+ * Every line of a fetched source: `{ rows, trust, anyManifest }`. A row has `error: { code, message }` when its
+ * manifest does not count; nothing of it is used then. `accepted`: readAccepted (the replay floor).
+ */
+export function resolveLines(repo, { trust: base, accepted = {} }) {
+  const { trust } = chainTrust(repo, base);
+  const names = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads/']).split('\n').map((r) => r.slice('refs/heads/'.length))
+    .map((b) => (b === DEFAULT_LINE ? b : b.startsWith('release/') && LINE_NAME_RE.test(b.slice(8)) ? b.slice(8) : null)).filter(Boolean)
+    .sort((a, b) => (a === DEFAULT_LINE ? -1 : b === DEFAULT_LINE ? 1 : rcOf(b) - rcOf(a)));
+  if (names.length > MAX_LINES) refuse('too-many-lines', `the source has ${names.length} line branches`);
+  const rows = names.map((n) => readLine(repo, n, trust, accepted));
+  const main = rows.find((r) => r.line === DEFAULT_LINE);
+  const lines = rows.filter((r) => r !== main);
+  // Two lines cannot both be the tracked one, nor own the same versions: neither counts then.
+  const clash = (of, code, text) => {
+    const named = lines.filter((r) => r.series !== null && of(r) !== null);
+    for (const r of named) {
+      const same = named.filter((x) => of(x) === of(r));
+      if (same.length > 1) r.error ??= { code, message: `${same.map((x) => x.line).join(' and ')} ${text}` };
+    }
+  };
+  clash((r) => (r.state === 'tracking' ? 'tracking' : null), 'two-tracking', 'both say they are tracking: at most one line is');
+  clash((r) => r.series, 'series-conflict', 'have the same major.minor');
+  for (const r of lines) if (!r.error) readVersions(repo, r, trust);
+  if (main && !main.error && main.latest) {
+    const origin = lines.find((r) => r.series !== null && fits(r, main.latest.version));
+    if (!origin) main.error = { code: 'origin-unknown', message: `no line has a valid manifest for ${main.latest.version}, which main recommends` };
+    else {
+      Object.assign(main, { originLine: origin.line, state: origin.state, successor: origin.successor });
+      if (origin.error) main.error = { code: origin.error.code, message: `main recommends ${main.latest.version} of ${origin.line}: ${origin.error.message}` };
+      else if (!origin.latest || compareSemver(main.latest.version, origin.latest.version) > 0) {
+        main.error = { code: 'main-disagrees', message: `main recommends ${main.latest.version}, but ${origin.line} announces ${origin.latest?.version ?? 'nothing'}` };
+      }
+    }
+  }
+  return { rows, trust, anyManifest: rows.some((r) => r.manifest) };
+}
+
+/** The line an installation follows: the saved one, else the one its running signed version belongs to, else null. */
+export function installedLine(res, { savedLine = null, version = null, signed = false }) {
+  if (savedLine) return savedLine;
+  if (!signed || !version) return null;
+  return res.rows.find((r) => r.series !== null && r.type === 'release' && fits(r, version))?.line ?? null;
+}
+
+/**
+ * The version `choice` (a line or main) leads to, for an installation on line `from` running `current`.
+ * `version`: that exact one instead of the announced one (it must belong to the line and be announced or older).
+ * Throws a `LineError`; `{ upToDate: true }` when the installation has it or something newer of the same line.
+ */
+export function chooseTarget(res, { choice, from = null, current = null, version = null }) {
+  if (!isChoice(choice)) refuse('line-unknown', `not a release line: ${JSON.stringify(choice)}`);
+  const row = res.rows.find((r) => r.line === choice) ?? refuse('line-unknown', `the source has no line ${choice}`);
+  if (row.error) refuse(row.error.code, row.error.message);
+  if (!row.latest) refuse('no-release', `${choice} has no published version`);
+  const line = row.type === 'default' ? res.rows.find((r) => r.line === row.originLine) : row;
+  if (line.state === 'eol') refuse('line-eol', `${line.line} has reached its end of life${line.successor ? `: its successor is ${line.successor}` : ''}`);
+  const target = version ?? row.latest.version;
+  if (!fits(line, target)) refuse('line-mismatch', `${target} does not belong to ${line.line} (${line.series})`);
+  if (compareSemver(target, row.latest.version) > 0) refuse('not-announced', `${target} is not announced by ${choice} (its latest is ${row.latest.version})`);
+  if (from && from !== line.line && !line.switchFrom.includes(from)) refuse('switch-not-allowed', `${line.line} does not allow a switch from ${from}`);
+  const out = {
+    line: line.line, from, state: line.state, successor: line.successor, version: target, tag: `v${target}`, qualification: identityOf(target).qualification,
+    ...(target === row.latest.version ? { commit: row.latest.commit, tree: row.latest.tree } : {}),
+    upToDate: false, manifests: [...new Set([row, line])].map((r) => ({ line: r.line, serial: r.serial, commit: r.commit })),
+  };
+  if (current && compareSemver(target, current) <= 0) {
+    if (from !== line.line && compareSemver(target, current) < 0) refuse('downgrade', `${target} is older than ${current}: an update never goes back (aura release rollback does)`);
+    out.upToDate = true;
+  }
+  return out;
+}
+
+/**
+ * The selection of a build or an install (install.sh, builder.mjs): `{ sel, line, manifests, notice }`, `sel` as
+ * selectRelease returns it. A named ref without a line and the main channel are as before. Without a ref: the line
+ * given, a first install else takes main's recommendation, an installation its own line. Only while no branch of the
+ * source has a manifest at all, the newest release at the maturity floor (the behaviour before lines), with a notice.
+ */
+export function selectForBuild(repo, { channel = 'signed', maturity = 'alpha', ref, line, trust, firstInstall = false, accepted = {}, installed = {} }) {
+  const before = (notice = null) => ({ sel: selectRelease(repo, { channel, maturity, ref, trust }), line: null, manifests: [], notice });
+  if (channel === 'main') {
+    if (line !== undefined) refuse('line-channel', 'release lines exist only in the signed channel');
+    return before();
+  }
+  if (ref !== undefined && line === undefined) return before();
+  const res = resolveLines(repo, { trust, accepted });
+  if (line === undefined && !res.anyManifest) return before('the source has no release line manifest yet: the newest signed release is taken');
+  const from = firstInstall ? null : installedLine(res, installed);
+  const choice = line ?? (firstInstall ? DEFAULT_LINE : from);
+  if (!choice) refuse('no-line', 'the line of this installation is not known: choose one (aura update --line <name>) or name a release tag');
+  if (ref !== undefined && !(ref.startsWith('v') && isSemver(ref.slice(1)))) refuse('line-mismatch', `${ref} is not a release tag: it belongs to no line`);
+  const t = chooseTarget(res, { choice, from, version: ref?.slice(1) ?? null });
+  if (ref === undefined && !meetsMaturity(maturityOfVersion(t.version), maturity)) refuse('no-release', `${choice} announces ${t.version}, which is below maturity ${maturity}`);
+  const sel = selectRelease(repo, { channel, maturity, ref: t.tag, trust });
+  if (t.commit && sel.commit !== t.commit) refuse('latest-mismatch', `${t.tag} is ${sel.commit}, the manifest says ${t.commit}`);
+  return { sel, line: t.line, manifests: t.manifests, notice: null };
+}
+
+/** The installation's side: `{ savedLine, version, signed, releaseId }`. */
+export function installedState(dataRoot) {
+  const ptr = readPointer(dataRoot);
+  const rec = ptr?.current ? readRelease(dataRoot, ptr.current) : null;
+  return { savedLine: ptr?.line ?? null, version: rec?.version ?? null, signed: rec?.meta?.signed === true, releaseId: ptr?.current ?? null };
+}
+
+/**
+ * The check right before a switch (the updater's script, `check`): the built release `to` is a signed version
+ * that `line` still allows this installation, by the manifests in the mirror its build fetched. Null, or the refusal.
+ */
+export function lineCheck(dataRoot, { to, line, trust }) {
+  try {
+    const rec = readRelease(dataRoot, to);
+    if (!rec?.version || rec.meta?.signed !== true) refuse('line-unsigned', `release ${to} is not a signed release: it belongs to no release line`);
+    if (!LINE_NAME_RE.test(line)) refuse('line-unknown', `not a release line: ${JSON.stringify(line)}`);
+    const mirror = layout(dataRoot).mirror;
+    const res = resolveLines(mirror, { trust, accepted: readAccepted(dataRoot) });
+    const inst = installedState(dataRoot);
+    const t = chooseTarget(res, { choice: line, from: installedLine(res, inst), current: inst.version, version: rec.version });
+    if (t.upToDate) refuse('downgrade', `${rec.version} is not newer than ${inst.version}`);
+    const { commit } = verifyTagWithChain(mirror, t.tag, res.trust);
+    if (commit !== rec.commit) refuse('latest-mismatch', `${t.tag} is ${commit}, release ${to} was built from ${rec.commit}`);
+    return null;
+  } catch (e) { return asError(e); }
+}
+
+// ── the list ────────────────────────────────────────────────────────────────
+
+/** The list for people and agents: every unknown is null with `reason: { code, message }`. */
+export function listView(res, inst) {
+  const own = installedLine(res, inst);
+  const lines = res.rows.map((r) => {
+    const base = {
+      line: r.line, type: r.type, state: r.state, latest: r.latest?.version ?? null, qualification: r.latest?.qualification ?? null, tag: r.latest?.tag ?? null,
+      originLine: r.originLine, successor: r.successor, latestCandidate: r.newest.candidate, latestRelease: r.newest.release, notAnnounced: r.notAnnounced,
+      installed: r.type === 'release' && r.line === own, installedVersion: r.type === 'release' && r.line === own ? inst.version : null, update: null, updateVersion: null, reason: r.error,
+    };
+    // A manifest that does not count says nothing: not its state, not its version.
+    if (r.error) return { ...base, state: null, latest: null, qualification: null, tag: null, originLine: null, successor: null };
+    if (!r.latest) return { ...base, update: 'none', reason: { code: 'no-release', message: `${r.line} has no published version` } };
+    try {
+      const t = chooseTarget(res, { choice: r.line, from: own, current: inst.version });
+      return { ...base, update: t.upToDate ? 'none' : t.line === own ? 'available' : 'switch', updateVersion: t.upToDate ? null : t.version };
+    } catch (e) { return { ...base, update: 'refused', reason: asError(e) }; }
+  });
+  return { installed: { line: own, saved: inst.savedLine !== null, version: inst.version, signed: inst.signed, releaseId: inst.releaseId }, lines };
+}
+
+// ── the source ──────────────────────────────────────────────────────────────
+
+const shownUrl = (u) => String(u).replace(/:\/\/[^/@\s]*@/g, '://');
+
+/**
+ * The source as it is NOW, in a throwaway bare repository (removed after `fn`): the mirror and its refs are not
+ * touched, its objects are borrowed. A failed fetch throws `source-unreachable`; stored data never stands in.
+ */
+export async function withSource({ url, mirror = null, timeoutMs = 120_000 }, fn) {
+  if (!/^(https:\/\/|\/)\S+$/.test(String(url))) refuse('source-unreachable', 'the release source must be an https URL or a local path');
+  const dir = mkdtempSync(join(tmpdir(), 'aura-lines-'));
+  try {
+    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    const init = await run('git', ['init', '-q', '--bare', dir], { env });
+    if (init.code) refuse('source-unreachable', `git init failed: ${init.out.trim()}`);
+    if (mirror && existsSync(join(mirror, 'objects'))) writeFileSync(join(dir, 'objects/info/alternates'), `${join(mirror, 'objects')}\n`);
+    const f = await run('git', ['-C', dir, 'fetch', '-q', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(url), '--', url, ...SOURCE_REFSPECS], { env, timeoutMs });
+    if (f.code) refuse('source-unreachable', `the release source ${shownUrl(url)} could not be read: ${shownUrl(fetchFailure(f.out))}`);
+    return await fn(dir);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** `list` and `plan` (the CLI below, and the shell's routes through it). */
+export async function query({ dataRoot, trusted, url, choice }) {
+  const trust = currentTrust(dataRoot, trusted);
+  const accepted = readAccepted(dataRoot);
+  const inst = installedState(dataRoot);
+  return withSource({ url, mirror: layout(dataRoot).mirror }, (repo) => {
+    const res = resolveLines(repo, { trust, accepted });
+    const view = { source: shownUrl(url), readAt: new Date().toISOString(), ...listView(res, inst) };
+    if (choice === undefined) return view;
+    const from = installedLine(res, inst);
+    const line = choice ?? from ?? refuse('no-line', 'the release line of this installation is not known: choose one with aura update --line <name>');
+    return { ...view, target: chooseTarget(res, { choice: line, from, current: inst.version }) };
+  });
+}
+
+export async function main(argv = process.argv.slice(2)) {
+  const a = parseArgs(argv, []);
+  const out = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
+  const [cmd] = a._;
+  if (!['list', 'plan', 'check'].includes(cmd) || !a.data || (cmd !== 'check' && !a.url)) { process.stderr.write('usage: lines.mjs list|plan|check --data D --trusted T … (see the file header)\n'); return 64; }
+  try {
+    if (cmd === 'check') {
+      const no = lineCheck(a.data, { to: String(a.to), line: String(a.line), trust: currentTrust(a.data, a.trusted) });
+      out(no ? { ok: false, ...no } : { ok: true });
+      return no ? 3 : 0;
+    }
+    out({ ok: true, ...await query({ dataRoot: a.data, trusted: a.trusted, url: a.url, ...(cmd === 'plan' ? { choice: a.line ?? null } : {}) }) });
+    return 0;
+  } catch (e) {
+    out({ ok: false, code: e.code ?? 'lines-failed', message: e instanceof LineError || e instanceof ReleaseVerifyError ? e.message : 'the release lines could not be read' });
+    if (!(e instanceof LineError || e instanceof ReleaseVerifyError)) process.stderr.write(`${e.stack ?? e}\n`);
+    return 3;
+  }
+}
+
+if (isMainModule(import.meta.url)) process.exitCode = await main();

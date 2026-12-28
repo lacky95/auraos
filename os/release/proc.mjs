@@ -56,3 +56,25 @@ export function removeTree(p) {
   makeWritable(p);
   rmSync(p, { recursive: true, force: true });
 }
+
+/**
+ * A local source (a path, D80 to-normal: the host checkout mounted into the updater) usually belongs to another uid
+ * than the builder (root in the updater container): git's upload-pack then refuses it as dubious ownership (run
+ * 20261208-123031-vm3). A `-c` on the fetch does not reach the local upload-pack (git clears the config environment
+ * for the other repository), so the exception goes on upload-pack's own command line, for this one path (worktree
+ * and its .git) only, never `*`. An URL source gets nothing.
+ */
+export function localUploadPack(fetchFrom) {
+  if (typeof fetchFrom !== 'string' || !fetchFrom.startsWith('/')) return [];
+  const dir = fetchFrom.replace(/\/+$/, '') || '/';
+  const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`;
+  return [`--upload-pack=git -c safe.directory=${q(dir)} -c safe.directory=${q(`${dir}/.git`)} upload-pack`];
+}
+
+/** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice). */
+export function fetchFailure(out) {
+  const lines = String(out ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  const fatal = lines.find((l) => l.startsWith('fatal:'));
+  const tail = lines.slice(-2);
+  return [...(fatal && !tail.includes(fatal) ? [fatal] : []), ...tail].join(' / ');
+}

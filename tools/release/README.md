@@ -10,6 +10,7 @@ release runs**, with the one dependency-free verifier `os/release-verify.mjs`.
 |---|---|---|
 | `tools/release/cut.mjs` | a clean `main` checkout | sets `package.json` `version`, commits `release: vX.Y.Z`, writes `release-meta.json` for that exact commit and tree; later `cut.mjs tag` creates the tag |
 | `tools/release/sign.mjs` | **the maintainer's own machine, never inside AuraOS** | signs `release-meta.json` with the Ed25519 private key → `release-meta.sig` |
+| `tools/release/line.mjs` | a checkout | prepares and tags the signed `release.yaml` of a release line (below); never pushes |
 | `tools/release/verify.mjs` | anywhere | the same verifier the installer runs (trusts this checkout's `os/release-keys/` unless `--keys`/`--key` is given) |
 
 ## The flow
@@ -37,13 +38,68 @@ node tools/release/verify.mjs select --repo .      # what a fresh install would 
 tag, whatever its maturity; the version names it: `0.1.0-alpha.1` → `alpha` (the first
 public release), `0.1.0-beta.1` / `0.1.0-rc.1` → `beta`, `0.1.0` → `stable`. The signed
 `maturity` field must match. The **channel** is about trust: `signed` follows signed tags
-only (default), `main` is the unsigned development head (owner opt-in). Within the signed
+only (default), `main` is the head of the branch `main`, not signature-checked (owner opt-in). Within the signed
 channel an install or update takes the newest release at or above its maturity floor
 (`install.sh --maturity alpha|beta|stable`). **The default floor is `alpha` for now** (only
 alpha releases exist; always signed); it moves to a higher floor once beta/stable releases
 exist. It never accepts an unsigned tag, and never falls back to an older release when the
 newest one fails (no silent downgrade). No separate pipeline or artifact per maturity
 exists.
+
+## Release lines
+
+A release line is a branch `release/rc<number>` with one `major.minor`; only the owner opens one. `release.yaml` in the
+root of the branch is its one manifest, and `main` has its own (type `default`) that recommends one published version.
+`os/release/lines.mjs` is the only resolver: the installer, the builder, `aura update` and Settings all use it.
+
+```yaml
+# release/rc10 (an example, not a current state)
+schemaVersion: 1
+line: rc10
+type: release
+series: 0.1
+state: tracking
+serial: 1
+latest:
+  version: 0.1.0-alpha.rc.10
+  qualification: candidate
+  tag: v0.1.0-alpha.rc.10
+  commit: <full commit id of the tag>
+  tree: <its tree id>
+  metaDigest: sha256:<digest of its release-meta.json>
+successor: null
+switchFrom: []
+```
+
+```yaml
+# main: no state of its own, its line's counts
+schemaVersion: 1
+line: main
+type: default
+serial: 1
+latest: <the same six fields>
+```
+
+- `state`: `tracking` (at most one line), `frozen`, `maintenance` or `eol` (no install, no update). `successor` is another
+  line or `null`; `switchFrom` lists the lines `aura update --line` may come from. `latest: null` = nothing published yet.
+- `latest` describes an earlier, already published commit, never the one that contains the file. It is a claim: it counts
+  only when the signed release tag verifies and says the same. A qualification is `candidate` for `…rc.N[.M]` and `release`
+  for `…release`. No qualification receipt exists in this repository that a verifier could check, so none is referenced.
+- The manifest counts only through its own signed tag `line/<line>/<serial>` on that commit (domain
+  `AURAOS-RELEASE-LINE-V1`, the release keys). Later commits on the branch keep it while the file stays the same; a changed
+  file without a signature makes the line unknown and stops its updates. The serial rises by at least one each time;
+  an installation never accepts a lower one again.
+- **Publish the manifest of `main` together with the first line manifest.** As soon as one branch has a manifest, an
+  install without `--line` needs a valid one on `main`.
+
+```sh
+node tools/release/line.mjs latest --tag v0.1.0-alpha.rc.10            # the block to paste
+$EDITOR release.yaml && git commit release.yaml                        # on release/rc10; AURA_NO_BUMP=1 on main
+node tools/release/line.mjs doc --line rc10 --key-id 0123456789abcdef  # → line.json
+node tools/release/sign.mjs --key ~/keys/auraos-release.pem --line line.json      # on the maintainer machine
+node tools/release/line.mjs tag --doc line.json --sig line.sig
+git push --atomic origin release/rc10 refs/tags/line/rc10/1            # the owner's step
+```
 
 ## Formats
 

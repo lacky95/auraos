@@ -1,0 +1,397 @@
+// @security-test inv.release-line-authentic
+// Release lines (os/release/lines.mjs): the manifest `release.yaml` and its signature, the published version it
+// names, the selection inside a line, the switch to another one, and the line that is saved with the pointer.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { sign as edSign } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+import { ROOT, SIGN, V, commitAll, git, rawTag, throwawayKey, tmp, trustOf, write } from './release-fixtures.mjs';
+import { LINES, TOOL, checkout, lineSource, putManifest, rc10Source, signManifest, yaml } from './release-lines-fixtures.mjs';
+
+const A = await import(join(ROOT, 'os/release/activate.mjs'));
+const LAYOUT = await import(join(ROOT, 'os/release/layout.mjs'));
+const INSTALLER = join(ROOT, 'os/install/installer.mjs');
+
+const code = (fn) => { try { fn(); } catch (e) { return e.code ?? e.message; } return 'ok'; };
+const key = throwawayKey();
+const RC10 = '0.1.0-alpha.rc.10', RC10_1 = '0.1.0-alpha.rc.10.1', REL = '0.1.0-alpha.release', MAINT = '0.1.1-alpha.release', RC11 = '0.2.0-alpha.rc.11';
+
+test('the approved names sort by standard SemVer and name their qualification and line', () => {
+  const names = [RC10, RC10_1, REL, MAINT, RC11, '0.2.0-alpha.release'];
+  assert.deepEqual([...names].reverse().sort(V.compareSemver), names);
+  assert.deepEqual(names.map((n) => LINES.identityOf(n)), [
+    { qualification: 'candidate', rc: 10 }, { qualification: 'candidate', rc: 10 }, { qualification: 'release', rc: null },
+    { qualification: 'release', rc: null }, { qualification: 'candidate', rc: 11 }, { qualification: 'release', rc: null },
+  ]);
+  for (const other of ['0.0.72', '1.0.0', '0.1.0-alpha.5', '0.1.0-alpha.rc.10.1.2', '0.1.0-alpha.released', 'x']) assert.equal(LINES.identityOf(other).qualification, null, other);
+  for (const n of names) assert.equal(V.maturityOfVersion(n), 'alpha');
+});
+
+test('discovery: only main and release/rc<number> are lines', () => {
+  const s = rc10Source(key);
+  for (const b of ['release/phase4', 'release/r3c', 'release/r11-webview', 'release/d120-on-console', 'release/rc010', 'release/rc', 'release/rc10x', 'release/rc0', 'rc10', 'release/rc10-$(id)', "release/rc12;id", 'release/rc99999']) git(s.dir, 'branch', b);
+  assert.deepEqual(s.resolve().rows.map((r) => [r.line, r.error]), [['main', null], ['rc10', null]]);
+});
+
+test('manifest schema: strict, small, and hostile YAML is refused', () => {
+  const good = { schemaVersion: 1, line: 'rc10', type: 'release', series: '0.1', state: 'tracking', serial: 1, latest: null, successor: null, switchFrom: ['rc9'] };
+  const parse = (m, line = 'rc10') => LINES.parseManifest(Buffer.from(typeof m === 'string' ? m : yaml(m)), line);
+  assert.deepEqual({ ...parse(good) }, good);
+  const without = (k) => Object.fromEntries(Object.entries(good).filter(([x]) => x !== k));
+  const bad = [
+    ...Object.keys(good).map(without), { ...good, extra: 1 }, { ...good, version: RC10 }, { ...good, schemaVersion: 2 }, { ...good, line: 'rc11' }, { ...good, type: 'default' },
+    { ...good, series: '0.1.0' }, { ...good, series: '01.1' }, { ...good, state: 'done' }, { ...good, serial: 0 }, { ...good, serial: '1.5' }, { ...good, successor: 'rc10' },
+    { ...good, successor: '../x' }, { ...good, switchFrom: ['main'] }, { ...good, switchFrom: 'rc9' }, { ...good, latest: 'v1' }, { ...good, latest: { version: RC10 } },
+    `${yaml(good)}__proto__: 1\n`, `${yaml(good)}line: rc10\n`, `a: &x 1\nb: *x\n`, '!!js/function x\n', '- a\n', '', 'line: \u202erc10\n', `${yaml(good)}# ${'x'.repeat(9000)}\n`,
+  ];
+  for (const m of bad) assert.equal(code(() => parse(m)), 'manifest-invalid', JSON.stringify(m).slice(0, 120));
+  assert.equal(code(() => parse({ ...good, type: 'default' }, 'main')), 'manifest-invalid', 'main has no state of its own');
+});
+
+test('a manifest counts only with a signature over exactly its commit, by a trusted key, in its own domain', () => {
+  const s = rc10Source(key);
+  assert.equal(s.row('rc10').latest.version, RC10);
+  const other = throwawayKey();
+  const rowOf = (o) => s.row('rc10', o).error?.code ?? 'ok';
+
+  // Unrelated commits on the branch keep it; a changed manifest does not count until it is signed.
+  checkout(s.dir, 'rc10'); write(s.dir, 'more', '1'); commitAll(s.dir);
+  assert.equal(rowOf(), 'ok');
+  putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: RC10, state: 'eol', serial: 1 }));
+  assert.equal(rowOf(), 'manifest-unsigned', 'edited in place');
+  assert.deepEqual([s.row('rc10').state, s.row('rc10').latest], [null, null], 'nothing of it is used');
+  putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: RC10, state: 'frozen', serial: 2 }));
+  assert.equal(rowOf(), 'manifest-unsigned', 'a new serial without a tag');
+  git(s.dir, 'tag', 'line/rc10/2');
+  assert.equal(rowOf(), 'manifest-unsigned', 'a lightweight tag');
+  git(s.dir, 'tag', '-d', 'line/rc10/2');
+  // Signed by a key nobody here trusts.
+  signManifest(s.dir, 'rc10', other);
+  assert.equal(rowOf(), 'untrusted-key');
+  git(s.dir, 'tag', '-d', 'line/rc10/2');
+  // A release signature is no manifest signature (the domains differ).
+  const { bytes, commit } = TOOL.doc({ repo: s.dir, line: 'rc10', keyId: key.keyId });
+  const forged = JSON.parse(SIGN.signLineBytes(bytes, key.privateKey));
+  forged.sig = edSign(null, V.signedMessage(bytes), key.privateKey).toString('base64');
+  rawTag(s.dir, 'line/rc10/2', LINES.lineTagMessage(bytes, Buffer.from(JSON.stringify(forged))), commit);
+  assert.equal(rowOf(), 'bad-signature');
+  git(s.dir, 'tag', '-d', 'line/rc10/2');
+  // The right document on another commit.
+  rawTag(s.dir, 'line/rc10/2', LINES.lineTagMessage(bytes, SIGN.signLineBytes(bytes, key.privateKey)), `${commit}~1`);
+  assert.equal(rowOf(), 'manifest-mismatch');
+  git(s.dir, 'tag', '-d', 'line/rc10/2');
+  signManifest(s.dir, 'rc10', key);
+  assert.equal(rowOf(), 'ok');
+  assert.equal(s.row('rc10').state, 'frozen');
+  assert.equal(rowOf({ trust: V.addKeys(trustOf(key), [], [key.keyId]) }), 'revoked-key');
+});
+
+test('rotation: a manifest signed with a key that a verified release introduced', () => {
+  const next = throwawayKey();
+  const s = lineSource(key);
+  checkout(s.dir, 'rc10'); write(s.dir, `os/release-keys/${next.keyId}.pub`, next.pem); commitAll(s.dir, 'successor key');
+  s.publish('rc10', RC10);
+  s.line('rc10', { latest: RC10, key: next });
+  assert.equal(s.row('rc10').error, null);
+});
+
+test('replay: an older signed manifest is refused, by the source and by what was accepted here', () => {
+  const s = rc10Source(key);
+  const first = git(s.dir, 'rev-parse', 'release/rc10');
+  s.line('rc10', { latest: RC10, state: 'eol' });
+  const accepted = { rc10: { serial: 2, commit: s.row('rc10').commit } };
+  assert.equal(s.row('rc10', { accepted }).state, 'eol');
+  git(s.dir, 'checkout', '-q', 'main');
+  git(s.dir, 'branch', '-f', 'release/rc10', first);
+  assert.equal(s.row('rc10').error.code, 'manifest-replayed', 'the source still has the newer tag');
+  git(s.dir, 'tag', '-d', 'line/rc10/2');
+  assert.equal(s.row('rc10').error, null, 'only the record can tell now');
+  assert.equal(s.row('rc10', { accepted }).error.code, 'manifest-replayed');
+  assert.equal(s.row('rc10', { accepted: { rc10: { serial: 1, commit: 'a'.repeat(40) } } }).error.code, 'manifest-replayed', 'another commit under an accepted serial');
+});
+
+test('the accepted serials only rise, and an unreadable record is refused', () => {
+  const data = tmp('aura-lines-data-');
+  assert.deepEqual(LINES.readAccepted(data), {});
+  const c = 'b'.repeat(40);
+  LINES.acceptManifests(data, [{ line: 'rc10', serial: 3, commit: c }]);
+  LINES.acceptManifests(data, [{ line: 'rc10', serial: 2, commit: c }, { line: 'main', serial: 1, commit: c }]);
+  assert.deepEqual(LINES.readAccepted(data), { rc10: { serial: 3, commit: c }, main: { serial: 1, commit: c } });
+  for (const text of ['{', '{"v":1}', '{"v":1,"lines":{"rc10":{"serial":"3"}}}']) {
+    writeFileSync(LAYOUT.layout(data).lines, text);
+    assert.equal(code(() => LINES.readAccepted(data)), 'lines-record', text);
+  }
+});
+
+test('latest is a claim: every difference from the verified release tag is refused with its reason', () => {
+  const s = lineSource(key);
+  s.publish('rc10', RC10);
+  s.publish('rc10', RC10_1);
+  const other = throwawayKey();
+  const set = (change) => { const m = s.manifest('rc10', { latest: RC10 }); change(m.latest); putManifest(s.dir, 'rc10', m); signManifest(s.dir, 'rc10', key); return s.row('rc10'); };
+  assert.equal(set(() => {}).error, null);
+  const h = 'c'.repeat(40);
+  for (const change of [(l) => { l.commit = h; }, (l) => { l.tree = h; }, (l) => { l.metaDigest = `sha256:${'d'.repeat(64)}`; }, (l) => { l.qualification = 'release'; },
+    (l) => { l.version = RC10_1; l.tag = `v${RC10_1}`; }]) {
+    const r = set(change);
+    assert.equal(r.error?.code, 'latest-mismatch', String(change));
+    assert.equal(r.latest, null);
+  }
+  assert.equal(set((l) => { l.version = '0.1.0-alpha.rc.10.9'; l.tag = 'v0.1.0-alpha.rc.10.9'; }).error.code, 'latest-missing');
+  assert.equal(set((l) => { l.version = '0.1.0-alpha.rc.9'; l.tag = 'v0.1.0-alpha.rc.9'; }).error.code, 'latest-mismatch', 'the RC number is the line\'s');
+  // Moved, unsigned and foreign-signed tags.
+  assert.equal(set(() => {}).error, null);
+  const msg = V.readTagMessage(s.dir, `v${RC10}`);
+  git(s.dir, 'tag', '-d', `v${RC10}`);
+  rawTag(s.dir, `v${RC10}`, msg, 'HEAD');
+  assert.equal(s.row('rc10').error.code, 'commit-mismatch');
+  git(s.dir, 'tag', '-f', `v${RC10}`, 'HEAD');
+  assert.equal(s.row('rc10').error.code, 'no-signature');
+  git(s.dir, 'tag', '-d', `v${RC10}`);
+  s.publish('rc10', '0.1.0-alpha.rc.10.2', { key: other, raw: true });
+  const m = s.manifest('rc10', { latest: '0.1.0-alpha.rc.10.2' });
+  putManifest(s.dir, 'rc10', m); signManifest(s.dir, 'rc10', key);
+  assert.equal(s.row('rc10').error.code, 'untrusted-key');
+});
+
+test('contradictions: two tracking lines, one major.minor twice, main against its line', () => {
+  const s = rc10Source(key);
+  s.publish('rc11', RC11);
+  s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  for (const l of ['rc10', 'rc11']) assert.equal(s.row(l).error.code, 'two-tracking');
+  assert.equal(s.row('main').error.code, 'two-tracking');
+  s.line('rc10', { latest: RC10, state: 'maintenance', successor: 'rc11' });
+  assert.deepEqual(s.resolve().rows.map((r) => r.error), [null, null, null]);
+  s.line('rc12', { series: '0.1', state: 'frozen' });
+  for (const l of ['rc10', 'rc12']) assert.equal(s.row(l).error.code, 'series-conflict');
+  git(s.dir, 'checkout', '-q', 'main'); git(s.dir, 'branch', '-D', 'release/rc12');
+
+  s.publish('rc10', RC10_1);
+  s.main(RC10_1);
+  assert.equal(s.row('main').error.code, 'main-disagrees', 'main is ahead of its line');
+  assert.equal(s.row('rc10').notAnnounced, RC10_1, 'a signed version the manifest does not announce is named, not offered');
+  git(s.dir, 'branch', '-D', 'release/rc10');
+  assert.equal(s.row('main').error.code, 'origin-unknown');
+});
+
+const pick = (s, o) => { const res = s.resolve(); return LINES.chooseTarget(res, { choice: o.from, ...o }); };
+
+test('selection stays in the line, never goes back, and a switch needs the target\'s consent', () => {
+  const s = rc10Source(key);
+  s.line('rc10', { latest: RC10, state: 'frozen' });
+  s.publish('rc11', RC11);
+  s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  s.main(RC11);
+  assert.equal(pick(s, { from: 'rc10', current: RC10 }).upToDate, true, 'a published 0.2 rc is not offered, whatever main recommends');
+  assert.equal(pick(s, { from: 'rc10', current: '0.1.0-alpha.rc.9' }).version, RC10, 'a frozen line still updates');
+  assert.equal(pick(s, { from: 'rc10', current: MAINT }).upToDate, true, 'an older announced version is no offer');
+  const sw = pick(s, { choice: 'rc11', from: 'rc10', current: RC10 });
+  assert.deepEqual([sw.line, sw.version, sw.upToDate], ['rc11', RC11, false]);
+  assert.equal(pick(s, { choice: 'main', from: 'rc10', current: RC10 }).line, 'rc11', 'main saves the line it leads to');
+  assert.equal(code(() => pick(s, { choice: 'rc10', from: 'rc11', current: RC11 })), 'switch-not-allowed');
+  s.line('rc10', { latest: RC10, state: 'frozen', switchFrom: ['rc11'] });
+  assert.equal(code(() => pick(s, { choice: 'rc10', from: 'rc11', current: RC11 })), 'downgrade');
+  assert.equal(pick(s, { choice: 'rc10', from: null, current: '0.0.72' }).version, RC10, 'an explicit choice from outside every line');
+  assert.equal(code(() => pick(s, { choice: 'rc13', from: 'rc10' })), 'line-unknown');
+  assert.equal(code(() => pick(s, { choice: '../x', from: 'rc10' })), 'line-unknown');
+  assert.equal(code(() => pick(s, { choice: 'rc10', from: 'rc10', version: RC11 })), 'line-mismatch');
+  assert.equal(code(() => pick(s, { choice: 'rc10', from: 'rc10', version: RC10_1 })), 'not-announced');
+  s.line('rc10', { latest: RC10, state: 'eol', successor: 'rc11' });
+  assert.equal(code(() => pick(s, { from: 'rc10', current: '0.1.0-alpha.rc.9' })), 'line-eol');
+  assert.equal(LINES.installedLine(s.resolve(), { version: RC10, signed: true }), 'rc10');
+  assert.equal(LINES.installedLine(s.resolve(), { version: RC10, signed: false }), null);
+  assert.equal(LINES.installedLine(s.resolve(), { version: '0.0.72', signed: true }), null);
+  assert.equal(LINES.installedLine(s.resolve(), { savedLine: 'rc10', version: RC11, signed: true }), 'rc10');
+});
+
+test('a missing manifest on the own line refuses: verified versions of its major.minor are no way around it', () => {
+  const s = lineSource(key);
+  s.publish('rc10', RC10); s.publish('rc10', RC10_1);
+  assert.equal(code(() => pick(s, { from: 'rc10', current: RC10 })), 'no-manifest');
+});
+
+test('install and build selection: before any manifest as today, from then on by manifest', () => {
+  const s = lineSource(key);
+  const trust = trustOf(key);
+  s.publish('rc10', RC10);
+  const sel = (o = {}) => LINES.selectForBuild(s.dir, { trust, firstInstall: true, ...o });
+  const today = sel();
+  assert.deepEqual([today.sel.ref, today.line], [`v${RC10}`, null]);
+  assert.match(today.notice, /no release line manifest yet/);
+  assert.equal(code(() => sel({ line: 'rc10' })), 'no-manifest');
+  s.line('rc10', { latest: RC10, state: 'frozen' });
+  assert.equal(code(() => sel()), 'no-manifest', 'one exists: main without one is refused');
+  s.main(RC10);
+  assert.deepEqual([sel().sel.ref, sel().line], [`v${RC10}`, 'rc10']);
+  s.publish('rc10', RC10_1);
+  s.publish('rc11', RC11);
+  assert.equal(sel().sel.ref, `v${RC10}`, 'newer signed tags are not announced');
+  assert.equal(sel({ ref: `v${RC11}` }).sel.ref, `v${RC11}`, 'a named tag alone is as before');
+  assert.equal(code(() => sel({ ref: `v${RC11}`, line: 'rc10' })), 'line-mismatch');
+  assert.equal(code(() => sel({ ref: 'refs/heads/main', line: 'rc10' })), 'line-mismatch');
+  assert.equal(code(() => sel({ maturity: 'stable' })), 'no-release');
+  assert.equal(code(() => sel({ channel: 'main', line: 'rc10' })), 'line-channel');
+  assert.equal(sel({ channel: 'main' }).sel.signed, false);
+  assert.deepEqual([sel({ firstInstall: false, installed: { savedLine: 'rc10' } }).line, code(() => sel({ firstInstall: false }))], ['rc10', 'no-line']);
+  s.line('rc10', { latest: RC10, state: 'eol' });
+  assert.equal(code(() => sel()), 'line-eol', 'never a version of an ended line');
+  assert.equal(code(() => sel({ line: 'rc10' })), 'line-eol');
+});
+
+test('the installer gives the resolver\'s answer (and writes no line without one)', () => {
+  const s = rc10Source(key);
+  s.publish('rc11', RC11);
+  s.line('rc10', { latest: RC10, state: 'frozen' });
+  s.line('rc11', { latest: RC11 });
+  const pem = join(tmp(), 'k.pub'); writeFileSync(pem, key.pem);
+  const run = (...args) => { const r = spawnSync(process.execPath, [INSTALLER, 'select', '--repo', s.dir, '--key', pem, ...args], { encoding: 'utf8' }); return { status: r.status, env: Object.fromEntries(r.stdout.trim().split('\n').map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1).replace(/^'|'$/g, '')])), err: r.stderr }; };
+  for (const [args, o] of [[[], {}], [['--line', 'rc11'], { line: 'rc11' }], [['--line', 'main'], { line: 'main' }]]) {
+    const want = LINES.selectForBuild(s.dir, { trust: trustOf(key), firstInstall: true, ...o });
+    const got = run(...args);
+    assert.deepEqual([got.status, got.env.REL_REF, got.env.REL_COMMIT, got.env.REL_LINE], [0, want.sel.ref, want.sel.commit, want.line], got.err);
+  }
+  const no = run('--line', 'rc12');
+  assert.deepEqual([no.status, no.env.REL_OK, no.env.REL_CODE], [1, '0', 'line-unknown']);
+});
+
+// ── the saved line ──────────────────────────────────────────────────────────
+
+function putRelease(data, id, version, { signed = true, commit = 'c'.repeat(40) } = {}) {
+  const dir = LAYOUT.layout(data).release(id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'release.json'), JSON.stringify({ v: 1, id, version, commit, meta: { signed } }));
+  writeFileSync(join(dir, '.complete'), 'x\n');
+}
+const J = (n) => `2026-12-28T1${n}-00-00-000Z`;
+const IDS = { a: '0.1.0-alpha.rc.10-aaaaaaaaaaaa-11111111', b: '0.2.0-alpha.rc.11-bbbbbbbbbbbb-22222222', c: '0.1.0-alpha.release-cccccccccccc-33333333' };
+function installation(pointer = {}) {
+  const data = tmp('aura-lines-data-');
+  putRelease(data, IDS.a, RC10); putRelease(data, IDS.b, RC11); putRelease(data, IDS.c, REL);
+  mkdirSync(join(data, 'aura/release'), { recursive: true });
+  writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ v: 1, current: IDS.a, previous: null, switchedAt: 'x', jobId: J(0), ...pointer }));
+  const read = () => { const p = JSON.parse(readFileSync(LAYOUT.layout(data).pointer, 'utf8')); return [p.current, p.line ?? null, p.previousLine ?? null]; };
+  return { data, read };
+}
+
+test('the line is written with the release in one step; every way back restores the previous one', () => {
+  const { data, read } = installation({ line: 'rc10' });
+  A.switchTo(data, { to: IDS.b, jobId: J(1), line: 'rc11' });
+  assert.deepEqual(read(), [IDS.b, 'rc11', 'rc10']);
+  A.revert(data, { jobId: J(2) });
+  assert.deepEqual(read(), [IDS.a, 'rc10', null], 'the automatic rollback and `aura release rollback`');
+  A.switchTo(data, { to: IDS.b, jobId: J(3), line: 'rc11' });
+  // Host recovery (release-ctl.sh use|rollback) writes through writePointer without a line.
+  A.writePointer(data, { current: IDS.a, previous: IDS.b, jobId: J(4) });
+  assert.deepEqual(read(), [IDS.a, 'rc10', 'rc11']);
+});
+
+test('a refused switch changes neither the release nor the line', () => {
+  const { data, read } = installation({ line: 'rc10' });
+  const before = read();
+  for (const o of [{ to: IDS.a, line: 'rc11' }, { to: '0.3.0-dddddddddddd-44444444', line: 'rc11' }, { to: IDS.b, line: '../x' }, { to: IDS.b, line: '' }]) {
+    assert.notEqual(code(() => A.switchTo(data, { jobId: J(1), ...o })), 'ok');
+    assert.deepEqual(read(), before);
+  }
+});
+
+test('an old pointer without a line stays readable; an exact version keeps or drops the line honestly', () => {
+  const old = installation();
+  assert.equal(LINES.installedState(old.data).savedLine, null);
+  A.switchTo(old.data, { to: IDS.b, jobId: J(1), line: 'rc11' });
+  A.revert(old.data, { jobId: J(2) });
+  assert.deepEqual(old.read(), [IDS.a, null, null], 'no line was saved before: none after');
+  const s = installation({ line: 'rc10' });
+  A.switchTo(s.data, { to: IDS.c, jobId: J(1) });
+  assert.deepEqual(s.read(), [IDS.c, 'rc10', 'rc10'], 'the same major.minor');
+  A.switchTo(s.data, { to: IDS.b, jobId: J(2) });
+  assert.deepEqual(s.read(), [IDS.b, null, 'rc10'], 'another one: the running version names its line');
+});
+
+test('lineCheck, right before the switch: the manifests decide again', () => {
+  const s = rc10Source(key);
+  s.publish('rc11', RC11);
+  s.line('rc10', { latest: RC10, state: 'frozen' });
+  s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  const { data } = installation({ line: 'rc10' });
+  const commitOf = (v) => git(s.dir, 'rev-parse', `v${v}^{commit}`);
+  putRelease(data, IDS.b, RC11, { commit: commitOf(RC11) });
+  const mirror = LAYOUT.layout(data).mirror;
+  const fetch = () => { git(data, 'init', '-q', '--bare', mirror); git(mirror, 'fetch', '-q', '--prune', '--force', '--tags', s.dir, ...LINES.SOURCE_REFSPECS); };
+  fetch();
+  const check = (o = {}) => LINES.lineCheck(data, { to: IDS.b, line: 'rc11', trust: trustOf(key), ...o })?.code ?? 'ok';
+  assert.equal(check(), 'ok');
+  assert.equal(check({ line: 'rc10' }), 'line-mismatch');
+  assert.equal(check({ trust: V.emptyTrust() }), 'untrusted-key');
+  putRelease(data, IDS.b, RC11, { commit: 'd'.repeat(40) });
+  assert.equal(check(), 'latest-mismatch', 'the build is not the published commit');
+  putRelease(data, IDS.b, RC11, { signed: false, commit: commitOf(RC11) });
+  assert.equal(check(), 'line-unsigned');
+  putRelease(data, IDS.b, RC11, { commit: commitOf(RC11) });
+  s.line('rc11', { latest: RC11, state: 'eol', switchFrom: ['rc10'] }); fetch();
+  assert.equal(check(), 'line-eol', 'ended after the approval');
+  LINES.acceptManifests(data, [{ line: 'rc11', serial: 9, commit: 'e'.repeat(40) }]);
+  assert.equal(check(), 'manifest-replayed');
+  const cli = spawnSync(process.execPath, [join(ROOT, 'os/release/lines.mjs'), 'check', '--data', data, '--to', IDS.b, '--line', 'rc11'], { encoding: 'utf8' });
+  assert.equal(cli.status, 3, cli.stderr);
+  assert.equal(JSON.parse(cli.stdout).ok, false);
+});
+
+// ── the list ────────────────────────────────────────────────────────────────
+
+test('the list: qualification from the version, what is installed, and unknown with a reason', () => {
+  const s = rc10Source(key);
+  s.publish('rc10', REL);
+  s.publish('rc10', '0.1.1-alpha.rc.10');
+  s.line('rc10', { latest: '0.1.1-alpha.rc.10', state: 'maintenance', successor: 'rc11' });
+  s.publish('rc11', RC11);
+  s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  git(s.dir, 'branch', 'release/rc13', 'main~1');
+  const v = LINES.listView(s.resolve(), { savedLine: 'rc10', version: RC10, signed: true, releaseId: IDS.a });
+  assert.deepEqual(v.installed, { line: 'rc10', saved: true, version: RC10, signed: true, releaseId: IDS.a });
+  const by = Object.fromEntries(v.lines.map((l) => [l.line, l]));
+  assert.deepEqual([by.main.type, by.main.originLine, by.main.state, by.main.latest, by.main.update], ['default', 'rc10', 'maintenance', RC10, 'none']);
+  assert.deepEqual([by.rc10.latest, by.rc10.qualification, by.rc10.latestRelease, by.rc10.installedVersion, by.rc10.update, by.rc10.updateVersion, by.rc10.successor],
+    ['0.1.1-alpha.rc.10', 'candidate', REL, RC10, 'available', '0.1.1-alpha.rc.10', 'rc11']);
+  assert.deepEqual([by.rc11.update, by.rc11.updateVersion, by.rc11.installed], ['switch', RC11, false]);
+  assert.deepEqual([by.rc13.state, by.rc13.latest, by.rc13.qualification, by.rc13.update, by.rc13.reason.code], [null, null, null, null, 'no-manifest']);
+});
+
+test('query: the source as it is now, in a throwaway repository; unreachable is an error, not stored data', async () => {
+  const s = rc10Source(key);
+  const { data } = installation();
+  mkdirSync(LAYOUT.layout(data).trustedKeys, { recursive: true });
+  writeFileSync(join(LAYOUT.layout(data).trustedKeys, 'k.pub'), key.pem);
+  const cli = (...args) => { const r = spawnSync(process.execPath, [join(ROOT, 'os/release/lines.mjs'), ...args, '--data', data], { encoding: 'utf8' }); return { status: r.status, ...JSON.parse(r.stdout || '{}'), err: r.stderr }; };
+  const list = cli('list', '--url', s.dir);
+  assert.equal(list.status, 0, list.err);
+  assert.deepEqual(list.lines.map((l) => [l.line, l.update]), [['main', 'none'], ['rc10', 'none']]);
+  assert.deepEqual([list.installed.line, list.installed.saved], ['rc10', false], 'derived from the running version');
+  s.publish('rc10', RC10_1); s.line('rc10', { latest: RC10_1 });
+  const plan = cli('plan', '--url', s.dir);
+  assert.deepEqual([plan.target.version, plan.target.line, plan.target.from, plan.target.commit], [RC10_1, 'rc10', 'rc10', git(s.dir, 'rev-parse', `v${RC10_1}^{commit}`)]);
+  for (const url of [join(data, 'nowhere'), 'ext::sh -c id', '--upload-pack=id']) {
+    const r = cli('list', '--url', url);
+    assert.deepEqual([r.status, r.code, r.lines], [3, 'source-unreachable', undefined], url);
+  }
+  assert.equal(cli('plan', '--url', s.dir, '--line', 'rc12').code, 'line-unknown');
+});
+
+test('sign.mjs runs on the maintainer machine from three files: itself, the verifier and main-module', () => {
+  const dir = tmp('aura-sign-only-');
+  for (const f of ['tools/release/sign.mjs', 'os/release-verify.mjs', 'os/main-module.mjs']) write(dir, f, readFileSync(join(ROOT, f), 'utf8'));
+  const r = spawnSync(process.execPath, [join(dir, 'tools/release/sign.mjs')], { encoding: 'utf8' });
+  assert.deepEqual([r.status, /^usage: sign\.mjs/.test(r.stderr)], [64, true], r.stderr);
+});
+
+test('tools/release/line.mjs refuses a used serial and an invalid manifest, and never leaves a bad tag', () => {
+  const s = rc10Source(key);
+  assert.equal(code(() => TOOL.doc({ repo: s.dir, line: 'rc10', keyId: key.keyId })), 'serial');
+  putManifest(s.dir, 'rc10', { ...s.manifest('rc10', { latest: RC10 }), state: 'x' });
+  assert.equal(code(() => TOOL.doc({ repo: s.dir, line: 'rc10', keyId: key.keyId })), 'manifest-invalid');
+  putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: RC10 }));
+  const { bytes } = TOOL.doc({ repo: s.dir, line: 'rc10', keyId: key.keyId });
+  assert.equal(code(() => TOOL.tag({ repo: s.dir, docBytes: bytes, sigBytes: SIGN.signLineBytes(bytes, key.privateKey).toString().replace(/"sig":"./, '"sig":"A') })), 'bad-signature');
+  assert.equal(git(s.dir, 'tag', '-l', 'line/rc10/3'), '');
+});

@@ -37,7 +37,7 @@
 //
 // CLI (JSON result on stdout; progress on stderr; exit 0 ok, 1 failed, 3 refused, 64 usage):
 //   builder.mjs build --data-root D --data-volume V [--data-subpath P] --fetch-from URL|PATH
-//                     [--channel signed|main] [--maturity M] [--ref REF] [--expect-commit SHA]
+//                     [--channel signed|main] [--maturity M] [--ref REF] [--expect-commit SHA] [--line L]
 //                     [--keys DIR]... [--key FILE]... [--pin ID]... [--composition desktop|server]
 //                     [--infra FILE] [--first-install] [--job ID]
 //                     [--series-dir DIR | --series-store DIR --series-rev REV | --no-series]
@@ -69,9 +69,10 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  ReleaseVerifyError, gitTreeOfDir, parseArgs, provenanceOf, selectRelease, emptyTrust, trustFrom,
+  ReleaseVerifyError, gitTreeOfDir, parseArgs, provenanceOf, emptyTrust, trustFrom,
 } from '../release-verify.mjs';
 import { renameDurable, writeFileDurable, writeJsonDurable } from './durable.mjs';
+import { LineError, SOURCE_REFSPECS, acceptManifests, installedState, readAccepted, selectForBuild } from './lines.mjs';
 import { ACTIVATION_BUSY, LockError, acquireLock, lockStatus } from './lock.mjs';
 import { checkMain } from './check.mjs';
 import { throwawayArgs, volumeSubpath } from './container.mjs';
@@ -81,7 +82,7 @@ import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, assertReleaseId, layout, newJobId,
 } from './layout.mjs';
-import { readJson, removeTree, run } from './proc.mjs';
+import { fetchFailure, localUploadPack, readJson, removeTree, run } from './proc.mjs';
 import {
   EMPTY_SERIES_DIGEST, SeriesSlotError, applyToStaging, dependencyInputPaths, imageInputPaths, importStore, markInstalled, readSeriesInput, seriesForBuild, seriesIdentity, touchedComponents,
 } from './series-slot.mjs';
@@ -159,13 +160,13 @@ function makeReadOnly(top) {
 // ── pointer (the first install writes it; switching is stream U's activate) ─
 
 /** The very first pointer of an install: there is no previous release, no data to snapshot. */
-export function writeFirstPointer(dataRoot, { id, jobId, now = new Date() }) {
+export function writeFirstPointer(dataRoot, { id, jobId, line = null, now = new Date() }) {
   const L = layout(dataRoot);
   assertReleaseId(id);
   if (existsSync(L.pointer)) refuse('pointer-exists', 'a release is already current: switching releases is an activation (stream U), not a first install');
   if (!existsSync(join(L.release(id), COMPLETE_MARKER))) refuse('incomplete', `release ${id} is not complete`);
   mkdirSync(dirname(L.pointer), { recursive: true });
-  const p = { v: 1, current: id, previous: null, switchedAt: now.toISOString(), jobId };
+  const p = { v: 1, current: id, previous: null, switchedAt: now.toISOString(), jobId, ...(line ? { line } : {}) };
   writeJsonDurable(L.pointer, p);
   return p;
 }
@@ -276,27 +277,7 @@ export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
   };
 }
 
-/**
- * A local source (a path, D80 to-normal: the host checkout mounted into the updater) usually belongs to another uid
- * than the builder (root in the updater container): git's upload-pack then refuses it as dubious ownership (run
- * 20261208-123031-vm3). A `-c` on the fetch does not reach the local upload-pack (git clears the config environment
- * for the other repository), so the exception goes on upload-pack's own command line, for this one path (worktree
- * and its .git) only, never `*`. An URL source gets nothing.
- */
-export function localUploadPack(fetchFrom) {
-  if (typeof fetchFrom !== 'string' || !fetchFrom.startsWith('/')) return [];
-  const dir = fetchFrom.replace(/\/+$/, '') || '/';
-  const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`;
-  return [`--upload-pack=git -c safe.directory=${q(dir)} -c safe.directory=${q(`${dir}/.git`)} upload-pack`];
-}
-
-/** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice). */
-export function fetchFailure(out) {
-  const lines = String(out ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
-  const fatal = lines.find((l) => l.startsWith('fatal:'));
-  const tail = lines.slice(-2);
-  return [...(fatal && !tail.includes(fatal) ? [fatal] : []), ...tail].join(' / ');
-}
+export { fetchFailure, localUploadPack };
 
 /**
  * git's environment for the mirror fetch (D94): the render's git config, the credential-bearing
@@ -557,22 +538,30 @@ export async function build(o) {
       if (r.code) throw new BuildError('mirror', `git init of the mirror failed: ${r.out.trim()}`);
     }
     const f = await run('git', ['-C', L.mirror, 'fetch', '--prune', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(o.fetchFrom), '--', o.fetchFrom,
-      '+refs/heads/main:refs/heads/main'], { env: gitEnv, timeoutMs: 15 * 60_000 });
+      ...SOURCE_REFSPECS], { env: gitEnv, timeoutMs: 15 * 60_000 });
     if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${fetchFailure(f.out)}`);
     done('source', `mirror ${L.mirror}`);
 
     // 3. verify (D71): before anything from the candidate runs or is even extracted
     begin('verify');
-    let sel;
+    // The release line, if the selection is a line's (lines.mjs): what its manifests say is accepted from here on.
+    let sel, line, manifests, notice;
     try {
-      sel = selectRelease(L.mirror, { channel, maturity: o.maturity ?? 'alpha', ref: o.ref ?? undefined, trust: channel === 'main' ? emptyTrust() : (o.trust ?? emptyTrust()) });
+      ({ sel, line, manifests, notice } = selectForBuild(L.mirror, {
+        channel, maturity: o.maturity ?? 'alpha', ref: o.ref ?? undefined, line: o.line ?? undefined, trust: channel === 'main' ? emptyTrust() : (o.trust ?? emptyTrust()),
+        firstInstall: Boolean(o.firstInstall), accepted: channel === 'main' ? {} : readAccepted(o.dataRoot), installed: installedState(o.dataRoot),
+      }));
     } catch (e) {
+      if (e instanceof LineError) throw new BuildError(`line-${e.code}`.replace(/^line-line-/, 'line-'), `release line refused (${e.code}): ${e.message}`, { exit: 3 });
       if (e instanceof ReleaseVerifyError) throw new BuildError(`verify-${e.code}`, `release verification refused (${e.code}): ${e.message}`, { exit: 3 });
       throw e;
     }
     if (o.expectCommit && sel.commit !== o.expectCommit) refuse('verify-moved', `the source moved: expected ${o.expectCommit}, the selection is ${sel.commit}`);
+    if (manifests.length) acceptManifests(o.dataRoot, manifests);
+    if (notice) job.log.push(`verify: ${notice}`);
     job.input.commit = sel.commit;
-    done('verify', channel === 'signed' ? `${sel.ref} ${sel.commit} signed by ${sel.keyId}` : `unsigned ${sel.ref} ${sel.commit}`);
+    job.input.line = line;
+    done('verify', channel === 'signed' ? `${sel.ref} ${sel.commit} signed by ${sel.keyId}${line ? `, line ${line}` : ''}` : `unsigned ${sel.ref} ${sel.commit}`);
 
     // 4. stage: git archive, then the staged files must BE the verified tree
     begin('stage');
@@ -663,7 +652,7 @@ export async function build(o) {
       for (const k of ['images', 'base-check', 'deps', 'build', 'check', 'manifest', 'finalize']) step(k, 'skipped', `release ${id} exists`);
       removeTree(staging);
       finalized = true;
-      if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId });
+      if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId, line });
       begin('gc');
       const g = await gc({ dataRoot: o.dataRoot, keep: [id], activeJob: jobId, docker, log, dataVolume: o.dataVolume, dataSubpath: o.dataSubpath, pruneStore: o.pruneStore ?? 'auto', limits: o.limits });
       done('gc', g.removed.length ? `removed ${g.removed.join(', ')}` : 'nothing to remove');
@@ -987,7 +976,7 @@ export async function build(o) {
     writeFileDurable(join(L.release(id), COMPLETE_MARKER), `${jobId}\n`, { mode: 0o444 });
     chmodSync(L.release(id), 0o555);
     finalized = true;
-    if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId });
+    if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId, line });
     done('finalize', `releases/${id}${o.firstInstall ? ' (first install: current)' : ''}`);
 
     // 13. gc (Q34): current + previous, and the new release until U activates it
@@ -1070,6 +1059,7 @@ export async function main(argv = process.argv.slice(2)) {
           dataRoot: a['data-root'], dataVolume: a['data-volume'], fetchFrom: a['fetch-from'],
           dataSubpath: typeof a['data-subpath'] === 'string' ? a['data-subpath'] : undefined,
           channel: a.channel ?? 'signed', maturity: a.maturity ?? 'alpha', ref: typeof a.ref === 'string' ? a.ref : undefined,
+          line: a.line === undefined ? undefined : String(a.line),
           expectCommit: typeof a['expect-commit'] === 'string' ? a['expect-commit'] : undefined,
           trust: (a.channel ?? 'signed') === 'main' ? emptyTrust() : trustFrom(a),
           composition: a.composition ?? 'desktop',

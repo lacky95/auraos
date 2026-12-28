@@ -4,6 +4,7 @@
 // or a release. See tools/release/README.md.
 //
 //   sign.mjs --key PRIVATE.pem --meta release-meta.json [--out release-meta.sig] [--passphrase-env VAR]
+//   sign.mjs --key PRIVATE.pem --line line.json [--out line.sig] [--passphrase-env VAR]      a release.yaml commit (line.mjs)
 //   sign.mjs --key PRIVATE.pem --export-public [--out FILE]   write the public key for os/release-keys/
 //
 // Refuses: inside AuraOS (a running system or one of its sandboxes), a key file
@@ -12,7 +13,7 @@ import { createPrivateKey, createPublicKey, sign as edSign, verify as edVerify }
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { parseArgs, parseMeta, parsePublicKey, signedMessage } from '../../os/release-verify.mjs';
+import { LINE_SIG_DOMAIN, parseArgs, parseMeta, parsePublicKey, signedMessage } from '../../os/release-verify.mjs';
 import { isMainModule } from '../../os/main-module.mjs';
 
 export class SignRefused extends Error { constructor(code, message) { super(message); this.code = code; } }
@@ -20,11 +21,17 @@ const refuse = (code, message) => { throw new SignRefused(code, message); };
 
 /** Signs the exact metadata bytes; returns the release-meta.sig bytes. */
 export function signMetaBytes(metaBytes, privateKey) {
-  const meta = parseMeta(metaBytes);
+  return signWith(metaBytes, parseMeta(metaBytes).keyId, privateKey);
+}
+
+/** Signs the document of a release.yaml commit (tools/release/line.mjs doc); its own domain, so neither passes for the other. */
+export const signLineBytes = (docBytes, privateKey) => signWith(docBytes, JSON.parse(Buffer.from(docBytes).toString('utf8')).keyId, privateKey, LINE_SIG_DOMAIN);
+
+function signWith(bytes, keyId, privateKey, domain) {
   const pub = parsePublicKey(createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }));
-  if (meta.keyId !== pub.keyId) refuse('key-mismatch', `the metadata names key ${meta.keyId}, this key is ${pub.keyId} (cut with --key-id ${pub.keyId})`);
-  const raw = edSign(null, signedMessage(metaBytes), privateKey);
-  if (!edVerify(null, signedMessage(metaBytes), pub.key, raw)) refuse('self-check', 'the signature does not verify');
+  if (keyId !== pub.keyId) refuse('key-mismatch', `the metadata names key ${keyId}, this key is ${pub.keyId} (cut with --key-id ${pub.keyId})`);
+  const raw = edSign(null, signedMessage(bytes, domain), privateKey);
+  if (!edVerify(null, signedMessage(bytes, domain), pub.key, raw)) refuse('self-check', 'the signature does not verify');
   return Buffer.from(`${JSON.stringify({ v: 1, alg: 'ed25519', keyId: pub.keyId, sig: raw.toString('base64') })}\n`);
 }
 
@@ -59,8 +66,8 @@ export function loadPrivateKey(file, passphrase) {
 export function main(argv = process.argv.slice(2)) {
   const a = parseArgs(argv, []);
   try {
-    if (!a.key || (!a.meta && !a['export-public'])) {
-      process.stderr.write('usage: sign.mjs --key PRIVATE.pem --meta release-meta.json [--out FILE] | --key PRIVATE.pem --export-public [--out FILE]\n');
+    if (!a.key || (!a.meta && !a.line && !a['export-public'])) {
+      process.stderr.write('usage: sign.mjs --key PRIVATE.pem --meta release-meta.json [--out FILE] | --key PRIVATE.pem --line line.json [--out FILE] | --key PRIVATE.pem --export-public [--out FILE]\n');
       return 64;
     }
     const why = insideAuraReason();
@@ -73,6 +80,12 @@ export function main(argv = process.argv.slice(2)) {
       const out = typeof a.out === 'string' ? a.out : `${keyId}.pub`;
       writeFileSync(out, pem, { mode: 0o644 });
       process.stdout.write(`public key ${keyId} (fingerprint ${fingerprint}) → ${out}\nadd it to os/release-keys/ in a release signed by a key that is already trusted (rotation), see tools/release/README.md\n`);
+      return 0;
+    }
+    if (a.line) {
+      const out = typeof a.out === 'string' ? a.out : a.line.replace(/\.json$/, '') + '.sig';
+      writeFileSync(out, signLineBytes(readFileSync(a.line), key), { mode: 0o644 });
+      process.stdout.write(`signed ${a.line} → ${out}\nnext: node tools/release/line.mjs tag --doc ${a.line} --sig ${out}\n`);
       return 0;
     }
     const out = typeof a.out === 'string' ? a.out : a.meta.replace(/\.json$/, '') + '.sig';

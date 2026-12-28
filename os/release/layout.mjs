@@ -8,7 +8,8 @@
 //   releases/<id>/                    a finished release: read-only, `.complete` last
 //   releases/<id>/release.json        what it is (builder.mjs, `release.json v1`)
 //   releases/.staging-<job>/          a build in progress; never served, removed by GC
-//   aura/release/pointer.json         { v, current, previous, switchedAt, jobId }
+//   aura/release/pointer.json         { v, current, previous, switchedAt, jobId, line?, previousLine? }
+//   aura/release/lines.json           the newest release.yaml serial accepted per release line (lines.mjs)
 //   aura/release/lock                 the one activation lock (lock.mjs)
 //   aura/release/source.json          where releases come from (install.sh writes it)
 //   aura/release/mirror.git           the bare source mirror (never /workspace)
@@ -35,6 +36,7 @@ import { join } from 'node:path';
 export const RELEASES_DIR = 'releases';
 export const RELEASE_DIR = 'aura/release';
 export const POINTER_FILE = `${RELEASE_DIR}/pointer.json`;
+export const LINES_FILE = `${RELEASE_DIR}/lines.json`;
 export const LOCK_FILE = `${RELEASE_DIR}/lock`;
 export const SOURCE_FILE = `${RELEASE_DIR}/source.json`;
 export const MIRROR_DIR = `${RELEASE_DIR}/mirror.git`;
@@ -56,6 +58,8 @@ export const RELEASE_RECORD = 'release.json';
 export const COMPLETE_MARKER = '.complete';
 export const STAGING_PREFIX = '.staging-';
 
+/** A release line's name; its branch is `release/<name>`. */
+export const LINE_NAME_RE = /^rc[1-9]\d{0,3}$/;
 /** Same shape as SelfUpdater's job ids (its UPDATE_JOB_ID_RE): a start time, never a path. */
 export const JOB_ID_RE = /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
 /** A release id: `<version or "main">-<commit12>-<inputs8>`; a directory name, never a path. */
@@ -74,6 +78,7 @@ export function layout(dataRoot) {
     release: (id) => { assertReleaseId(id); return p(`${RELEASES_DIR}/${id}`); },
     staging: (job) => { assertJobId(job); return p(`${RELEASES_DIR}/${STAGING_PREFIX}${job}`); },
     pointer: p(POINTER_FILE),
+    lines: p(LINES_FILE),
     lock: p(LOCK_FILE),
     source: p(SOURCE_FILE),
     mirror: p(MIRROR_DIR),
