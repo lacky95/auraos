@@ -147,7 +147,7 @@ export function sessionEnv(
 export function sessionEnvArgs(sessionId: string): string[] {
   return [
     '-e', tmuxArg(`AURA_TERM_LABEL=${HOST_LABEL}`),
-    '-e', `AURA_TERM_SESSION=${sessionId}`,
+    '-e', tmuxArg(`AURA_TERM_SESSION=${sessionId}`),
     '-e', `${HOOK_TOKEN_ENV}=${hookToken(sessionId)}`,
   ];
 }
