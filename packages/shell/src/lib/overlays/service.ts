@@ -58,13 +58,15 @@ export class OverlayError extends Error {
   }
 }
 
-type ZodLike = { safeParse(v: unknown): { success: true; data: any } | { success: false; error: { issues: Array<{ path: (string | number)[]; message: string }> } } };
+type Issues = Array<{ path: (string | number)[]; message: string }>;
 
 /** What the service needs from core's contract (injected in tests; core's own exports live). */
 export interface OverlayContract {
-  OverlaySpecSchema: ZodLike;
-  OverlayPatchSchema: ZodLike;
-  OverlayInteractionSchema: ZodLike;
+  /** Every boundary parse gives zod 3's messages (D62). */
+  safeParse3(schema: unknown, input: unknown): { success: true; data: any } | { success: false; issues: Issues };
+  OverlaySpecSchema: unknown;
+  OverlayPatchSchema: unknown;
+  OverlayInteractionSchema: unknown;
   OVERLAY_LIMITS: { perInstance: number; rateMax: number; rateWindowMs: number };
   OVERLAY_ACTION_DATA_BYTES: number;
   OVERLAYS_PERMISSION: string;
@@ -92,7 +94,7 @@ export const REMOVED_KEEP_MS = 60_000;
 const STOPPED = new Set(['stopping', 'stopped', 'destroying', 'destroyed', 'error']);
 const ANCHORS: ReadonlySet<string> = new Set(SHELL_ANCHOR_IDS);
 
-function issuesOf(err: { issues: Array<{ path: (string | number)[]; message: string }> }): Array<{ path: string; message: string }> {
+function issuesOf(err: { issues: Issues }): Array<{ path: string; message: string }> {
   return err.issues.slice(0, 10).map((i) => ({ path: i.path.join('.'), message: i.message }));
 }
 
@@ -185,8 +187,8 @@ export class OverlayService {
 
   /** Validate and normalize a whole spec: the contract, the public anchors, sanitized HTML. */
   private validate(raw: unknown, c: OverlayContract): OverlaySpec {
-    const r = c.OverlaySpecSchema.safeParse(raw);
-    if (!r.success) throw new OverlayError(400, 'invalid-overlay', 'The overlay is not valid', issuesOf(r.error));
+    const r = c.safeParse3(c.OverlaySpecSchema, raw);
+    if (!r.success) throw new OverlayError(400, 'invalid-overlay', 'The overlay is not valid', issuesOf(r));
     const spec = r.data as OverlaySpec;
     const pos = spec.position as { anchor?: string };
     if (pos.anchor !== undefined && !ANCHORS.has(pos.anchor)) {
@@ -233,8 +235,8 @@ export class OverlayService {
     const c = this.contract();
     const o = this.ownOrNotFound(owner, id);
     this.countWrite(owner, c);
-    const p = c.OverlayPatchSchema.safeParse(body);
-    if (!p.success) throw new OverlayError(400, 'invalid-overlay', 'The change is not valid', issuesOf(p.error));
+    const p = c.safeParse3(c.OverlayPatchSchema, body);
+    if (!p.success) throw new OverlayError(400, 'invalid-overlay', 'The change is not valid', issuesOf(p));
     const patch = p.data as Record<string, unknown>;
     const merged: Record<string, unknown> = { ...o.spec };
     for (const [k, v] of Object.entries(patch)) {
@@ -343,8 +345,8 @@ export class OverlayService {
     const c = this.contract();
     const o = this.items.get(id);
     if (!this.visibleTo(o, viewer)) throw new OverlayError(404, 'not-found', 'No such overlay');
-    const r = c.OverlayInteractionSchema.safeParse(body);
-    if (!r.success) throw new OverlayError(400, 'invalid-interaction', 'Not a valid interaction', issuesOf(r.error));
+    const r = c.safeParse3(c.OverlayInteractionSchema, body);
+    if (!r.success) throw new OverlayError(400, 'invalid-interaction', 'Not a valid interaction', issuesOf(r));
     const input = r.data as { kind: string; id?: string; data?: unknown };
     const content = o.spec.content;
     if (input.kind === 'button' && !(content?.mode === 'native' && content.buttons.some((b) => b.id === input.id))) {
