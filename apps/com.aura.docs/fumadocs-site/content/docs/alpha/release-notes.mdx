@@ -90,6 +90,11 @@ What changes at the first start:
 - **After an update was cut off hard** (its updater was killed, or the host
   restarted), a new update is refused for up to 5 minutes with "already running".
   Wait, then start it again.
+- **If AuraOS restarts while `aura update` is still building,** the build
+  finishes, but AuraOS does not switch to the new version and does not tell you.
+  Run the same command again, with `--line <name>` if you used it, and approve it
+  again. A finished build is used again, not built a second time. While the build
+  is still running, the command says "already running": wait, then repeat it.
 - **An ended line** updates to its final version and no further. No other
   installation can switch to it.
 - **`aura release build <tag>` followed by `aura release activate` is your exact
