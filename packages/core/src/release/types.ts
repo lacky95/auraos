@@ -156,6 +156,8 @@ export interface ReleaseManifest {
   ari: number | null;
   builtAt: string;
   builderJob: string;
+  /** A promoted version (same signed commit and inputs as an earlier build here): the build it reuses, under that build's own version and signature. */
+  builtFrom?: { id: string; version: string; metaDigest: string; builtAt: string; builderJob: string };
   /** `sha256:` git-tree-shaped digest of the finalized tree without release.json and .complete. */
   treeDigest: string;
   /**

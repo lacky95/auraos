@@ -65,7 +65,7 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
@@ -414,6 +414,31 @@ export function inputsDiff(want, got) {
   // Both ways: a base the approval doesn't name (an approval recorded without its bases) is a difference too.
   for (const ref of new Set([...Object.keys(want.from ?? {}), ...Object.keys(got.from ?? {})])) cmp(`base image ${ref}`, want.from?.[ref], got.from?.[ref]);
   return out;
+}
+
+/**
+ * Promotion (release lines, owner 2026-12-28): the same signed commit under another version, for example a candidate
+ * that became the release, whose build is already here. Its files are reused, not built again, but only when everything a build depends
+ * on is the same and the tree still has the digest its record names. `differs` says why a build of the commit was not used.
+ */
+export function promotableBuild(dataRoot, want) {
+  const differs = [];
+  for (const r of listReleases(dataRoot)) {
+    const rec = r.complete ? readJson(join(layout(dataRoot).release(r.id), RELEASE_RECORD)) : null;
+    if (!rec || rec.id !== r.id || rec.commit !== want.commit || rec.id === want.id || rec.meta?.signed !== true || !rec.version) continue;
+    const no = [];
+    const cmp = (k, a, b) => { if ((a ?? null) !== (b ?? null)) no.push(`${k} ${a ?? 'none'} → ${b ?? 'none'}`); };
+    cmp('tree', rec.gitTree, want.gitTree);
+    cmp('patch series', rec.series?.digest, want.seriesDigest);
+    cmp('composition', rec.composition, want.composition);
+    cmp('infrastructure', rec.infraDigest, want.infraDigest);
+    for (const k of ['base', 'shell', 'target']) cmp(`image ${k}`, rec.images?.[k], want.images[k]);
+    no.push(...inputsDiff(rec.inputs ?? {}, want.inputs));
+    if (!no.length && `sha256:${gitTreeOfDir(layout(dataRoot).release(rec.id), { algo: 'sha256', skip: [RELEASE_RECORD, COMPLETE_MARKER] })}` !== rec.treeDigest) no.push('its files are not the recorded ones');
+    if (!no.length) return { from: rec, differs };
+    differs.push(`${rec.id}: ${no.join('; ')}`);
+  }
+  return { from: null, differs };
 }
 
 const touchedNote = (series) => (series.touched?.length ? ` (system patches touch ${series.touched.map((t) => t.component).join(', ')})` : '');
@@ -788,6 +813,11 @@ export async function build(o) {
       if (diff.length) refuse('build-inputs-moved', `the build resolved other inputs than the approved ones: ${diff.join('; ')}`);
     }
 
+    const same = o.validateOnly || sel.signed !== true ? { from: null, differs: [] }
+      : promotableBuild(o.dataRoot, { id, commit: sel.commit, gitTree: sel.gitTree, seriesDigest: series.digest, composition, infraDigest: infra.digest, images, inputs });
+    const promoted = same.from;
+    if (!promoted) for (const d of same.differs) { job.log.push(`build: the commit was built before, but not from the same inputs, so it is built again (${d})`); log(job.log[job.log.length - 1]); }
+
     // 8.–10. throwaway container: deps, build, check
     mkdirSync(L.pnpmStore, { recursive: true });
     // dataSubpath: where dataRoot sits inside the volume ('' = its root; a scratch dir in e2e checks).
@@ -816,6 +846,18 @@ export async function build(o) {
     const base = { image: images.shell, dataVolume: o.dataVolume, stagingSub: sub(staging), storeSub: sub(store), publicSub, renderSub, limits: o.limits };
     const shName = (s) => `aura-release-${s}-${jobId.toLowerCase()}`;
 
+    let apps = [];
+    if (promoted) {
+      const why = `the build of ${promoted.id}: same commit and inputs`;
+      for (const k of ['deps', 'build', 'check']) step(k, 'skipped', why);
+      log(`build: reuse ${why}`);
+      current = 'build';
+      removeTree(staging);
+      const cp = await run('cp', ['-a', L.release(promoted.id), staging], { timeoutMs: timeouts.build });
+      if (cp.code) throw new BuildError('build', `copying ${why} failed: ${cp.out.trim().split('\n').pop()}`);
+      chmodSync(staging, 0o755);
+      for (const n of [RELEASE_RECORD, COMPLETE_MARKER]) rmSync(join(staging, n), { force: true });
+    } else {
     begin('deps');
     const offline = await run(docker, [...buildContainerArgs({ ...base, name: shName('deps-offline'), network: 'none', env }), 'os/release/build.sh', 'deps', '--offline'],
       { timeoutMs: timeouts.deps, name: shName('deps-offline') });
@@ -879,7 +921,7 @@ export async function build(o) {
       { timeoutMs: timeouts.build, name: shName('build') });
     if (b.code) throw new BuildError('build', `the release build failed${touchedNote(series)}: ${b.out.trim().split('\n').slice(-8).join(' / ')}`);
     const appsLine = b.out.trim().split('\n').reverse().find((l) => l.startsWith('{"apps":'));
-    const apps = appsLine ? JSON.parse(appsLine).apps : [];
+    apps = appsLine ? JSON.parse(appsLine).apps : [];
     done('build', `${apps.filter((a) => a.built).length} system app build(s)`);
 
     begin('check');
@@ -887,6 +929,7 @@ export async function build(o) {
       { timeoutMs: timeouts.check, name: shName('check') });
     if (c.code) throw new BuildError('check', `server.mjs --check failed${touchedNote(series)}: ${c.out.trim().split('\n').slice(-6).join(' / ')}`);
     done('check', 'build loaded, servers attached');
+    }
 
     // D73: each touched component is built and deployed in this composition, or named as not deployed.
     const builtNames = new Set(apps.filter((a) => a.built).map((a) => a.id).concat(sourceComps.filter((x) => x.kind === 'package').map((x) => x.name)));
@@ -912,7 +955,7 @@ export async function build(o) {
     const signed = channel === 'signed' && sel.signed === true;
     const provenance = provenanceOf({ channel, signed, seriesLength: series.order.length });
     if (series.binding) series.binding = { ...series.binding, composition };
-    const builtComps = [
+    const builtComps = promoted ? promoted.components.built : [
       ...sourceComps.filter((x) => x.kind === 'package').map((x) => ({ name: x.name, kind: 'package' })),
       { name: 'shell-bundle', kind: 'shell', composition, outDir: 'packages/shell/dist-prod' },
       ...apps.filter((a) => a.built).map((a) => ({ name: a.id, kind: 'app', via: a.via, ...(a.fingerprint ? { fingerprint: a.fingerprint } : {}), ...(a.outputs ? { outputs: a.outputs } : {}) })),
@@ -944,7 +987,7 @@ export async function build(o) {
         built: builtComps,
         // What this composition serves; `server` drops the desktop pages once stream W splits them.
         deployed: builtComps,
-        skipped: apps.filter((a) => !a.built).map((a) => ({ name: a.id, reason: a.skipped ?? 'failed' })),
+        skipped: promoted ? promoted.components.skipped : apps.filter((a) => !a.built).map((a) => ({ name: a.id, reason: a.skipped ?? 'failed' })),
       },
       images,
       node,
@@ -957,15 +1000,18 @@ export async function build(o) {
       ari: readVersionConst(staging, 'packages/core/src/runtimes/ari.ts', 'ARI_VERSION'),
       builtAt: new Date().toISOString(),
       builderJob: jobId,
+      // Promotion: this version was not built itself; the build it is, under the version it was built and signed as.
+      ...(promoted ? { builtFrom: { id: promoted.id, version: promoted.version, metaDigest: promoted.meta.metaDigest, builtAt: promoted.builtFrom?.builtAt ?? promoted.builtAt, builderJob: promoted.builtFrom?.builderJob ?? promoted.builderJob } } : {}),
       // git-tree-shaped sha256 of the finalized tree without release.json and .complete (diagnose/release recomputes it).
       treeDigest: `sha256:${gitTreeOfDir(staging, { algo: 'sha256', skip: [RELEASE_RECORD, COMPLETE_MARKER] })}`,
       // The explicit persisted-format declaration (persistedFormat, migrations[]) of the staged revision; a revision
       // without a valid one records none, and the crash-loop guard then holds instead of rolling back (absent ≠ none).
       ...(persistedFormatOf(readJson(join(staging, PERSISTED_FORMAT_FILE))) ?? {}),
     };
+    if (promoted && record.treeDigest !== promoted.treeDigest) refuse('promotion-mismatch', `the copy of ${promoted.id} is not the build it was made from`);
     if (!record.persistedFormat) log(`manifest: ${PERSISTED_FORMAT_FILE} missing or invalid: no persisted-format declaration (an automatic rollback after writes will be held)`);
     writeJsonDurable(join(staging, RELEASE_RECORD), record);
-    done('manifest', `${id} (${provenance})`);
+    done('manifest', `${id} (${provenance})${promoted ? `, the build of ${promoted.version}` : ''}`);
 
     // 12. finalize: read-only, atomic rename, `.complete` last
     begin('finalize');

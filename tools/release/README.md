@@ -1,6 +1,6 @@
 # Cutting and signing an AuraOS release (D71)
 
-AuraOS releases stay plain Git: a release is an annotated tag `vX.Y.Z` on `main`
+AuraOS releases stay plain Git: a release is an annotated tag `vX.Y.Z` on `main` or on the branch of its release line
 that carries signed metadata. Nothing else is published, and no external signing
 service or PKI is involved. Installs (`install.sh`), updates (the release builder)
 and rollbacks (`release-ctl.sh`) verify that metadata **before any code of the
@@ -8,7 +8,7 @@ release runs**, with the one dependency-free verifier `os/release-verify.mjs`.
 
 | Tool | Runs where | Does |
 |---|---|---|
-| `tools/release/cut.mjs` | a clean `main` checkout | sets `package.json` `version`, commits `release: vX.Y.Z`, writes `release-meta.json` for that exact commit and tree; later `cut.mjs tag` creates the tag |
+| `tools/release/cut.mjs` | a clean checkout of `main` or `release/rc<N>` | sets `package.json` `version`, commits `release: vX.Y.Z`, writes `release-meta.json` for that exact commit and tree; later `cut.mjs tag` creates the tag |
 | `tools/release/sign.mjs` | **the maintainer's own machine, never inside AuraOS** | signs `release-meta.json` with the Ed25519 private key → `release-meta.sig` |
 | `tools/release/line.mjs` | a checkout | prepares and tags the signed `release.yaml` of a release line (below); never pushes |
 | `tools/release/verify.mjs` | anywhere | the same verifier the installer runs (trusts this checkout's `os/release-keys/` unless `--keys`/`--key` is given) |
@@ -30,7 +30,7 @@ node tools/release/sign.mjs --key ~/keys/auraos-release.pem --meta release-meta.
 
 # 3. Back in the checkout: verify and tag (refuses a bad signature), then publish.
 node tools/release/cut.mjs tag --meta ../auraos-release-v0.1.0-alpha.1/release-meta.json --sig release-meta.sig
-git push origin main v0.1.0-alpha.1
+git push --atomic origin main v0.1.0-alpha.1       # the tool prints the branch and tag of this release
 node tools/release/verify.mjs select --repo .      # what a fresh install would pick
 ```
 
@@ -100,6 +100,22 @@ node tools/release/sign.mjs --key ~/keys/auraos-release.pem --line line.json    
 node tools/release/line.mjs tag --doc line.json --sig line.sig
 git push --atomic origin release/rc10 refs/tags/line/rc10/1            # the owner's step
 ```
+
+### A candidate becomes the release
+
+The release of a line is the candidate itself, signed a second time: the same commit and tree, no source change, no commit.
+
+```sh
+node tools/release/cut.mjs promote 0.1.0-alpha.release --from v0.1.0-alpha.rc.10.1 --key-id 0123456789abcdef
+#    → release-meta.json; sign it and tag it as above; only the new tag is published
+```
+
+`promote` verifies the candidate's own signature first and copies its security fields; `cut.mjs tag` refuses every other
+second version of a commit. `package.json` keeps the candidate's version; the shown version comes from `release.json`.
+An installation that already has the candidate reuses its build when commit, tree, patch series, composition, infrastructure
+config, images and resolved inputs are identical and the files still have the recorded digest; otherwise it builds as usual
+and the job log says what differs. The new `release.json` has the release's version and signature, and `builtFrom` names the
+build it is, with that build's own version and signature.
 
 ## Formats
 
