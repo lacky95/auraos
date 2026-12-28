@@ -407,3 +407,24 @@ test('Developer -> Normal: a switch that fails while this shell runs is announce
     assert.ok(JSON.parse(readFileSync(file, 'utf8')).reported);
   }
 });
+
+test('Developer -> Normal: a failed switch is announced although another job started before it was read', async () => {
+  const f = fake(owner);
+  f.deps.trustedTree = () => null;
+  f.deps.follow = { pollMs: 20, maxPolls: 50 };
+  const dir = join(f.data, 'aura/update');
+  mkdirSync(dir, { recursive: true });
+  const later = `${JOB.slice(0, -1)}${JOB.endsWith('f') ? 'e' : 'f'}`;
+  const put = (id: string, o: object): void => writeFileSync(join(dir, `${id}.json`), JSON.stringify({ id, log: [], steps: [], ...o }));
+  put(JOB, { mode: 'to-normal', phase: 'building' });
+  let latest = JOB;
+  f.deps.updater = () => ({ readJob: (id?: string) => JSON.parse(readFileSync(join(dir, `${id ?? latest}.json`), 'utf8')) }) as never;
+  const told: string[] = [];
+  f.deps.notify = async (title) => { told.push(title); };
+  assert.equal((await postConvert(ctx, f.deps, { clean: true, head: 'h'.repeat(40) }, 'desktop')).status, 202);
+  put(JOB, { mode: 'to-normal', phase: 'failed', finishedAt: new Date().toISOString(), log: ['the build failed'] });
+  put(later, { mode: 'rebuild', phase: 'building' });
+  latest = later;
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(told, ['The switch to Normal failed']);
+});
