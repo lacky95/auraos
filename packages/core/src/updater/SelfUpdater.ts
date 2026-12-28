@@ -2148,7 +2148,11 @@ if [ "$MODE" = "release" ] || [ "$MODE" = "to-normal" ]; then
   step switch running
   if [ "$MODE" = "to-normal" ]; then
     P=$(act adopt-first --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: $(printf '%s' "$P" | field error)"; }
-    printf 'normal\n' > "$MODE_FILE"
+    # Beside it, then renamed: a full disk or a kill leaves the old mode, never an empty file (a checkout would start in
+    # Developer Mode with one).
+    if ! { printf 'normal\n' > "$MODE_FILE.new" && mv -fT "$MODE_FILE.new" "$MODE_FILE"; }; then
+      step switch failed "the mode could not be recorded"; rm -f "$MODE_FILE.new"; act abandon-first --job "$ID" >/dev/null; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: the mode could not be recorded in $MODE_FILE (is the disk full?)"
+    fi
   else
     P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP" \${LINE:+--line "$LINE"}) || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
   fi

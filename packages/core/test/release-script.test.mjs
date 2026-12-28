@@ -324,7 +324,7 @@ test('to-normal: the record of a Developer install (old address, mode developer)
     const CID = 'main-cccccccccccc-33333333';
     putRelease(data, CID);
     write(data, 'kv/dump.rdb', 'REDIS0011 developer');
-  write(data, 'aura/system-mode', 'developer\n');
+    write(data, 'aura/system-mode', 'developer\n');
     write(data, 'aura/release/source.json', old);
     const r = run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...(fails ? { FAIL_RELEASE: CID } : {}) }, extra: { workDir: checkout(), headCommit: 'h'.repeat(40) } });
     assert.equal(r.job.phase, fails ? 'rolled-back' : 'done', r.log);
@@ -472,8 +472,8 @@ for (const [what, recorded] of RECORDED) {
 
   test(`to-normal, the updater killed after it wrote normal, ${what} recorded: normal until the snapshot is put back, then exactly that`, () => {
     // The lock holder dies with it, as it does when its container is killed.
-    const wrote = `printf 'normal\n' > "$MODE_FILE"\n`;
-    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(wrote).length, 2); return script.replace(wrote, () => `${wrote}kill -9 "$LOCKPID" $$\n`); } });
+    const wrote = ` && mv -fT "$MODE_FILE.new" "$MODE_FILE"`;
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(wrote).length, 2); return script.replace(wrote, () => `${wrote} && kill -9 "$LOCKPID" $$`); } });
     assert.notEqual(r.status, 0);
     assert.ok(!['done', 'failed', 'rolled-back'].includes(r.job.phase), 'the job never finished');
     assert.equal(modeOf(data), 'normal\n');
@@ -485,8 +485,32 @@ for (const [what, recorded] of RECORDED) {
   });
 }
 
+for (const [what, recorded] of RECORDED) {
+  test(`to-normal, normal cannot be recorded (a full disk), ${what} recorded: the switch is undone at once, the mode untouched`, () => {
+    const full = (script) => { const at = `printf 'normal\n' > "$MODE_FILE.new"`; assert.equal(script.split(at).length, 2); return script.replace(at, () => `ln -s /dev/full "$MODE_FILE.new"; ${at}`); };
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: full });
+    assert.equal(r.status, 1);
+    assert.equal(r.job.phase, 'failed', r.log);
+    assert.match(r.step('switch').detail, /the mode could not be recorded/);
+    assert.equal(r.step('start').status, 'pending', 'the release never started');
+    assert.equal(modeOf(data), recorded);
+    assert.equal(existsSync(LAYOUT.layout(data).pointer), false, 'the first pointer is set aside');
+    assert.equal(A.readWritesHeld(data), null);
+    assert.deepEqual(readdirSync(join(data, 'aura')).filter((n) => n.startsWith('system-mode.')), [], 'nothing left beside it');
+    assert.match(r.dockerLog, /^stop -t 15 aura-shell$[\s\S]*^start aura-shell$/m, 'the Developer container runs again');
+  });
+
+  test(`to-normal, the updater killed between writing normal and putting it in place, ${what} recorded: the mode untouched`, () => {
+    const place = 'mv -fT "$MODE_FILE.new" "$MODE_FILE"';
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(place).length, 2); return script.replace(place, () => `kill -9 "$LOCKPID" $$ && ${place}`); } });
+    assert.notEqual(r.status, 0);
+    assert.equal(readFileSync(join(data, `${MODE}.new`), 'utf8'), 'normal\n', 'killed right there');
+    assert.equal(modeOf(data), recorded);
+  });
+}
+
 test('to-normal fails and the way back fails too: the mode stays normal, and is never missing (a checkout without the file starts in Developer Mode)', () => {
-  const aside = modeSwitch('developer\n', { edit: (script) => script.replace('act abandon-first --job "$ID" >/dev/null', 'false') });
+  const aside = modeSwitch('developer\n', { edit: (script) => script.replace('act abandon-first --job "$ID" >/dev/null ||', 'false ||') });
   assert.match(aside.r.step('rollback').detail, /pointer not set aside/);
   assert.equal(modeOf(aside.data), 'normal\n');
   // The copy out of the snapshot fails (a full disk) between the old file and the new one.

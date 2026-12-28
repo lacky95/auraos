@@ -31,7 +31,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import {
-  mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -172,10 +172,20 @@ export function systemMode(now = Date.now()): SystemMode {
 
 export const isDeveloperMode = (): boolean => systemMode() === 'developer';
 
-/** Write the switch; announce the mode in effect to open desktops. */
+/**
+ * Write the switch; announce the mode in effect to open desktops. Beside the file, then renamed: a full disk or a kill
+ * leaves the old mode, never an empty file (`migrateSystemModeFile()` makes one `developer` at the next start).
+ */
 export function writeSystemMode(mode: SystemMode): SystemModeState {
   mkdirSync(dirname(systemModeFile()), { recursive: true });
-  writeFileSync(systemModeFile(), `${mode}\n`, 'utf8');
+  const next = `${systemModeFile()}.new`;
+  try {
+    writeFileSync(next, `${mode}\n`, 'utf8');
+    renameSync(next, systemModeFile());
+  } catch (err) {
+    rmSync(next, { force: true });
+    throw err;
+  }
   cached = null;
   const state = systemModeState();
   try { core.OsEventBus.emit('os:systemModeChanged', { mode: state.mode }); } catch { /* no bus in tests */ }
