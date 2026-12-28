@@ -59,6 +59,14 @@
 // rollback window (StepJournal.finalize). After it: roll forward, D70 restore as the last resort, no
 // reverse tool (OQ-5 (a)). Legacy resources stay until the A4 cleanup (OQ-6 (a)).
 //
+// Before `plan`, the target release is built onto the LEGACY volume, next to the running installation, with the
+// target's own release builder (builder.mjs `build`, in its runner image as install.sh runs it; never with
+// --first-install: that writes a pointer). A legacy installation (0.0.x) follows no release line, so the step names
+// the exact signed version; without it the build is refused (`line-no-line`) and says which one to name:
+//   builder.mjs build --data-root /data --data-volume <legacy volume> --fetch-from <source> --channel signed
+//                     --ref v<version> --key <release key .pub> --infra <file> --no-series
+// The `id` it prints is the <id> of `release-ctl.sh migrate-d121` and `inventory`.
+//
 // CLI (JSON on stdout; exit 0 ok, 1 failed, 3 refused, 64 usage):
 //   migrate-d121.mjs plan     --data D --inventory F --release R      the plan from an approved D-4 inventory (refused below
 //                                                                    the target's supported upgrade floor: floor.mjs, code min-from)

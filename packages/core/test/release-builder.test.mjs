@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
 import { ROOT, commitAll, git, release, throwawayKey, tmp, trustOf, write } from './release-fixtures.mjs';
 import { auraSource, fakeDocker } from './release-builder-fixtures.mjs';
+import { lineSource, putManifest } from './release-lines-fixtures.mjs';
 import * as ACT from '../../../os/release/activate.mjs';
 
 const B = await import(join(ROOT, 'os/release/builder.mjs'));
@@ -649,4 +650,36 @@ test('D80 fetch: a local source of another owner is fetched (upload-pack gets sa
   const fixed = fetch(B.localUploadPack(src));
   assert.equal(fixed.code, 0, fixed.out);
   rmSync(d, { recursive: true, force: true });
+});
+
+test('a legacy 0.0.x volume, the target of a D121 migration: without a version the build is refused and names the exact one; with it the release is built beside, nothing is activated', async () => {
+  const s = setup({ version: '0.0.72' });
+  const lines = lineSource(s.key, s.src.dir);
+  const RC10 = '0.1.0-alpha.rc.10';
+  lines.publish('rc10', RC10); lines.line('rc10', { latest: RC10 }); lines.main(RC10);
+  // What a 0.0.72 installation has: its identity and its data, no release, no pointer, no line.
+  const legacy = { 'aura/system.json': '{"systemId":"legacy"}\n', 'aura/valkey/dump.rdb': 'KV' };
+  for (const [f, text] of Object.entries(legacy)) write(s.data, f, text);
+  const e = await err(s.go());
+  assert.deepEqual([e.code, e.exit, e.step], ['line-no-line', 3, 'verify']);
+  assert.doesNotMatch(s.fake.calls(), /docker (buildx )?build |docker run /, 'nothing built or started');
+  const ref = /Run the same command again with the exact version: --ref (\S+) \(line rc10, recommended by main\)/.exec(e.message)?.[1];
+  assert.equal(ref, `v${RC10}`, e.message);
+  assert.match(e.message, /aura update --line rc10$/);
+  const r = await s.go({ ref });
+  assert.equal(r.ok, true);
+  assert.deepEqual([r.release.version, r.release.commit, r.release.provenance], [RC10, git(s.src.dir, 'rev-parse', `v${RC10}^{commit}`), 'upstream-signed']);
+  assert.equal(B.readPointer(s.data), null, 'no pointer: the legacy installation keeps running');
+  for (const [f, text] of Object.entries(legacy)) assert.equal(readFileSync(join(s.data, f), 'utf8'), text, f);
+
+  // The line works as well; an ended or unsigned one is never offered, and nothing is chosen in its place.
+  assert.equal((await s.go({ line: 'rc10' })).id, r.id);
+  lines.line('rc10', { latest: RC10, state: 'eol' });
+  const ended = await err(s.go());
+  assert.equal(ended.code, 'line-no-line');
+  assert.match(ended.message, /no line to choose now: .*rc10: eol/); assert.doesNotMatch(ended.message, /--ref/);
+  putManifest(s.src.dir, 'rc10', lines.manifest('rc10', { latest: RC10 }));
+  const unsigned = await err(s.go());
+  assert.equal(unsigned.code, 'line-no-line');
+  assert.match(unsigned.message, /rc10: manifest-unsigned/); assert.doesNotMatch(unsigned.message, /--ref/);
 });
