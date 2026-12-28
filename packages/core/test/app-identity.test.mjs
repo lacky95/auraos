@@ -323,7 +323,10 @@ test('install gate (D31): no approval, or a body autoApprove, stops at permissio
   g('fetch', '-q', 'origin');
   let clean = null;
   const plain = mgr.install({ ref: dir, scope: 'user', approval: async (b) => { clean = b; return false; } });
-  await until(plain);
+  // The suite may run as root over a root-owned tree, which is never read (app-source.test.mjs): here the shell is not root.
+  const own = process.getuid;
+  process.getuid = () => 1000;
+  try { await until(plain); } finally { process.getuid = own; }
   await plain.return(null);
   assert.equal(clean?.replaceCheckout, true, 'a clean checkout is replaced without force');
 });

@@ -23,12 +23,12 @@
  * when `checkoutSafety` finds no work outside a release, else only when
  * forced (NexusManager).
  */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
-import { authorGitOptions } from './PublishFiles.js';
+import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './PublishFiles.js';
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
 
@@ -154,34 +154,79 @@ export function readPublishMarker(appDir: string): PublishMarker | null {
 }
 
 /**
- * What replacing a dev checkout would lose: files that differ from HEAD,
- * commits no remote-tracking ref has, stashes. `clean` only when all three
- * are known to be empty; a git that fails (no work tree, no commit yet) is
- * never clean. Remote-tracking refs are not fetched first: a stale one can
- * only over-report unpushed commits, never hide them.
+ * What replacing a dev checkout would lose: files that differ from HEAD (also
+ * ignored ones and those git was told not to look at), commits no
+ * remote-tracking ref has, stashes, anything in a submodule. `clean` only when
+ * all of it is known to be empty; a git that fails (no work tree, no commit
+ * yet) is never clean. Remote-tracking refs are not fetched first: a stale one
+ * can only over-report unpushed commits, never hide them.
  */
 export interface CheckoutSafety {
   clean:    boolean;
-  /** `git status --porcelain` lines (untracked files included), capped; null when unreadable. */
+  /**
+   * `git status --porcelain` lines (untracked and ignored files included, not what `isReplaceable` names), then
+   * `h  <file>` / `S  <file>` for tracked files marked assume-unchanged / skip-worktree and `m  <dir>` for submodules
+   * (whose own commits and stashes are not looked at); capped; null when unreadable.
+   */
   changes:  string[] | null;
-  /** Commits on HEAD or a local branch that no remote-tracking ref has; null when unknown. */
+  /** Commits HEAD or any local ref (branch, tag, note; not the stash) has and no remote-tracking ref does; null when unknown. */
   unpushed: number | null;
   /** `git stash list` entries; null when unknown. */
   stashes:  number | null;
+  /** Why git was not asked at all (everything else is then null). */
+  reason?:  string;
+}
+
+/** Ignored names a build or a package install makes again. */
+const REBUILT = new Set([...DEFAULT_PUBLISH_IGNORE, '.pnpm-store']);
+
+/**
+ * An IGNORED path a replace does not lose: node_modules, build output, the
+ * release's own marker, and the app's runtime data, which the install moves
+ * into the new copy (Installer `carryOverRuntimeData`).
+ */
+function isReplaceable(path: string, appId: string): boolean {
+  const parts = path.replace(/^"|"$/g, '').split('/').filter(Boolean);
+  return parts.some((p) => REBUILT.has(p)) || path === PUBLISH_MARKER || isRuntimeDataEntry(parts[0] ?? '', appId);
 }
 
 export function checkoutSafety(appDir: string): CheckoutSafety {
+  const unknown: CheckoutSafety = { clean: false, changes: null, unpushed: null, stashes: null };
   // An installed app dir belongs to its owner (5-main): git runs as that owner, as
   // readAppSource does, or the root shell's git refuses it as dubious ownership.
   const as = authorGitOptions(appDir);
+  // A root-owned tree has no other owner to run git as, and its .git/config (fsmonitor, clean filters) may be an
+  // app's: as root it would run that app's commands.
+  if (process.getuid?.() === 0 && !as.uid) return { ...unknown, reason: 'it belongs to root, so its git state is not read' };
   const lines = (args: string[]): string[] | null => {
-    try {
-      return execFileSync('git', ['-C', appDir, ...args],
-        { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...GIT_ENV, ...as.env } }).toString().split('\n').filter(Boolean);
-    } catch { return null; }
+    const r = spawnSync('git', ['-C', appDir, '-c', 'core.fsmonitor=false', ...args],
+      { ...as, encoding: 'utf-8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: { ...GIT_ENV, ...as.env, LC_ALL: 'C' } });
+    // Git only warns about a directory it cannot read, and leaves it out.
+    if (r.status !== 0 || /could not open directory/.test(r.stderr)) return null;
+    return r.stdout.split('\n').filter(Boolean);
   };
-  const changes = lines(['status', '--porcelain']);
-  const count = lines(['rev-list', '--count', 'HEAD', '--branches', '--not', '--remotes']);
+  // The answers must be about this tree: git walks up from a broken .git, and core.worktree can name another one.
+  let root: string;
+  try { root = realpathSync(appDir); } catch { return unknown; }
+  if (lines(['rev-parse', '--show-toplevel'])?.[0] !== root) return unknown;
+
+  // Every option is given, so the tree's own config cannot hide files.
+  const status = lines(['status', '--porcelain', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=none']);
+  // `<tag> <mode> <object> <stage>\t<file>`: lower case = assume-unchanged, S = skip-worktree, mode 160000 = a submodule.
+  const index = lines(['ls-files', '-v', '-s']);
+  let changes: string[] | null = null;
+  if (status && index) {
+    const appId = basename(root);
+    changes = status.filter((l) => !(l.startsWith('!! ') && isReplaceable(l.slice(3), appId)));
+    for (const l of index) {
+      const tag = l.slice(2).startsWith('160000 ') ? 'm' : /^[a-zS]/.test(l) ? l[0] : null;
+      const file = l.slice(l.indexOf('\t') + 1);
+      if (tag && !status.some((c) => c.slice(3) === file)) changes.push(`${tag}  ${file}`);
+    }
+    // A submodule of another branch, or one taken out again, keeps its commits here.
+    if (existsSync(join(appDir, '.git', 'modules')) && !index.some((l) => l.slice(2).startsWith('160000 '))) changes.push('m  .git/modules');
+  }
+  const count = lines(['rev-list', '--count', 'HEAD', '--exclude=refs/stash', '--all', '--not', '--remotes']);
   const unpushed = count && /^\d+$/.test(count[0] ?? '') ? Number(count[0]) : null;
   const stashes = lines(['stash', 'list'])?.length ?? null;
   return {
@@ -192,17 +237,21 @@ export function checkoutSafety(appDir: string): CheckoutSafety {
   };
 }
 
+/** What a `CheckoutSafety.changes` line is called when it is no ordinary change. */
+const CHANGE_KIND: Record<string, string> = { '!': 'ignored', h: 'marked assume-unchanged', S: 'marked skip-worktree', m: 'submodule' };
+
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** Why a dev checkout is not replaced, naming the work a replace would put in trash. */
 export function checkoutRefusal(appId: string, s: CheckoutSafety, force: string): string {
   const work: string[] = [];
-  if (s.changes === null) work.push('its git state could not be read');
+  if (s.reason) work.push(s.reason);
+  else if (s.changes === null) work.push('its git state could not be read');
   else if (s.changes.length) {
-    const names = s.changes.slice(0, 3).map((l) => l.slice(3)).join(', ');
+    const names = s.changes.slice(0, 3).map((l) => l.slice(3) + (CHANGE_KIND[l[0]!] ? ` (${CHANGE_KIND[l[0]!]})` : '')).join(', ');
     work.push(`${plural(s.changes.length, 'changed file')} (${names}${s.changes.length > 3 ? ', …' : ''})`);
   }
-  if (s.unpushed === null) work.push('unpushed commits unknown');
+  if (s.unpushed === null) { if (!s.reason) work.push('unpushed commits unknown'); }
   else if (s.unpushed) work.push(plural(s.unpushed, 'unpushed commit'));
   if (s.stashes) work.push(plural(s.stashes, 'stash'));
   return `'${appId}' is a dev checkout with work in no release: ${work.join(', ')}. `

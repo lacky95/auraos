@@ -120,6 +120,7 @@ export function fakeFlightRules() {
   return {
     asked,
     assertMayFly(appId) { asked.push(appId); },
+    assertFlightRoom() {},
     normalize: (req, defaults) => ({ mode: 'free', rect: req.rect ?? { x: 0, y: 0, w: 100, h: 100 }, ...(defaults?.defaultMode ? { defaultMode: defaults.defaultMode } : {}) }),
     clone: (fl) => JSON.parse(JSON.stringify(fl)),
   };
@@ -459,6 +460,22 @@ export function activitiesContractCases(make) {
     assert.deepEqual(f.stops, ['a.term']);
     assert.deepEqual(ev.map(([, e]) => Object.keys(e).sort()), [['activityId', 'appId', 'parentInstanceId'], ['activityId', 'appId', 'parentInstanceId']]);
     assert.ok(f.calls.some((x) => x.hook === `onActivityDestroy/${encodeURIComponent(fg.activityId)}`), 'the app is told');
+  });
+
+  c('two flights opened at once: one over the cap is refused where it would be written, and its app hears that it is gone', async () => {
+    const rules = fakeFlightRules();
+    let svc = null;
+    rules.assertFlightRoom = () => {
+      if (svc.getAllActivities().some((a) => a.presentation === 'flight')) throw Object.assign(new Error('flight limit'), { code: 'flight-limit' });
+    };
+    const s = setup([multiApp()], { running: ['a.term'], flight: rules });
+    svc = s.svc;
+    const both = await Promise.allSettled([1, 2].map(() => svc.openActivity('a.term', undefined, { flight: {} })));
+    assert.deepEqual(both.map((r) => r.status), ['fulfilled', 'rejected']);
+    assert.equal(both[1].reason.code, 'flight-limit');
+    assert.deepEqual(svc.getAllActivities().map((a) => a.activityId), [both[0].value.activityId]);
+    const created = s.f.calls.filter((x) => x.hook === 'onActivityCreate').map((x) => x.body.activityId);
+    assert.deepEqual(s.f.calls.filter((x) => x.hook.startsWith('onActivityDestroy/')).map((x) => decodeURIComponent(x.hook.split('/')[1])), [created[1]]);
   });
 
   c('close: not the last while another window (or a flight) of the same instance remains; an unknown id closes nothing', async () => {

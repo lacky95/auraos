@@ -1088,7 +1088,7 @@ function presentationUnavailable(): never {
 const NO_FLIGHT: FlightTracker & FlightRules = {
   updateFlight: presentationUnavailable, notifyFlight: presentationUnavailable, landFlight: presentationUnavailable,
   takeOffActivity: presentationUnavailable, getFlights: presentationUnavailable,
-  assertMayFly: presentationUnavailable, normalize: presentationUnavailable, clone: presentationUnavailable,
+  assertMayFly: presentationUnavailable, assertFlightRoom: presentationUnavailable, normalize: presentationUnavailable, clone: presentationUnavailable,
 };
 
 let composed = false;

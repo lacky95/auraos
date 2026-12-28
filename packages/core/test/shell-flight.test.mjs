@@ -12,12 +12,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { AppCatalogService } from '../dist/catalog/AppCatalog.js';
+import { createActivityService } from '../dist/activities/index.js';
 import { createFlightTracker } from '../dist/flight/index.js';
 import { flightPermission } from '../dist/system/compose.js';
 import { PermissionManager, ENFORCED_PERMISSIONS } from '../dist/permissions/PermissionManager.js';
 import {
   AppManifestSchema, BUILTIN_PERMISSIONS, LEGACY_MANIFEST_PERMISSIONS, normalizeManifestPermissions, legacyManifestPermissions,
 } from '../dist/types/manifest.js';
+import { fakePorts } from './contracts/activities/suite.mjs';
 import {
   PRIVILEGED_PERMISSIONS, LEGACY_PERMISSION_ALIASES, FLIGHT_PERMISSION, canonicalPermission, isPrivilegedPermission,
 } from '../dist/auth/GrantStore.js';
@@ -144,6 +146,24 @@ test('a flight is refused without the grant and allowed with it; declaring it al
   // The flight cap still applies after the grant (flight.maxPerApp default 1).
   m.activities.set('io.granted.app-1#a2', { activityId: 'io.granted.app-1#a2', appId: 'io.granted.app', parentInstanceId: 'io.granted.app-1', path: '/', presentation: 'window' });
   await assert.rejects(m.takeOffActivity('io.granted.app-1#a2', {}), /flight limit/);
+});
+
+test('two flights at once never exceed flight.maxPerApp: two takeoffs, and two opens through ActivityService', async () => {
+  const id = 'io.granted.app';
+  const m = fakeManager({
+    manifests: [{ ...manifest(id, ['shell.flight']), scopeId: 'user' }],
+    grants: { [`app:${id}|shell.flight`]: grant('inst-g') }, installations: { [id]: 'inst-g' },
+  });
+  for (const n of [1, 2]) m.activities.set(`${id}-1#a${n}`, { activityId: `${id}-1#a${n}`, appId: id, parentInstanceId: `${id}-1`, path: '/', presentation: 'window' });
+  const outcome = (rs) => rs.map((r) => (r.status === 'fulfilled' ? 'ok' : r.reason.code)).sort();
+  assert.deepEqual(outcome(await Promise.allSettled([1, 2].map((n) => m.takeOffActivity(`${id}-1#a${n}`, {})))), ['flight-limit', 'ok']);
+  assert.equal([...m.activities.values()].filter((a) => a.presentation === 'flight').length, 1);
+
+  const f = fakePorts(m.registry.getAll(), { running: [id] });
+  const svc = createActivityService(f.ports);
+  f.ports.flight = createFlightTracker({ activities: svc.flightPort, catalog: f.ports.catalog, grants: { mayFly: m.mayFly } });
+  assert.deepEqual(outcome(await Promise.allSettled([1, 2].map(() => svc.openActivity(id, undefined, { flight: {} })))), ['flight-limit', 'ok']);
+  assert.equal(svc.getAllActivities().length, 1);
 });
 
 test('an unreadable grant opens no flight (fail closed)', async () => {

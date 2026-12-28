@@ -129,8 +129,13 @@ export class OverlayService {
     this.on('permissions:changed', (ev) => {
       const permission = this.deps.contract()?.OVERLAYS_PERMISSION ?? 'shell.overlays';
       if (ev?.permission !== permission || ev.subjectKind !== 'app' || ev.change === 'granted') return;
-      this.dropWhere((o) => o.appId === ev.subjectId, 'permission-revoked');
+      this.revokeApp(String(ev.subjectId));
     });
+  }
+
+  /** The app lost `shell.overlays`: every overlay of all its instances goes. */
+  revokeApp(appId: string): number {
+    return this.dropWhere((o) => o.appId === appId, 'permission-revoked');
   }
 
   dispose(): void {

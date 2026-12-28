@@ -35,6 +35,8 @@ export interface FlightTracker {
 export interface FlightRules {
   /** Rejects with `flight-not-permitted` (`FlightPorts.grants.mayFly` is false) or `flight-limit` (`flight.maxPerApp`). */
   assertMayFly(appId: string, manifest: AppManifest): Promise<void>;
+  /** Throws `flight-limit` at `flight.maxPerApp`. Synchronous: asked again right before a flight is written (two opens may have passed `assertMayFly` together). */
+  assertFlightRoom(appId: string, manifest: AppManifest): void;
   /**
    * Validates and fills a flight request (`flight-invalid` on a bad rect, edge, mode or action list).
    * Phase 8 D2, 2026-11-29: `defaults` is the manifest's `flight` block (`defaultMode`, `defaultSize`,

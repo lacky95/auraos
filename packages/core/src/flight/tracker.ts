@@ -28,6 +28,11 @@ export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightR
     if (!(await grants.mayFly(appId))) {
       fail('flight-not-permitted', `App ${appId} may not open flights (needs the shell.flight permission, requested in app.manifest.json and granted by the owner: aura grant notif-perms ${appId} shell.flight)`);
     }
+    assertFlightRoom(appId, manifest, except);
+  }
+
+  /** The flight cap alone. Synchronous: asked again right where the flight is written, since others may have started during an await. */
+  function assertFlightRoom(appId: string, manifest: AppManifest, except?: string): void {
     const max = manifest.flight?.maxPerApp ?? 1;
     const live = activities.getAllActivities().filter((a) => a.appId === appId && a.presentation === 'flight' && a.activityId !== except).length;
     if (live >= max) fail('flight-limit', `App ${appId} reached its flight limit (flight.maxPerApp=${max})`);
@@ -57,6 +62,7 @@ export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightR
 
   return {
     assertMayFly,
+    assertFlightRoom,
     normalize: normalizeFlight,
     clone: cloneFlight,
 
@@ -146,6 +152,7 @@ export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightR
       if (now.presentation === 'flight' && now.flight) return cloneFlight(now.flight);
       // A window takes off as a free flight at its own rect (when the app allows free).
       const f = normalizeFlight({ mode: 'free', ...init }, manifest.flight);
+      assertFlightRoom(a.appId, manifest, activityId);
       if (!activities.setFlight(activityId, f)) fail('activity-not-found', `Activity not found: ${activityId}`);
       emitFlight(a, 'takeoff', by);
       return cloneFlight(f);

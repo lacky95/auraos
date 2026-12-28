@@ -18,6 +18,7 @@ import { operatorRequestSubject } from '@aura/core/setup-tickets';
 import { POST as enabledRoute } from '../src/pages/api/admin/apps/enabled.ts';
 import { GET as selfUpdateGet, POST as selfUpdatePost } from '../src/pages/api/admin/self-update.ts';
 import { POST as manifestEditRoute } from '../src/pages/api/admin/manifest-edit.ts';
+import { liveOverlayContract, startOverlayService } from '../src/lib/overlays/service.ts';
 import { POST as openActivityRoute } from '../src/pages/api/instances/[instanceId]/activities.ts';
 
 const G = globalThis as unknown as Record<string, unknown>;
@@ -249,6 +250,46 @@ test('self-update: GET reads only and takes no path or git option; POST checks m
     (await selfUpdatePost({ request: post('http://x/api/admin/self-update', body) } as never) as Response).status;
   assert.equal(await postStatus({ mode: 'wipe' }), 400);
   assert.equal(await postStatus({ branch: '-u', dryRun: true }), 400);
+});
+
+// ── 10b. losing shell.overlays takes what is drawn ──────────────────────────
+
+test('manifest-edit: removing shell.overlays removes the drawn overlays of every instance of that app, and only those', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-overlay-revoke-'));
+  const permissions = ['shell.overlays', 'shell.flight'];
+  for (const id of ['com.acme.tour', 'com.other.app']) {
+    mkdirSync(join(root, id), { recursive: true });
+    writeFileSync(join(root, id, 'app.manifest.json'), JSON.stringify({ id, name: id, version: '1.0.0', permissions }));
+  }
+  const auth = {
+    version: Number.MAX_SAFE_INTEGER, apiKeys: { verify: async () => null }, audit: { record: async () => {} },
+    setupTickets: { peek: async () => ({ subject: operatorRequestSubject('POST', '/api/admin/manifest-edit') }) },
+  };
+  const mgr = {
+    registry: { getScopeId: () => 'user', getAppDir: (id: string) => join(root, id) },
+    getDataDir: () => join(root, 'data'), reloadManifest: () => {}, getInstancesByApp: () => [],
+    effectiveManifest: () => undefined, permissions: { hasPermission: () => true },
+  };
+  const svc = startOverlayService({ bus: OsEventBus as never, contract: liveOverlayContract });
+  try {
+    const draw = (appId: string, n: number) => svc.create({ appId, instanceId: `${appId}-${n}`, userId: 'u' },
+      { type: 'popover', position: { viewport: 'center' }, content: { mode: 'native', title: 'Hi', body: 'x' } }).id;
+    const mine = [draw('com.acme.tour', 1), draw('com.acme.tour', 2)];
+    const other = draw('com.other.app', 1);
+    const shown = () => svc.listForViewer({ userId: 'u', role: 'owner' }).map((o) => o.id).sort();
+    await withGlobals({ [MANAGER]: mgr, [AUTH_SERVICES]: auth }, async () => {
+      const remove = async (permission: string) => {
+        const res = await manifestEditRoute({ request: post('http://x/api/admin/manifest-edit', { appId: 'com.acme.tour', action: 'remove-permission', permission }, { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }) } as never) as Response;
+        const body = await res.json() as Record<string, unknown>;
+        assert.deepEqual([res.status, body['changed'], body['reloaded']], [200, true, true], JSON.stringify(body));
+      };
+      await remove('shell.flight');
+      assert.deepEqual(shown(), [...mine, other].sort(), 'another permission leaves them');
+      await remove('shell.overlays');
+      assert.deepEqual(shown(), [other]);
+      assert.equal(svc.get({ appId: 'com.acme.tour', instanceId: 'com.acme.tour-2' }, mine[1]!).removedReason, 'permission-revoked');
+    });
+  } finally { svc.dispose(); }
 });
 
 // ── 11. grants on any app, a system app's permissions included, go to the settings overlay (Phase 6 O) ──

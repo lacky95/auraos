@@ -130,6 +130,7 @@ export interface ActivityPorts {
    */
   flight: {
     assertMayFly(appId: string, manifest: AppManifest): Promise<void>;
+    assertFlightRoom(appId: string, manifest: AppManifest): void;
     normalize(req: Partial<FlightState>, defaults?: AppManifest['flight']): FlightState;
     clone(flight: FlightState): FlightState;
   } | null;
