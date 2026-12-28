@@ -205,7 +205,7 @@ const REASON_TEXT: Readonly<Record<AccessReason, TextFn>> = {
   'unauthenticated': () => ({
     message: 'No valid caller identity: this route needs a signed-in caller or an app instance token.',
     category: 'not-authenticated',
-    hint: 'From an app\'s server send Authorization: Bearer $AURA_INSTANCE_TOKEN (the OS injects it into every app container); from an app page call through osClient.',
+    hint: 'From an app\'s server send Authorization: Bearer $AURA_INSTANCE_TOKEN (the OS injects it into every app container); from an app page call through osClient. The aura CLI signs its own calls; a script outside AuraOS sends an API key (aura apikey create) where the route takes one.',
   }),
   'wrong-principal': wrongPrincipal,
   'wrong-target': (f, v) => (f.ownerOnly

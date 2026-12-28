@@ -56,6 +56,12 @@ if (r.status === 'resolved' && r.outcome === 'submitted') deploy(r.answer);
 
 The manifest needs `"permissions": ["system.notifications"]`.
 
+Every sender needs an identity: an app (its instance token, or its page on the
+App Host), an agent through the Shell Daemon, or an API key. A call without one
+gets **401** and creates nothing, also before the owner account exists. Items
+stored from unverified senders by an earlier version stay in the list, and you
+can dismiss them.
+
 From the shell with curl (an API key, see [Admin](#admin-login-grants-and-api-keys)):
 
 ```sh
@@ -433,7 +439,7 @@ another app's window gets no badge and no in-window panel.
 
 | Permission | Who grants it | Without it |
 |---|---|---|
-| `system.notifications` | Manifest permission (`aura grant perms <app> system.notifications`) | 403 on create. |
+| `system.notifications` | Manifest permission (`aura grant perms <app> system.notifications`) | 403 on create. A caller without an identity gets 401. |
 | `notifications.locked` | Requested in the manifest **and** granted by an admin | `type: 'locked'` is downgraded to `simple`, with a warning. |
 | `notifications.popup` | Requested in the manifest **and** granted by an admin | `popup` is turned off, with a warning. The dialogue waits in the list. |
 | `notifications.read` | Requested in the manifest **and** granted by an admin with a scope | The app reads only its own notifications. |
@@ -508,9 +514,8 @@ Who can read a notification:
 - A read grant is **not** a write grant: answering, dismissing or changing someone else's
   notification is still 403.
 - A **shell screen** (a browser tab with a client session) sees everything its lock state allows.
-- **Anonymous** callers without a client session read nothing: an empty list, 404 and an empty stream.
+- **Anonymous** callers read, create and change nothing: 401.
 - `public` lock-screen visibility never makes an item readable for other apps.
-- A browser page that created an item reads that one item back with the `senderToken` from `create`.
 
 ---
 
@@ -533,8 +538,10 @@ Who can read a notification:
 
 Base: `$OS_API_BASE/api/notifications`. Identity:
 - `Authorization: Bearer $AURA_INSTANCE_TOKEN` (an app) or `Bearer aura_k1_…` (an API key);
-- shell tabs add `X-Aura-Client-Session`;
-- unverified browser senders pass `X-Aura-Sender-Token` for their own items.
+- an app's page on its App Host calls through `osClient` and needs neither;
+- shell tabs add `X-Aura-Client-Session` to the owner's login.
+
+Without an identity every call is refused with 401 and a hint.
 
 | Method + path | Who | What |
 |---|---|---|

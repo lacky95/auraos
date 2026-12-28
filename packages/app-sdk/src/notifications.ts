@@ -28,8 +28,7 @@ import { OsError, statusCode } from './errors.js';
  * Reads (phase 5): a verified app sees its own notifications (get / list /
  * subscribe), plus other senders' only with an admin-granted, scoped
  * `notifications.read` (manifest request + `aura grant nperm <app> read
- * --scope …`). An unverified caller reads nothing — except its own items by
- * id (`get` / `waitForAnswer` send the remembered senderToken).
+ * --scope …`). A caller AuraOS cannot verify gets 401.
  */
 // ---------------------------------------------------------------------------
 // Types (mirror @aura/core notifications; kept local so the SDK has no

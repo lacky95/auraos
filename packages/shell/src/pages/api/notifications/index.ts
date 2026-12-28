@@ -21,7 +21,7 @@ import { viewerFor } from '../../../lib/clientSession.js';
  *            session sees nothing; the host operator sees all.
  *   POST   CreateInput → 201 { ok, notification, senderToken?, warnings[] }
  *            Caller identity is established server-side (lib/notificationCaller.ts):
- *            Bearer $AURA_INSTANCE_TOKEN / API key → verified; invalid → 401;
+ *            Bearer $AURA_INSTANCE_TOKEN / API key → verified; none or invalid → 401;
  *            sending needs `system.notifications` (403); locked / popup need an
  *            admin grant, else downgraded with warnings[]; 429 over the rate limit.
  *            Referer / X-Aura-Instance-Id → unverified hints only.

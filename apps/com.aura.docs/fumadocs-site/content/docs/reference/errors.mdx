@@ -100,7 +100,7 @@ The route has no access rule, or (through the App Host gateway) it is not an OS 
 
 No valid caller identity. It is one class on purpose: the answer never says which check failed.
 
-**Fix:** From a page, call through `osClient`; from your server, send `Authorization: Bearer $AURA_INSTANCE_TOKEN`; from a terminal, sign in or use the CLI.
+**Fix:** From a page, call through `osClient`; from your server, send `Authorization: Bearer $AURA_INSTANCE_TOKEN`; from a terminal, sign in or use the CLI; from a script outside AuraOS, send an API key (`aura apikey create`) where the route takes one.
 
 **Who can fix it:** the app's developer.
 

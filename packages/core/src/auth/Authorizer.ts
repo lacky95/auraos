@@ -14,8 +14,7 @@
  *              `readGrant()` returns the SCOPE of a `notifications.read` grant.
  *   apiKey     its scopes (fixed by the owner at creation) or a GrantStore
  *              grant to the key; nothing else
- *   anonymous  phase-1 compatibility: basic sending only (an unverified Simple
- *              notification); never privileged
+ *   anonymous  nothing
  *   user       a member's own app permissions only (I.2, C7): a `user` grant of
  *              `app.use:<installationId>` / `app.jump:<installationId>`. An
  *              instance acting for a user holds those of that user too. The
@@ -50,8 +49,6 @@ import type { ReadGrant } from '../notifications/access.js';
 import {
   isSystemPrincipal, type AppGrantBinding, type DeclaredActor, type GrantSubject, type Principal,
 } from './types.js';
-
-export const BASIC_NOTIFICATION_PERMISSION = 'system.notifications';
 
 export interface AuthzDecision {
   allow: boolean;
@@ -147,7 +144,6 @@ export class Authorizer {
 
     switch (principal.kind) {
       case 'anonymous':
-        if (action === BASIC_NOTIFICATION_PERMISSION) return allow('unverified caller: basic Simple notifications only (phase-1 compatibility)');
         return deny(`'${action}' needs a verified caller (Authorization: Bearer $AURA_INSTANCE_TOKEN or an API key) and the owner's grant`, 'verified-caller');
 
       case 'apiKey': {

@@ -355,12 +355,11 @@ async function matchLevel(
     // A member holds its own `user` grants (I.2, C7); the owner matched above.
     // A member's session host holds the member's grants only (actingMember), never its app's.
     const holder: AccessPrincipal = asMember ?? p;
-    const canHold = (holder.kind === 'instance' || holder.kind === 'apiKey' || (holder.kind === 'user' && holder.role !== 'owner' && permissions.length > 0)
-      || (holder.kind === 'anonymous' && permissions.length > 0));
+    const canHold = (holder.kind === 'instance' || holder.kind === 'apiKey' || (holder.kind === 'user' && holder.role !== 'owner' && permissions.length > 0));
     if (canHold) {
       const held = await checkPermissions(deps, holder as Principal, permissions, input.strict || asMember !== null);
       if (held.ok) return { granted: held.auto ? 'auto-granted' : 'app-permission', failure };
-      if (p.kind !== 'anonymous' && failure !== 'wrong-target') {
+      if (failure !== 'wrong-target') {
         failure = 'missing-permission';
         facts = held.refused
           ? { ...held.refused, holder: held.refused.missing === 'grant' ? 'owner-grant' : 'caller' }

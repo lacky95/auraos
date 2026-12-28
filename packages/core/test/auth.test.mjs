@@ -107,8 +107,8 @@ test('Authorizer matrix: system / owner / instance / apiKey / anonymous', async 
   await grants.grant({ kind: 'app', id: 'com.example.basic' }, 'notifications.locked', { by, appScope: 'user', installationId: 'inst-1' });
   assert.equal(await a(inst('com.example.basic'), 'notifications.locked'), false, 'granted but not requested');
   await grants.revoke({ kind: 'app', id: 'com.example.basic' }, 'notifications.locked');
-  // anonymous: basic only
-  assert.equal(await a(ANON, 'system.notifications'), true);
+  // anonymous: nothing
+  assert.equal(await a(ANON, 'system.notifications'), false);
   assert.equal(await a(ANON, 'notifications.locked'), false);
   assert.equal(await a(ANON, 'notifications.popup'), false);
   // non-enforced permissions keep the MVP auto-grant for apps
@@ -123,7 +123,7 @@ test('a refusal says what is missing (missing), for the structured answer; an al
   assert.equal(await m(inst('com.example.basic'), 'notifications.locked'), 'declaration', 'privileged, not requested');
   assert.equal(await m(inst('com.example.priv'), 'notifications.locked'), 'grant', 'requested, not granted');
   assert.equal(await m(inst('com.example.unknown'), 'system.notifications'), 'unknown-app');
-  assert.equal(await m(ANON, 'notifications.locked'), 'verified-caller');
+  for (const p of ['system.notifications', 'notifications.locked']) assert.equal(await m(ANON, p), 'verified-caller', p);
   for (const p of [OWNER, inst('com.example.priv'), ANON]) assert.equal(await m(p, 'admin.grants'), 'not-grantable');
   assert.equal(await m(JSON.parse(JSON.stringify(SYSTEM_PRINCIPAL)), 'system.notifications'), 'not-grantable');
   assert.equal(await m(inst('com.example.basic'), 'system.notifications'), 'allow');
@@ -182,12 +182,22 @@ test('system.notifications is enforced: 403 without it, ok when declared', async
   await rejectsStatus(svc.create({ title: 'nope' }, inst('com.example.mute')), 403, /system\.notifications/);
   const { notification: n } = await svc.create({ title: 'yes' }, inst('com.example.basic'));
   assert.equal(n.sender.attribution, 'verified');
-  // anonymous keeps phase-1 behaviour (unverified Simple)
-  const a = await svc.create({ title: 'anon', type: 'locked' }, ANON);
-  assert.equal(a.notification.type, 'simple');
-  assert.equal(a.notification.sender.attribution, 'unverified');
+  // an unverified caller sends nothing
+  await rejectsStatus(svc.create({ title: 'anon' }, ANON), 403, /verified caller/);
   // the owner reads, it does not send
   await rejectsStatus(svc.create({ title: 'owner' }, OWNER), 403, /owner/);
+});
+
+test('an unverified item stored by an earlier version: the owner reads and removes it, its anonymous sender does nothing more', async () => {
+  const before = new NotificationService({ redis, now });   // no authorizer: it stores what an anonymous caller sends
+  const old = await before.create({ title: 'old' }, ANON);
+  assert.equal(old.notification.sender.attribution, 'unverified');
+  const id = old.notification.id;
+  await rejectsStatus(svc.update(id, { title: 'changed' }, ANON, old.senderToken), 403, /verified caller/);
+  await rejectsStatus(svc.removeBySender(id, ANON, old.senderToken), 403, /verified caller/);
+  assert.equal((await svc.get(id, OWNER)).title, 'old');
+  assert.ok((await svc.list({}, OWNER)).items.some((n) => n.id === id));
+  assert.equal((await svc.dismiss(id, undefined, OWNER)).state, 'removed');
 });
 
 test('privileged features: downgraded until granted, accepted at once, downgraded again after revoke', async () => {
@@ -238,9 +248,9 @@ test('ownership: a verified sender changes only its own notifications', async ()
   await rejectsStatus(svc.removeBySender(n.id, B), 403);
   // a different verified sender is refused even with the senderToken
   await rejectsStatus(svc.update(n.id, { title: 'evil' }, B, senderToken), 403, /own/);
-  // same app (another instance) ok; anonymous with the token ok (phase 1)
+  // same app (another instance) ok; an anonymous caller is refused even with the token
   assert.equal((await svc.update(n.id, { title: 'v2' }, inst('com.example.basic', 2))).notification.title, 'v2');
-  assert.equal((await svc.update(n.id, { text: 't' }, ANON, senderToken)).notification.text, 't');
+  await rejectsStatus(svc.update(n.id, { text: 't' }, ANON, senderToken), 403, /verified caller/);
   // a sender whose permission was revoked can't change anything any more
   apps.get('com.example.basic').permissions = [];
   await rejectsStatus(svc.update(n.id, { title: 'v3' }, A), 403);

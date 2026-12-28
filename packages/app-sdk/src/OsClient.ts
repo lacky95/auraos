@@ -104,7 +104,7 @@ export class OsClient {
   /**
    * Notifications — create / update / remove your own, read them, wait for a
    * dialogue answer, or subscribe to their lifecycle. Verified (instance
-   * token) on the server, unverified in the browser. See ./notifications.ts.
+   * token on the server, the App Host gateway in the browser). See ./notifications.ts.
    */
   readonly notifications: NotificationsApi;
   /**
@@ -250,8 +250,8 @@ export class OsClient {
    * Shortcut for a Simple notification: `notifications.create({type:'simple',
    * title, text: body})`. Server-side the instance token (`AURA_INSTANCE_TOKEN`)
    * is sent as a Bearer, so the shell attributes it to this app as *verified*
-   * (needs `system.notifications` in the manifest). In the browser no token is
-   * sent (unverified) — it works there too now.
+   * (needs `system.notifications` in the manifest). In the browser the
+   * App Host gateway names the app; a page outside its App Host gets 401.
    *
    * @deprecated Use `notifications.create({ type: 'simple', title, text })`.
    */

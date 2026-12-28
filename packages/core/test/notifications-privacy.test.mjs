@@ -336,7 +336,8 @@ test('user ops: no session → 404; locked screen → only displayed/seen (redac
 });
 
 test('senderToken proves ownership of ONE item for get / waitFor (browser senders)', async () => {
-  const { notification: n, senderToken } = await svc.create({ title: 'tok', text: 'body' }, ANON);
+  // Stored by an earlier version: an anonymous caller creates nothing any more (Authorizer).
+  const { notification: n, senderToken } = await new NotificationService({ redis, now }).create({ title: 'tok', text: 'body' }, ANON);
   assert.equal(await svc.get(n.id, { principal: ANON }), null);
   const got = await svc.get(n.id, { principal: ANON, senderToken });
   assert.equal(got.text, 'body');

@@ -48,11 +48,11 @@ for (const appId of [TERMINAL, AURASHELLD, SETTINGS, COUNTER, TERMINALX]) {
 }
 const scopes: Record<string, string> = { [TERMINAL]: 'system', [AURASHELLD]: 'system', [SETTINGS]: 'system', [COUNTER]: 'user', [TERMINALX]: 'user' };
 const declared: Record<string, string[]> = {
-  [TERMINAL]: [], [AURASHELLD]: [], [SETTINGS]: ['system.kv.os.theme.write'],
+  [TERMINAL]: ['system.notifications'], [AURASHELLD]: [], [SETTINGS]: ['system.kv.os.theme.write'],
   // Declared, never granted: a privileged permission (stream C) does nothing on its own.
   [COUNTER]: ['system.kv.os.theme.write', 'storage.read'],
   // Declared and granted by the owner (D29): TerminalX's watcher.
-  [TERMINALX]: ['terminal.embed', 'terminal.sessions.list'],
+  [TERMINALX]: ['terminal.embed', 'terminal.sessions.list', 'system.notifications'],
 };
 const TOKENS: Record<string, string> = {
   'aura1.terminal': `${TERMINAL}-1`, 'aura1.aurashelld': `${AURASHELLD}-1`, 'aura1.counter': `${COUNTER}-1`,
@@ -263,6 +263,44 @@ test('enforce: an operator ticket is good once, for its own request only', async
   assert.equal(await middleware({ ...APPS, headers: h }), '401 unauthenticated', 'used up');
   assert.equal(await middleware({ ...INSTALL, headers: operator('GET', '/api/apps') }), '401 unauthenticated', 'another request');
   assert.equal(await middleware({ ...APPS, headers: { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' } }), '401 unauthenticated');
+});
+
+test('no mode takes a notification from a caller without an identity, before or after the owner exists', async () => {
+  const NOTIFY: Call = { method: 'POST', path: '/api/notifications', route: '/api/notifications', body: { appId: TERMINALX, title: 'hi', body: 'there' } };
+  const item = { path: '/api/notifications/ntf_1', route: '/api/notifications/[id]', params: { id: 'ntf_1' } };
+  const withToken = { 'x-aura-sender-token': 'nst_x' };
+  const answer = async (c: Call, over: Partial<AuthDeps> = {}, mode?: 'enforce' | 'report' | 'off') => {
+    const r = await accessGate(ctx(c), { ...gateDeps(), ...(mode ? { mode: () => mode } : {}), principal: (request) => resolveCaller(request, { ...authDeps(), ...over }) });
+    return r.refused ? { status: r.refused.status, ...(await r.refused.json() as { error: string; hint?: string }) } : { status: 0, error: 'pass', hint: '' };
+  };
+  const noOwner: Partial<AuthDeps> = { login: { cookieToken: () => null, userSession: async () => null } };
+  for (const mode of ['enforce', 'report', 'off'] as const) {
+    for (const [when, over] of [['before setup', noOwner], ['after setup', {}]] as const) {
+      for (const [what, c] of Object.entries({
+        'this machine': NOTIFY,
+        'a LAN address': { ...NOTIFY, peer: '192.168.1.20', headers: { host: '192.168.1.10:3000' } },
+        'an App Host origin without its gateway': { ...NOTIFY, headers: { origin: `http://${TERMINALX}.apps.test`, 'x-aura-instance-id': `${TERMINALX}-1` } },
+        'an update by senderToken': { ...item, method: 'PATCH', body: { title: 'x' }, headers: withToken },
+        'a remove by senderToken': { ...NOTIFY, path: `${item.path}/remove`, route: '/api/notifications/[id]/[action]', params: { id: 'ntf_1', action: 'remove' }, headers: withToken },
+        'a dismiss by senderToken': { ...item, method: 'DELETE', headers: withToken },
+      } as Record<string, Call>)) {
+        const r = await answer(c, over, mode);
+        assert.deepEqual([r.status, r.error], [401, 'unauthenticated'], `${mode}, ${when}: ${what}`);
+        for (const said of ['$AURA_INSTANCE_TOKEN', 'aura CLI', 'aura apikey create']) assert.ok(r.hint?.includes(said), `${what}: ${r.hint}`);
+      }
+    }
+  }
+  // Who has an identity sends as before: an app by token and through its App Host, the CLI in the Terminal, an API key with the scope.
+  assert.equal(await middleware({ ...NOTIFY, headers: bearer('aura1.terminalx') }), 'pass');
+  assert.equal(await middleware({ ...NOTIFY, headers: gatewayClaim(TERMINALX, 'POST', NOTIFY.path) }), 'pass');
+  assert.equal(await middleware({ ...NOTIFY, headers: bearer('aura1.terminal') }), 'pass');
+  assert.equal(await middleware({ ...NOTIFY, headers: bearer('aura1.counter') }), '403 access-denied', 'not declared');
+  const API_KEY = `aura_k1_0123456789abcdef_${'a'.repeat(43)}`;
+  const key = (scopes: string[]): Partial<AuthDeps> => ({ apiKeys: { verify: async (k: string) => (k === API_KEY ? { id: '0123456789abcdef', name: 'CI', scopes } : null) } as never });
+  assert.equal((await answer({ ...NOTIFY, headers: bearer(API_KEY) }, key(['system.notifications']))).error, 'pass');
+  assert.equal((await answer({ ...NOTIFY, headers: bearer(API_KEY) }, key([]))).status, 403);
+  // The host operator passes the gate and is still no sender: core notifications refuse it (assertCaller, 403), as before.
+  assert.equal(await middleware({ ...NOTIFY, headers: operator('POST', NOTIFY.path) }), 'pass');
 });
 
 // The live smoke tool (tools/smoke), run in the master as the deploy does.

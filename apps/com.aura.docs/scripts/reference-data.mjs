@@ -41,7 +41,7 @@ export const CATEGORY_TEXT = {
  */
 export const ACCESS_REASON_TEXT = {
   'unclassified': { why: 'The route has no access rule, or (through the App Host gateway) it is not an OS API an app page can call.', fix: 'Use a call the SDK offers; a server-only API is called from your server with the instance token.', who: 'developer' },
-  'unauthenticated': { why: 'No valid caller identity. It is one class on purpose: the answer never says which check failed.', fix: 'From a page, call through `osClient`; from your server, send `Authorization: Bearer $AURA_INSTANCE_TOKEN`; from a terminal, sign in or use the CLI.', who: 'developer' },
+  'unauthenticated': { why: 'No valid caller identity. It is one class on purpose: the answer never says which check failed.', fix: 'From a page, call through `osClient`; from your server, send `Authorization: Bearer $AURA_INSTANCE_TOKEN`; from a terminal, sign in or use the CLI; from a script outside AuraOS, send an API key (`aura apikey create`) where the route takes one.', who: 'developer' },
   'wrong-principal': { why: 'This kind of caller is not admitted: an owner-only action, or a route that accepts only some credentials (for example the instance token).', fix: 'An owner action is done by the owner (Settings, the System Terminal); otherwise call with the credential the message names.', who: 'nobody' },
   'wrong-target': { why: 'A caller may act only on its own instance, app or resources here.', fix: 'Use your own instance id (`$AURA_INSTANCE_ID`).', who: 'nobody' },
   'not-session-owner': { why: 'The instance is another user\'s session host; only its own user reaches it.', fix: 'Nothing to grant: use your own session.', who: 'nobody' },

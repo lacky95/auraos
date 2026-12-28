@@ -135,9 +135,8 @@ screen, retention, MCP) is [Notifications](/docs/notifications).
 frontmatter, backends) every call sends
 `Authorization: Bearer $AURA_INSTANCE_TOKEN`, so the shell attributes the
 notification to your app as **verified**. In the browser no token is ever
-sent, so the caller is **unverified**. The browser client remembers the
-`senderToken` it got from `create`, so the same page can still update or
-remove its own notifications.
+sent: the App Host names your app, so the page is **verified** too. A caller
+without an identity gets **401**.
 
 **Permissions** (in `app.manifest.json` `permissions[]`):
 
@@ -164,7 +163,7 @@ remove its own notifications.
 - `blocking: true` makes **only your own window** inert until the user
   answers. Its title bar and the rest of the desktop stay usable. The shell
   checks that the activity or instance belongs to the calling app; it never
-  trusts `context.appId`. Agents, API keys, browser (unverified) callers and
+  trusts `context.appId`. Agents, API keys and
   contexts of another app get `blocking: false` and a warning.
 - A dialogue never fetches a minimized window or one on another workspace.
   It waits in the list with **Answer**, and the window's chip or workspace
@@ -219,10 +218,7 @@ aura revoke nperm com.example.dash read
   someone else's notification (403).
 - Lock-screen visibility is not read access: `public` never makes an item
   readable for other apps.
-- The browser (unverified) reads nothing, except its own items by id:
-  `get` and `waitForAnswer` send the `senderToken` remembered from
-  `create`. A caller with neither credentials nor a shell client session
-  gets an empty list, 404 and an empty stream.
+- A caller without an identity reads nothing: 401.
 
 **Pop-up duration** (`popupDurationMs`, optional) is how long the shell
 shows the pop-up. It is separate from `timeoutMs`, which is how long the

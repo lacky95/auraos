@@ -13,8 +13,8 @@ import { authenticate } from './auth.js';
  *       clientSession.ts `viewerFor`) keeps its lock view. Not a sender.
  *   an instance or API key: its own items, plus a notifications.read grant
  *   the host operator (its one-time ticket): reads everything, sends nothing
- *   anonymous: basic sending; a shell screen by its client session; a
- *       declared app id in a legacy body is attribution only
+ *   anonymous: nothing; the access gate refuses it before a route runs (401).
+ *       Items stored from one before keep their unverified sender
  *
  * `SYSTEM_CALLER` is unreachable from here by construction — it exists only
  * for in-process calls to `NotificationService`.
