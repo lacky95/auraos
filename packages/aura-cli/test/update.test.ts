@@ -200,3 +200,15 @@ test('an ended line: at its final version it says so and names the explicit swit
   answer = { ok: true, upToDate: false, job: 'J', version: '0.1.0-alpha.release', line: 'rc10', fromLine: 'rc10', state: 'eol', successor: 'rc11' };
   assert.match((await run('update')).out, /Update: 0\.1\.0-alpha\.release is being built[\s\S]*rc10 has ended: 0\.1\.0-alpha\.release is its final version\. Continue with aura update --line rc11/);
 });
+
+test('aura release status: an answer without a running release prints its message, not an empty release', async () => {
+  const message = 'AuraOS runs from its checkout again, not from a release.';
+  for (const mode of ['normal', 'developer']) {
+    await shell(() => [200, { mode, message, releases: [], held: null, job: null }]);
+    const r = await run('release', 'status');
+    assert.equal(r.error, null);
+    assert.equal(r.out, `mode:      ${mode}\n${message}\n`);
+  }
+  await shell(() => [200, { mode: 'normal', message, held: { abandoned: true, marker: { jobId: 'j', to: 'x', at: null } } }]);
+  assert.match((await run('release', 'status')).out, /aura release accept/);
+});

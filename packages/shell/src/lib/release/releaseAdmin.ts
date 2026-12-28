@@ -56,6 +56,13 @@ export const RELEASE_AUDIT = {
 export const DEVELOPER_MODE_RELEASE = 'Developer Mode runs /workspace, not a release: update in '
   + 'Settings → About, which fast-forwards the checkout and rebuilds (the owner manages git).';
 
+/**
+ * AuraOS ran as a release and was started from its checkout again: the pointer stays on the data volume, but nothing here
+ * runs from it. The updater runs in this shell's own image, which has no os/release-ctl.sh: a switch would stop AuraOS.
+ */
+export const backOnCheckout = (): string => 'AuraOS runs from its checkout again, not from a release: releases, release lines and system patches do not apply. '
+  + `Turn Developer Mode on (Settings → System, or on the host: ${hostCommand('aura mode developer')}), then update in Settings → About.`;
+
 /** The parts of os/release/activate.mjs the shell uses (one implementation, D36). */
 export interface ActivationModule {
   status(dataRoot: string): ReleaseStatusView;
@@ -130,6 +137,8 @@ export interface ReleaseAdminDeps {
   activation(): Promise<ActivationModule>;
   /** The running release's tree: its keys and activation code are the trusted side. */
   trustedTree(): string | null;
+  /** A release pointer is on the data volume, but this shell runs from a checkout (`backOnCheckout`). Absent: no. */
+  leftRelease?(): boolean;
   updater(): Updater;
   /** D64 `update-channel` and `security-update-policy`. */
   channel(): Promise<'signed' | 'main'>;
@@ -180,6 +189,7 @@ export function developer(deps: ReleaseAdminDeps): Response | null {
 
 export function trusted(deps: ReleaseAdminDeps): string | Response {
   const t = deps.trustedTree();
+  if (!t && deps.leftRelease?.()) return json({ error: 'no-release', message: backOnCheckout() }, 409);
   return t ?? json({ error: 'no-release', message: 'This install does not run from a release (no pointer): releases need the Normal layout (install.sh).' }, 409);
 }
 
@@ -270,6 +280,8 @@ export async function getStatus(deps: ReleaseAdminDeps): Promise<Response> {
   await auditKeySet(deps);
   const act = await deps.activation();
   const st = act.status(deps.dataDir);
+  // No `pointer`, `current` or `previous`: none of them runs. A hold stays shown, `aura release accept` ends it.
+  if (deps.leftRelease?.()) return json({ mode: 'normal', message: backOnCheckout(), releases: st.releases, held: heldState(deps, st.writesHeld), running: updater.isRunning(), job: lastJob });
   const source = readJson<{ url?: string; channel?: string; maturity?: string }>(core.releasePaths.dataLayout().source);
   return json({
     mode: deps.developerMode() ? 'developer' : 'normal',
@@ -553,6 +565,11 @@ function convertSourceRefused(source: ReturnType<ReleaseAdminDeps['convertSource
 /** `restartNotice` (D80 Option A): what the switch restarts, listed in the confirmation (lib/modeSwitchNotice.ts). */
 export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: { clean: boolean; head: string | null }, composition: 'desktop' | 'server', restartNotice: string[] = []): Promise<Response> {
   if (deps.trustedTree()) return json({ ok: false, error: 'already-normal', message: 'This install already runs from a release (the Normal layout).' }, 409);
+  // The first release can be adopted only once (activate.mjs `pointer-exists`): said before the tree is cleaned or a password asked.
+  if (deps.leftRelease?.()) {
+    return json({ ok: false, error: 'convert-refused', message: 'This installation was converted once and runs from its checkout again. The record of that release is still in the data volume, and this version can not convert a second time. '
+      + `Keep running AuraOS from the checkout: with Developer Mode on (Settings → System, or on the host: ${hostCommand('aura mode developer')}), Settings → About updates it.` }, 409);
+  }
   if (!tree.clean || !tree.head) {
     return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
   }
@@ -734,6 +751,8 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
   const dataDir = process.env['AURA_DATA_DIR'] ?? '/data';
   const L = core.releasePaths.dataLayout();
   const trustedTree = (): string | null => {
+    // Where this shell runs decides the layout: the pointer stays behind when the checkout is started again.
+    if (!core.runningRelease()) return null;
     const p = readJson<{ current?: string }>(L.pointer);
     if (!p?.current || !core.releasePaths.RELEASE_ID_RE.test(p.current)) return null;
     const dir = L.release(p.current);
@@ -756,6 +775,7 @@ export function liveReleaseDeps(): ReleaseAdminDeps {
       return await import(/* @vite-ignore */ pathToFileURL(join(base, ACTIVATE_MODULE)).href) as ActivationModule;
     },
     trustedTree,
+    leftRelease: () => !core.runningRelease() && existsSync(L.pointer),
     updater: () => new core.SelfUpdater(dataDir),
     convertSource: () => core.toNormalSource(),
     // @security-control update-channel
