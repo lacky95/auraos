@@ -522,9 +522,12 @@
 <span class="ps1">$</span> cd auraos
 <span class="ps1">$</span> sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 <span class="ps1">$</span> sh os/install/identity-env.sh .env
-<span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span></pre></div>
+<span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span>
+
+<span class="cm"># the page asks for a one-time code: create it in a second terminal, in the same folder</span>
+<span class="ps1">$</span> docker compose exec aura-os aura setup-code</pre></div>
         </div>
-        <p class="term-note">Docker is the only dependency. The desktop comes up in seconds after the first build &mdash;
+        <p class="term-note">Docker is the only dependency, with Compose 2.24.4 or newer. The one-time code creates your owner account. The desktop comes up in seconds after the first build &mdash;
           press <code style="font-family:var(--mono);color:var(--text)">Ctrl+Alt+Space</code> for the launcher.
           Full guide in the <a href="https://docs.aura.lakner.io/docs/quick-start/">Quick Start</a> docs;
           the complete documentation is at <a href="https://docs.aura.lakner.io">docs.aura.lakner.io</a>,

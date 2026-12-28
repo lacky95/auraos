@@ -113,12 +113,13 @@ docker compose up
 ```
 
 The two `sh` lines run once per checkout. The first records who can reach port 3000
-(`127.0.0.1` is this computer only; use `0.0.0.0` to open AuraOS from other devices)
-and leaves the PRoot runtime off. The second creates this installation's identity.
+(`127.0.0.1` is this computer only; `0.0.0.0` is every network interface, so other
+devices can open AuraOS, over plain HTTP) and leaves the PRoot runtime off. The second creates this installation's identity.
 Both go into the checkout's `.env`; without them `docker compose up` stops with a
-message that names what is missing.
+message that names what is missing. To change the address later, edit `AURA_BIND` in
+`.env` and run `docker compose up -d`.
 
-Docker is the only dependency. Leave about **10 GB** of free disk for the
+Docker is the only dependency, with the Compose plugin 2.24.4 or newer. Leave about **10 GB** of free disk for the
 first build; once it is up, AuraOS uses about 5.5 GB and `docker builder prune`
 frees the rest (the build cache).
 
@@ -127,6 +128,16 @@ Open `http://localhost:3000` right away — you don't have to wait. An
 itself. The first build takes a few minutes (compose builds the shell and
 `aura-base`, the image container apps run from); after that the desktop comes
 up in seconds.
+
+The first visit asks for a **one-time code** to create the owner account. Create it in
+a second terminal, in the `auraos` folder:
+
+```bash
+docker compose exec aura-os aura setup-code
+```
+
+It works once and expires after 10 minutes. Enter it with a username and a password;
+from then on you sign in with them.
 
 ### The installer (`install.sh`, Phase 6, in progress)
 
@@ -150,7 +161,12 @@ Git, images, layers or logs. Normal Mode (the default) builds the release with t
 builder and starts it from the release's own compose file (`os/release-ctl.sh up`, the same
 command host recovery uses). `aura status` and Settings → About show the channel
 (`signed` or the unsigned `main`), the maturity and the provenance. `sh install.sh --help`
-lists every option.
+lists every option. A Normal Mode installation has no checkout: the installer prints the
+command for the one-time code at its end, and this one works from any folder:
+
+```bash
+docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura setup-code
+```
 
 On the desktop, the bell at the bottom right holds a *Welcome to AuraOS*
 checklist with the next steps. Open the launcher with the `⣿` button in the
