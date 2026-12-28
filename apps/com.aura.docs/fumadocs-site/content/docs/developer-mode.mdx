@@ -97,7 +97,10 @@ is never only recorded while an app keeps writable access to the code:
   writable checkout mount. If a restart fails or one is still listed,
   Developer Mode **stays on** and the error (`mode-switch-restart-failed`,
   `mode-switch-unsafe` or `mode-switch-unverified`) says which app and what to
-  do. Apps already restarted keep read-only code until their next start.
+  do. Apps already restarted keep read-only code until their next start. If
+  Developer Mode was off already and you run it again, it stays off: only you
+  turn it on. The error then names the containers that can still write the
+  system code, or says that this could not be checked.
 
 **System read-only and app read-only are separate.** The system mode decides only about the AuraOS system code: in
 Normal mode the system tree (checkout or release) is read-only, and it changes
@@ -116,7 +119,7 @@ makes system code writable.
 | Path | What restarts | Reported successful only when |
 |---|---|---|
 | `aura mode normal --convert` (the Normal layout) | every workload with any checkout mount, and the kernel | no container binds the checkout (the updater's `mounts` step; else rollback to the Developer layout with the data) |
-| TURN OFF / `aura mode normal` (checkout install) | every workload with a writable checkout mount | no workload has a writable checkout mount (else Developer Mode stays on, with an [error code](/docs/reference/errors)) |
+| TURN OFF / `aura mode normal` (checkout install) | every workload with a writable checkout mount | no workload has a writable checkout mount (else Developer Mode stays on, or stays off if it was off, with an [error code](/docs/reference/errors)) |
 | TURN ON / `aura mode developer` | nothing | — (apps get writable source again at their next start) |
 
 Not covered by the guarantee: the shell itself, which in a checkout install

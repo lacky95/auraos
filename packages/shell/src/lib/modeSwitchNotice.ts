@@ -58,8 +58,11 @@ export function enableNotice(scope: Scope | null): string[] {
   ];
 }
 
-/** At the switch-back (Developer -> Normal), and in its confirmation. `convert`: the enforced Normal layout. */
-export function switchBackNotice(scope: Scope | null, convert: boolean): string[] {
+/**
+ * At the switch-back (Developer -> Normal), and in its confirmation. `convert`: the enforced Normal layout.
+ * `alreadyOff`: Developer Mode was not recorded, so this repeats a switch-off.
+ */
+export function switchBackNotice(scope: Scope | null, convert: boolean, alreadyOff = false): string[] {
   if (convert) {
     return [
       'AuraOS restarts from the release. Then these restart through their normal lifecycle with read-only release mounts (no host reboot; app data is kept):',
@@ -70,6 +73,51 @@ export function switchBackNotice(scope: Scope | null, convert: boolean): string[
   return [
     'This checkout install stays a checkout install. Every app and Terminal session with a writable checkout mount restarts through its normal lifecycle with its code read-only (no host reboot; app data and the checkout are kept):',
     ...scopeLines(checkoutScope(scope)),
-    'Developer Mode is reported off only when no writable checkout mount is left; otherwise it stays on and the error says what to do.',
+    alreadyOff
+      ? 'Developer Mode is off already, and stays off whatever this finds; the error says what to do when a writable checkout mount is left.'
+      : 'Developer Mode is reported off only when no writable checkout mount is left; otherwise it stays on and the error says what to do.',
   ];
+}
+
+const list = (ids: readonly string[], cmd: string): string => ids.map((id) => `${cmd} ${id}`).join('; ');
+const AGAIN = 'then run aura mode normal again.';
+
+/**
+ * A switch-off repeated in Normal mode that did not end safe (D80/D57): Normal stays recorded, since only the owner
+ * turns Developer Mode on, and the refusal says what is still wrong. `why`: what kept the check from running.
+ */
+export function stillNormalError(r: core.DeveloperSurvivorReport, why?: string): NonNullable<core.DeveloperSurvivorReport['error']> {
+  if (r.state === 'unsafe') {
+    const ids = r.failed.filter((f) => f.running).map((f) => f.instanceId);
+    return {
+      error: 'mode-switch-unsafe', category: 'restart-required',
+      message: `Normal mode stays recorded, but these containers can still write the AuraOS system code: ${ids.join(', ')}.`,
+      hint: `Restart them (${list(ids, 'aura restart inst')}) or stop them (${list(ids, 'aura stop inst')}), ${AGAIN}`,
+    };
+  }
+  if (r.state === 'incomplete') {
+    const apps = [...new Set(r.failed.map((f) => f.appId))];
+    return {
+      error: 'mode-switch-restart-failed', category: 'restart-required',
+      message: `Normal mode stays recorded and no container can write the AuraOS system code, but these could not start again and are stopped: ${r.failed.map((f) => f.instanceId).join(', ')}.`,
+      hint: `Start them again (${list(apps, 'aura start app')}); aura logs inst shows why the start failed.`,
+    };
+  }
+  return {
+    error: 'mode-switch-unverified', category: 'unavailable',
+    message: `Normal mode stays recorded, but it could not be checked whether a container can still write the AuraOS system code${why ? ` (${why})` : ''}.`,
+    hint: `Check the container runtime (aura status), ${AGAIN}`,
+  };
+}
+
+/** The same for the build check before it: nothing was restarted, so a container may still write the system code. */
+export function stillNormalBuildRefusal(r: core.SwitchBuildRefusal): core.SwitchBuildRefusal {
+  const ids = r.apps.map((a) => a.appId);
+  return {
+    ...r,
+    message: ids.length
+      ? `Normal mode stays recorded, but these apps can still write the AuraOS system code and have no current build to restart with read-only code: ${r.apps.map((a) => `${a.appId} (${a.reason})`).join(', ')}. Nothing was restarted.`
+      : 'Normal mode stays recorded, but the builds a restart with read-only code needs could not be checked. Nothing was restarted.',
+    hint: ids.length ? `Build them (${list(ids, 'aura build app')}), fix what the build output names, ${AGAIN}` : `Check aura status, ${AGAIN}`,
+  };
 }

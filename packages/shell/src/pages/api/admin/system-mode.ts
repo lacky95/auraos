@@ -11,7 +11,7 @@ import { accessMode } from '../../../../server/access-mode.mjs';
 import { currentSecurityPolicyState } from '../../../lib/access/policyMode.ts';
 import { deploymentProbes } from '../../../lib/deploymentProbes.ts';
 import { hostCommand } from '../../../lib/hostCommand.ts';
-import { enableNotice, readRestartScope, switchBackNotice } from '../../../lib/modeSwitchNotice.ts';
+import { enableNotice, readRestartScope, stillNormalBuildRefusal, stillNormalError, switchBackNotice } from '../../../lib/modeSwitchNotice.ts';
 
 /**
  * The system mode (D30, D60; lib/systemMode.ts). Docs: developer-mode.
@@ -40,7 +40,9 @@ import { enableNotice, readRestartScope, switchBackNotice } from '../../../lib/m
  *          is detached. One click otherwise. A system app the switch restarts
  *          with read-only code is built first when it has no current build;
  *          one that cannot be is 409 mode-switch-needs-build, before anything
- *          is detached, recorded or restarted (D80/D57).
+ *          is detached, recorded or restarted (D80/D57). A restart that does
+ *          not end safe is 409 and puts back what was recorded: from Normal,
+ *          Normal stays and the refusal says what is still wrong.
  *   POST { action: 'export-patches' } → { dir, files } (one click)
  *
  * In the Developer layout (a checkout) Normal mode is recorded and shown; it
@@ -104,7 +106,7 @@ async function scopeView(): Promise<Record<string, unknown>> {
   const scope = await readRestartScope(() => core.getAppManager());
   return {
     restartScope: scope,
-    notices: { enable: enableNotice(scope), switchBack: switchBackNotice(scope, false), convert: switchBackNotice(scope, true) },
+    notices: { enable: enableNotice(scope), switchBack: switchBackNotice(scope, false, systemModeState().configured !== 'developer'), convert: switchBackNotice(scope, true) },
   };
 }
 
@@ -163,13 +165,15 @@ export const PUT: APIRoute = async (ctx) => {
 
   // Off: the clean-tree flow (a release is Normal already: nothing to switch).
   if (before.release) return json({ ok: true, ...before, workspaceMounts: workspaceMounts() });
+  // Developer Mode was not recorded: this repeats a switch-off. Whatever it finds, it never turns Developer Mode on.
+  const alreadyOff = before.configured !== 'developer';
   const tree = workspaceTree();
   const cleanup = body.cleanup === 'branch';
   if (!tree.clean && !cleanup) {
     return json({
       ok: false, error: 'tree-not-clean',
       message: `/workspace differs from the release: ${differs(tree).join(', ')}.`,
-      tree, recommend: RECOMMEND,
+      tree, recommend: RECOMMEND, ...(alreadyOff ? { mode: before.mode } : {}),
     }, 409);
   }
   if (cleanup && tree.clean) return json({ error: 'nothing-to-clean', message: 'The tree is clean: switch off without cleanup.' }, 400);
@@ -193,7 +197,7 @@ export const PUT: APIRoute = async (ctx) => {
       'Detaches every writable /workspace mount (aura mount workspace).',
       'This install keeps running from its /workspace checkout (the locked release is the Normal layout, a separate install); every app and Terminal session with a writable checkout mount restarts with its code read-only (D80/D57).',
       // D80 Option A: the actual restart scope (none here; the enforced switch's, for the record).
-      ...switchBackNotice(await readRestartScope(() => core.getAppManager()), false),
+      ...switchBackNotice(await readRestartScope(() => core.getAppManager()), false, alreadyOff),
     ],
   });
   if (actor instanceof Response) return actor;
@@ -220,24 +224,31 @@ export const PUT: APIRoute = async (ctx) => {
     await auditOwner(actor, 'system-mode.normal', {
       outcome: 'failed', detail: { before: before.mode, needsBuild: needsBuild.apps.map((a) => a.appId) },
     });
-    return json({ ok: false, ...needsBuild, mode: systemModeState().mode, ...(moved ? { cleanup: moved } : {}) }, 409);
+    return json({ ok: false, ...(alreadyOff ? stillNormalBuildRefusal(needsBuild) : needsBuild), mode: systemModeState().mode, ...(moved ? { cleanup: moved } : {}) }, 409);
   }
   const detached = await detachWorkspaceMounts();
   const state = writeSystemMode('normal');
   // D80/D57 Option A (owner 2026-12-07): Normal mode is never only recorded while a writable checkout mount
   // survives. Every workload with one restarts through its lifecycle (its code then mounted read-only), verified;
-  // anything but safe puts Developer Mode back and refuses (D105), the installation type and the checkout unchanged.
+  // anything but safe puts back what was recorded and refuses (D105), the installation type and the checkout unchanged.
   let restart: core.DeveloperSurvivorReport;
+  let why: string | undefined;
   try { restart = await core.getAppManager().lifecycle.enforceReadOnlyCode(); }
   catch (err) {
+    why = (err as Error).message;
     restart = { v: 1, at: new Date().toISOString(), release: null, layout: 'checkout', state: 'unknown', restarted: [], stopped: [], failed: [],
       error: { error: 'mode-switch-unverified', category: 'unavailable', message: `Developer Mode is not turned off: the restart could not run (${(err as Error).message}).`, hint: 'Check aura status, then turn Developer Mode off again.' } };
   }
   if (restart.state !== 'safe') {
-    const back = writeSystemMode('developer');
+    // Never "no file": the next start of a checkout would make that Developer Mode (D60).
+    const back = writeSystemMode(before.configured ?? 'normal');
     await auditOwner(actor, 'system-mode.normal', {
       outcome: 'failed', detail: { before: before.mode, detached, restart: { state: restart.state, failed: restart.failed.map((f) => f.instanceId) } },
     });
+    if (alreadyOff) {
+      const error = stillNormalError(restart, why);
+      return json({ ok: false, ...error, mode: back.mode, restart: { ...restart, error }, ...(moved ? { cleanup: moved } : {}) }, 409);
+    }
     return json({
       ok: false, ...(restart.error ?? { error: 'mode-switch-unsafe', category: 'restart-required', message: 'Developer Mode is not turned off.', hint: 'Turn it off again.' }),
       message: `${restart.error?.message ?? 'Developer Mode is not turned off.'} Developer Mode stays on (nothing was converted, the checkout is unchanged; apps restarted so far keep read-only code).`,

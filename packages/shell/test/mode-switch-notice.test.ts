@@ -53,22 +53,26 @@ test('switch back: convert lists the restarts and the success rule; recording No
   assert.match(r, /Apps that restart \(1\): com\.aura\.counter-233, writable checkout mount/);
   assert.doesNotMatch(r, /com\.aura\.terminal-278|io\.proot-1/, 'read-only binds and the kernel do not restart on this path');
   assert.match(r, /reported off only when no writable checkout mount is left/);
+  const off = switchBackNotice(scope, false, true).join(' ');
+  assert.match(off, /Developer Mode is off already, and stays off/);
+  assert.doesNotMatch(off, /it stays on/);
 });
 
-test('D80/D57 route: switching off in a checkout install enforces read-only code, verified; not safe = Developer Mode back + D105 refusal', () => {
+test('D80/D57 route: switching off in a checkout install enforces read-only code, verified; not safe = the recorded mode back + D105 refusal', () => {
   const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
   const off = src.slice(src.indexOf("const detached = await detachWorkspaceMounts();"));
   const at = (x: string) => off.indexOf(x);
   assert.ok(at("writeSystemMode('normal')") < at('lifecycle.enforceReadOnlyCode()'), 'recorded, then enforced');
-  assert.ok(at("restart.state !== 'safe'") < at("writeSystemMode('developer')"), 'not safe: Developer Mode is put back');
+  // What is put back, and the answers, run in system-mode.test.ts.
+  assert.ok(at("restart.state !== 'safe'") < at('writeSystemMode(before.configured ??'), 'not safe: the recorded mode is put back');
   assert.match(off, /\}, 409\);/, 'a refusal, never ok');
-  assert.ok(at("writeSystemMode('developer')") < at('return json({ ok: true'), 'success only after the verification');
+  assert.ok(at('writeSystemMode(before.configured ??') < at('return json({ ok: true'), 'success only after the verification');
   assert.doesNotMatch(off.slice(0, at('return json({ ok: true')), /postConvert|moveToDevBranch/, 'no silent conversion; checkout changes untouched');
 });
 
 // Owner D80 fault point Option A (2026-12-07): no product fault hook, so the failed-transition semantics of this
 // route are pinned here. Never a false Normal: a restart that throws is 'unknown' (never safe), every non-safe
-// state puts Developer Mode back and refuses, and the only success response is the one after the safe check.
+// state puts the recorded mode back and refuses, and the only success response is the one after the safe check.
 test('D80/D57 route never reports Normal falsely: a throwing restart is unknown, the one ok:true sits behind the safe check', () => {
   const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
   const off = src.slice(src.indexOf('const detached = await detachWorkspaceMounts();'), src.indexOf('export const POST'));
@@ -80,14 +84,15 @@ test('D80/D57 route never reports Normal falsely: a throwing restart is unknown,
   assert.match(caught, /error: 'mode-switch-unverified'/, 'with a D105 body');
   assert.equal(off.split('ok: true').length - 1, 1, 'exactly one success response');
   const refusal = off.slice(at("if (restart.state !== 'safe')"), at('return json({ ok: true'));
-  assert.match(refusal, /writeSystemMode\('developer'\)[\s\S]*ok: false[\s\S]*mode: back\.mode[\s\S]*\}, 409\);/, 'refusal: Developer Mode back, its mode returned, 409');
+  assert.match(refusal, /writeSystemMode\(before\.configured \?\? 'normal'\)[\s\S]*ok: false[\s\S]*mode: back\.mode[\s\S]*\}, 409\);/, 'refusal: the recorded mode back, its mode returned, 409');
+  assert.doesNotMatch(refusal, /ok: true/);
   assert.equal(off.split("writeSystemMode('normal')").length - 1, 1, 'Normal is recorded once, before the enforcement, and undone on refusal');
 });
 
 test('the route: GET ?scope=1 carries the scope and the three notices; the approvals list them; their levels are unchanged', () => {
   const src = readFileSync(new URL('../src/pages/api/admin/system-mode.ts', import.meta.url), 'utf8');
   assert.match(src, /searchParams\.get\('scope'\) === '1' && !systemModeState\(\)\.release \? await scopeView\(\)/);
-  assert.match(src, /notices: \{ enable: enableNotice\(scope\), switchBack: switchBackNotice\(scope, false\), convert: switchBackNotice\(scope, true\) \}/);
+  assert.match(src, /notices: \{ enable: enableNotice\(scope\), switchBack: switchBackNotice\(scope, false, systemModeState\(\)\.configured !== 'developer'\), convert: switchBackNotice\(scope, true\) \}/);
   const dev = src.slice(src.indexOf("title: 'Turn on Developer Mode'") - 200, src.indexOf("title: 'Turn on Developer Mode'") + 900);
   assert.match(dev, /level: 'fresh'/, 'Developer Mode on: fresh password, unchanged');
   assert.match(dev, /\.\.\.enableNotice\(await readRestartScope/);
@@ -138,7 +143,7 @@ test('D80 switch-off on a fresh checkout: the builds are checked in Developer Mo
   assert.ok(at('lifecycle.prepareReadOnlyCode()') > 0);
   assert.ok(at('lifecycle.prepareReadOnlyCode()') < at('const detached = await detachWorkspaceMounts();'));
   assert.ok(at('if (needsBuild)') < at("writeSystemMode('normal')"));
-  assert.match(put.slice(at('if (needsBuild)'), at('const detached')), /ok: false, \.\.\.needsBuild, mode: systemModeState\(\)\.mode[\s\S]*\}, 409\);/);
+  assert.match(put.slice(at('if (needsBuild)'), at('const detached')), /ok: false, \.\.\.\(alreadyOff \? stillNormalBuildRefusal\(needsBuild\) : needsBuild\), mode: systemModeState\(\)\.mode[\s\S]*\}, 409\);/);
   const caught = put.slice(at('lifecycle.prepareReadOnlyCode()'), at('if (needsBuild)'));
   assert.match(caught, /catch \(err\)[\s\S]*error: 'mode-switch-needs-build'/, 'a throwing check refuses, never passes');
 });

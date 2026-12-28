@@ -49,7 +49,7 @@ export interface ReleaseView {
   /** Older shells send neither. */
   maturity?: string | null; base?: string | null;
 }
-interface Refusal { error?: string; message?: string; hint?: string; tree?: Tree; recommend?: Array<{ step: string; what: string }> }
+interface Refusal { error?: string; message?: string; hint?: string; tree?: Tree; recommend?: Array<{ step: string; what: string }>; mode?: string }
 
 const ROUTE = '/api/admin/system-mode';
 
@@ -171,7 +171,7 @@ async function setMode(mode: Mode, moveToBranch: boolean): Promise<void> {
   } catch (err) {
     const r = refusalOf(err);
     if (r?.error === 'tree-not-clean' && r.tree) {
-      console.error(`${color.yellow('!')} Developer Mode stays on: ${r.message ?? '/workspace differs from the release.'}`);
+      console.error(`${color.yellow('!')} ${r.mode === 'normal' ? 'Developer Mode is off already; nothing was checked again' : 'Developer Mode stays on'}: ${r.message ?? '/workspace differs from the release.'}`);
       printTree(r.tree);
       console.error('\nRecommended, in this order:');
       for (const step of r.recommend ?? []) console.error(`  (${step.step}) ${step.what}`);

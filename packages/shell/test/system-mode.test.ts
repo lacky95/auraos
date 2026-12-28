@@ -11,6 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { operatorRequestSubject } from '@aura/core/setup-tickets';
 import {
   DEFAULT_SYSTEM_MODE, devBackupsDir, exportPatches, migrateSystemModeFile, moveToDevBranch, pruneDevBackups, systemMode,
   systemModeFile, systemModeState, workspaceTree, writeSystemMode,
@@ -22,6 +23,8 @@ let root: string;
 let ws: string;
 const saved = { data: process.env['AURA_DATA_DIR'], ws: process.env['AURA_WORKSPACE_DIR'], mode: process.env['AURA_SYSTEM_MODE'] };
 
+/** Where core keeps the services (auth/owner.ts). */
+const AUTH_SERVICES_GLOBAL_KEY = '__auraAuthServices';
 const git = (...args: string[]) => execFileSync('git', ['-C', ws, '-c', 'user.name=T', '-c', 'user.email=t@t', ...args], { encoding: 'utf-8' }).trim();
 
 beforeEach(() => {
@@ -246,6 +249,116 @@ test('PUT system-mode: bad bodies are 400; switching off with a tree that differ
   assert.deepEqual(body.tree.counts, { uncommitted: 1, untracked: 1, localCommits: 1 });
   assert.deepEqual(body.recommend.map((s) => s.step), ['a', 'b', 'c']);
   assert.equal(systemModeState().mode, 'developer', 'the mode is unchanged');
+});
+
+// ── the plain switch-off, run (D80/D57): what is recorded after a restart that is not safe, and what the owner reads ──
+type Report = { state: string; failed: Array<{ instanceId: string; appId: string; error: string; running: boolean }>; error?: Record<string, string> };
+const DEV_ERROR = { error: 'mode-switch-unsafe', category: 'restart-required', message: 'core says so.', hint: 'core hint.' };
+const REPORTS: Record<string, () => Report> = {
+  unsafe: () => ({ state: 'unsafe', error: DEV_ERROR, failed: [
+    { instanceId: 'com.aura.counter-2', appId: 'com.aura.counter', error: 'still runs', running: true },
+    { instanceId: 'com.aura.notes-1', appId: 'com.aura.notes', error: 'did not start', running: false },
+    { instanceId: 'com.aura.docs-3', appId: 'com.aura.docs', error: 'still runs', running: true }] }),
+  unknown: () => ({ state: 'unknown', error: { ...DEV_ERROR, error: 'mode-switch-unverified', category: 'unavailable', message: 'Developer Mode is not turned off: not listed.' }, failed: [] }),
+  incomplete: () => ({ state: 'incomplete', error: { ...DEV_ERROR, error: 'mode-switch-restart-failed' }, failed: [{ instanceId: 'com.aura.notes-1', appId: 'com.aura.notes', error: 'did not start', running: false }] }),
+  throws: () => { throw new Error('runtime gone'); },
+};
+interface Answer { status: number; body: Record<string, string> & { ok: boolean; restart?: Report }; audits: Array<{ action: string; outcome?: string; detail?: Record<string, unknown> }> }
+
+/** PUT { mode: 'normal' } as the host operator, with the lifecycle's answers given. */
+async function switchOff(enforce: () => Report, needsBuild: () => unknown = () => null): Promise<Answer> {
+  const g = globalThis as Record<string, unknown>;
+  const keys = ['__aura_app_manager__', AUTH_SERVICES_GLOBAL_KEY] as const;
+  const before = keys.map((k) => g[k]);
+  const audits: Answer['audits'] = [];
+  g[keys[0]] = {
+    lifecycle: { enforceReadOnlyCode: async () => enforce(), prepareReadOnlyCode: async () => needsBuild(), modeSwitchRestartScope: async () => ({ complete: true, entries: [] }) },
+    mounts: { revokeWritable: async () => [], workspaceMounts: () => [], remove: async () => undefined },
+  };
+  g[keys[1]] = {
+    version: Number.MAX_SAFE_INTEGER, apiKeys: null, audit: { record: async (e: Answer['audits'][number]) => { audits.push(e); } },
+    setupTickets: { claim: async () => ({ subject: operatorRequestSubject('PUT', '/api/admin/system-mode') }) },
+  };
+  try {
+    const req = put({ mode: 'normal' });
+    req.headers.set('x-aura-operator', 'code');
+    const r = await systemModePut({ request: req } as never) as Response;
+    return { status: r.status, body: await r.json() as Answer['body'], audits };
+  } finally { keys.forEach((k, i) => { if (before[i] === undefined) delete g[k]; else g[k] = before[i]; }); }
+}
+const STAYS_ON = /Developer Mode (stays on|is not turned off)|turn Developer Mode off again/i;
+const recorded = (): string | null => (existsSync(systemModeFile()) ? readFileSync(systemModeFile(), 'utf8') : null);
+function record(raw: string | null): void {
+  rmSync(systemModeFile(), { force: true });
+  if (raw !== null) { mkdirSync(join(root, 'data', 'aura'), { recursive: true }); writeFileSync(systemModeFile(), raw); }
+}
+
+for (const [name, report] of Object.entries(REPORTS)) {
+  test(`PUT normal from developer, the restart ${name}: 409, Developer Mode is back, the answer as before`, async () => {
+    record('developer\n');
+    const { status, body, audits } = await switchOff(report);
+    assert.deepEqual([status, body.ok, body['mode'], recorded()], [409, false, 'developer', 'developer\n']);
+    assert.match(body['message']!, / Developer Mode stays on \(nothing was converted, the checkout is unchanged; apps restarted so far keep read-only code\)\.$/);
+    if (name === 'unsafe') assert.deepEqual([body['error'], body['hint'], body['message']!.startsWith('core says so. ')], ['mode-switch-unsafe', 'core hint.', true]);
+    assert.deepEqual(audits.map((a) => [a.action, a.outcome, a.detail?.['before']]), [['system-mode.normal', 'failed', 'developer']]);
+  });
+
+  test(`PUT normal when Normal is recorded, or nothing valid, the restart ${name}: 409, Normal stays, and the answer says what is wrong`, async () => {
+    for (const raw of ['normal\n', null, 'root\n']) {
+      record(raw);
+      const { status, body, audits } = await switchOff(report);
+      assert.deepEqual([status, body.ok, body['mode'], recorded()], [409, false, 'normal', 'normal\n'], 'never developer, never no file');
+      assert.equal(migrateSystemModeFile(), null, 'the next start keeps it');
+      assert.doesNotMatch(JSON.stringify(body), STAYS_ON);
+      assert.match(body['message']!, /^Normal mode stays recorded/);
+      assert.deepEqual(audits.map((a) => [a.action, a.outcome]), [['system-mode.normal', 'failed']]);
+      if (name === 'unsafe') {
+        assert.equal(body['error'], 'mode-switch-unsafe');
+        assert.match(body['message']!, /can still write the AuraOS system code: com\.aura\.counter-2, com\.aura\.docs-3\.$/, 'the ones that run, not the stopped one');
+        assert.match(body['hint']!, /aura restart inst com\.aura\.counter-2; aura restart inst com\.aura\.docs-3\) or stop them \(aura stop inst com\.aura\.counter-2/);
+      } else if (name === 'incomplete') {
+        assert.equal(body['error'], 'mode-switch-restart-failed');
+        assert.match(body['message']!, /no container can write .* are stopped: com\.aura\.notes-1\.$/);
+        assert.match(body['hint']!, /aura start app com\.aura\.notes\)/);
+      } else {
+        assert.equal(body['error'], 'mode-switch-unverified');
+        assert.match(body['message']!, name === 'throws' ? /could not be checked .* \(runtime gone\)\.$/ : /could not be checked/);
+      }
+    }
+  });
+}
+
+test('PUT normal over a recorded developer that AURA_SYSTEM_MODE tightens: what was recorded is back, not the mode in effect', async () => {
+  process.env['AURA_SYSTEM_MODE'] = 'normal';
+  record('developer\n');
+  assert.equal((await switchOff(REPORTS['unknown']!)).status, 409);
+  assert.equal(recorded(), 'developer\n');
+});
+
+test('PUT normal, a build is missing: 409 and nothing recorded; from Normal the answer never says that Developer Mode is on', async () => {
+  const never = () => { throw new Error('must not restart'); };
+  const needs = { error: 'mode-switch-needs-build', category: 'provisioning-failed', apps: [{ appId: 'com.aura.docs', reason: 'the build failed: x' }], message: 'Developer Mode is not turned off: com.aura.docs.', hint: 'Build it, then turn Developer Mode off again.' };
+  const broken = () => { throw new Error('no builder'); };
+  record('developer\n');
+  const dev = await switchOff(never, () => needs);
+  assert.deepEqual([dev.status, dev.body['message'], dev.body['hint'], recorded()], [409, needs.message, needs.hint, 'developer\n']);
+  assert.match((await switchOff(never, broken)).body['message']!, /^Developer Mode is not turned off: the builds/);
+  record('normal\n');
+  for (const [build, says] of [[() => needs, /com\.aura\.docs \(the build failed: x\)\. Nothing was restarted\.$/], [broken, /could not be checked\. Nothing was restarted\.$/]] as const) {
+    const { status, body, audits } = await switchOff(never, build);
+    assert.deepEqual([status, body['error'], body['mode'], recorded()], [409, 'mode-switch-needs-build', 'normal', 'normal\n']);
+    assert.match(body['message']!, says);
+    assert.doesNotMatch(JSON.stringify(body), STAYS_ON);
+    assert.equal(audits[0]?.outcome, 'failed');
+  }
+});
+
+test('PUT normal, safe: 200 and Normal recorded, from developer and from normal', async () => {
+  for (const raw of ['developer\n', 'normal\n']) {
+    record(raw);
+    const { status, body, audits } = await switchOff(() => ({ state: 'safe', failed: [], restarted: [], stopped: [] } as Report));
+    assert.deepEqual([status, body.ok, recorded(), audits[0]?.outcome], [200, true, 'normal\n', undefined]);
+  }
 });
 
 test('aura dev rebuild|restart: refused outside Developer Mode, before anyone is asked', async () => {
