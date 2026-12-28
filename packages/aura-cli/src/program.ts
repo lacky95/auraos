@@ -130,6 +130,7 @@ export const HELP_SECTIONS: Array<{ title: string; lines: Array<[string, string]
     ['aura revoke ctx <app> <KEY|PREFIX_*> [--restart]', 'Revoke them; lists instances that need a restart'],
     ['aura get ctx [app]', 'Context key grants, restart-required instances, suggestions'],
     ['aura shell mode [dev|prod]', 'How the shell runs: hot reload or production build'],
+    ['aura master [cmd...]', 'Master root session in your Terminal (password approval)'],
     ['aura admin ...', 'grants · audit · access-report · contract-report · notif release'],
     ['aura runtime ...', 'Runtimes apps run in: ls · show · default · set · enable|disable · override · migrate'],
     ['aura whoami', 'Server-verified identity, and local hints'],

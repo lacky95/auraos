@@ -36,7 +36,7 @@ function registerMasterCommand(program: Command, name: 'master' | 'root'): void 
   const alias = name === 'root';
   const deprecated = () => { if (alias) warn('`aura root` is deprecated: it is `aura master` (the same session); use `aura master`.'); };
   const master = program
-    .command(`${name} [cmd...]`)
+    .command(`${name} [cmd...]`, { hidden: alias })
     .summary(alias ? 'Deprecated alias of `aura master`.' : 'Open a master root session (root, /root, the Docker socket) in your Terminal (password approval).')
     .description(`${alias ? 'Deprecated: the same as `aura master`. ' : ''}Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or \`aura approve\` on the host). \`exit\` ends it.`)
     .action(async (cmd: string[]) => {
