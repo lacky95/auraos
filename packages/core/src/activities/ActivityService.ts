@@ -305,7 +305,7 @@ class ActivityTable implements ActivityModule {
     // after an OS restart. Flights have their own cap and don't count
     // against maxActivitiesPerInstance (an app's popup is not a window).
     const flightReq = opts?.flight ?? (opts?.restore?.presentation === 'flight' ? opts.restore.flight ?? {} : undefined);
-    if (flightReq) this.flightRules().assertMayFly(inst.appId, manifest);
+    if (flightReq) await this.flightRules().assertMayFly(inst.appId, manifest);
     if (
       !flightReq &&
       manifest.maxActivitiesPerInstance > 0 &&

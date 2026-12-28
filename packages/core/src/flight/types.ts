@@ -26,14 +26,15 @@ export interface FlightTracker {
   updateFlight(activityId: string, patch: FlightPatch, by?: string): FlightState | null;
   notifyFlight(activityId: string, notice: FlightNotice | null, by?: string): FlightState | null;
   landFlight(activityId: string, by?: string): boolean;
-  takeOffActivity(activityId: string, init?: Partial<FlightState>, by?: string): FlightState;
+  /** Async since `shell.flight` is a grant (owner, 2026-12-23): the grant is read before the flight starts. */
+  takeOffActivity(activityId: string, init?: Partial<FlightState>, by?: string): Promise<FlightState>;
   getFlights(): AppActivity[];
 }
 
 /** What activities asks of flight when an activity opens as a flight (ActivityPorts.flight). */
 export interface FlightRules {
-  /** Throws `flight-not-permitted` (no `system.overlay`) or `flight-limit` (`flight.maxPerApp`). */
-  assertMayFly(appId: string, manifest: AppManifest): void;
+  /** Rejects with `flight-not-permitted` (`FlightPorts.grants.mayFly` is false) or `flight-limit` (`flight.maxPerApp`). */
+  assertMayFly(appId: string, manifest: AppManifest): Promise<void>;
   /**
    * Validates and fills a flight request (`flight-invalid` on a bad rect, edge, mode or action list).
    * Phase 8 D2, 2026-11-29: `defaults` is the manifest's `flight` block (`defaultMode`, `defaultSize`,
@@ -51,4 +52,9 @@ export interface FlightRules {
 export interface FlightPorts {
   activities: ActivityFlightPort;
   catalog: { getManifest(appId: string): AppManifest | undefined };
+  /**
+   * Whether the app holds `shell.flight` (owner, 2026-12-23): requested in its manifest AND granted by the
+   * owner to this installation. False when the grant cannot be read (fail closed). From the composition root.
+   */
+  grants: { mayFly(appId: string): Promise<boolean> };
 }

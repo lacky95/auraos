@@ -24,6 +24,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { LEGACY_MANIFEST_PERMISSIONS } from '../types/manifest.js';
 
 export const MANIFEST_OVERLAY_VERSION = 1;
 
@@ -45,6 +46,26 @@ export type OverlayEdit =
 export class ManifestOverlayError extends Error {
   constructor(message: string) { super(message); this.name = 'ManifestOverlayError'; }
 }
+
+/**
+ * A permission's current name. A renamed permission (`system.overlay` is `shell.flight`,
+ * types/manifest.ts) is one permission under two spellings: every op below compares current
+ * names, so a revoke of either spelling removes both, before and after the app renames it.
+ */
+export function canonicalPermissionName(p: string): string {
+  return Object.hasOwn(LEGACY_MANIFEST_PERMISSIONS, p) ? LEGACY_MANIFEST_PERMISSIONS[p]! : p;
+}
+
+/** Permission ops by current name. A name that ends up both added and removed stays removed (fail closed). */
+function canonicalPermissionOps(ops: OverlayListOps | undefined): OverlayListOps | undefined {
+  if (!ops) return undefined;
+  const remove = [...new Set(ops.remove.map(canonicalPermissionName))];
+  const add = [...new Set(ops.add.map(canonicalPermissionName))].filter((p) => !remove.includes(p));
+  return { add, remove };
+}
+
+const canonicalPermissions = (v: unknown): unknown =>
+  (Array.isArray(v) ? [...new Set(v.map((p: unknown) => (typeof p === 'string' ? canonicalPermissionName(p) : p)))] : v);
 
 const APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const ITEM_MAX = 256;
@@ -151,7 +172,7 @@ export function applyManifestOverlay<T extends Record<string, unknown>>(manifest
   const out: Record<string, unknown> = { ...manifest };
   const tools = applyOps(manifest['tools'], overlay.tools);
   if (tools !== undefined) out['tools'] = tools;
-  const perms = applyOps(manifest['permissions'], overlay.permissions);
+  const perms = applyOps(overlay.permissions ? canonicalPermissions(manifest['permissions']) : manifest['permissions'], canonicalPermissionOps(overlay.permissions));
   if (perms !== undefined) out['permissions'] = perms;
   if (overlay.services && Array.isArray(manifest['services'])) {
     out['services'] = (manifest['services'] as unknown[]).map((s) => {
@@ -235,22 +256,26 @@ export function editManifestOverlay(
     case 'add-permission':
     case 'remove-permission': {
       const want = edit.action === 'add-permission';
-      const ops = cur.permissions ?? empty;
-      if (!want && !strings(before['permissions']).includes(edit.permission)) {
+      const permission = canonicalPermissionName(edit.permission);
+      const ops = canonicalPermissionOps(cur.permissions) ?? empty;
+      const inBase = strings(canonicalPermissions(base['permissions']));
+      const inEffect = strings(canonicalPermissions(before['permissions']));
+      const held = (heldBeyondManifest.permissions ?? []).map(canonicalPermissionName);
+      if (!want && !inEffect.includes(permission)) {
         // D108: a permission only the approved setup gives (not the manifest): a standing revoke.
-        if (!(heldBeyondManifest.permissions ?? []).includes(edit.permission) || ops.remove.includes(edit.permission)) {
+        if (!held.includes(permission) || ops.remove.includes(permission)) {
           return { overlay: cur, changed: false };
         }
-        next.permissions = { add: ops.add.filter((x) => x !== edit.permission), remove: [...ops.remove, edit.permission] };
+        next.permissions = { add: ops.add.filter((x) => x !== permission), remove: [...ops.remove, permission] };
         break;
       }
-      if (want && ops.remove.includes(edit.permission) && !strings(base['permissions']).includes(edit.permission)) {
+      if (want && ops.remove.includes(permission) && !inBase.includes(permission)) {
         // Granting it again drops the standing revoke; the setup approval counts again.
-        next.permissions = { add: ops.add, remove: ops.remove.filter((x) => x !== edit.permission) };
+        next.permissions = { add: ops.add, remove: ops.remove.filter((x) => x !== permission) };
         break;
       }
-      if (strings(before['permissions']).includes(edit.permission) === want) return { overlay: cur, changed: false };
-      next.permissions = setItem(cur.permissions ?? empty, strings(base['permissions']), edit.permission, want);
+      if (inEffect.includes(permission) === want) return { overlay: cur, changed: false };
+      next.permissions = setItem(ops, inBase, permission, want);
       break;
     }
     case 'add-service-tool':

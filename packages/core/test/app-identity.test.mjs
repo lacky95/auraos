@@ -8,7 +8,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -304,11 +305,25 @@ test('install gate (D31): no approval, or a body autoApprove, stops at permissio
 
   // M1: over a dev checkout, force is bound: an approval of the plain install is not one for replacing it.
   mkdirSync(join(scopes[2].appsDir, 'io.gate.app', '.git'), { recursive: true });
-  await assert.rejects(() => until(mgr.install({ ref: dir, scope: 'user', approval: async () => true })), /dev checkout/);
+  await assert.rejects(() => until(mgr.install({ ref: dir, scope: 'user', approval: async () => true })),
+    (e) => e.name === 'DevCheckoutError' && e.code === 'dev-checkout' && e.checkout.clean === false && /dev checkout/.test(e.message));
   let forced = null;
   const force = mgr.install({ ref: dir, scope: 'user', replaceCheckout: true, approval: async (b) => { forced = b; return false; } });
   await until(force);
   await force.return(null);
   assert.equal(forced.replaceCheckout, true);
   assert.notEqual(payloadHash(forced), payloadHash({ ...forced, replaceCheckout: false }), 'part of the approval hash');
+
+  // A clean checkout (all pushed, nothing changed) needs no force; replacing it is still bound.
+  const installed = join(scopes[2].appsDir, 'io.gate.app');
+  const g = (...args) => execFileSync('git', ['-C', installed, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'ignore' });
+  rmSync(join(installed, '.git'), { recursive: true });
+  execFileSync('git', ['init', '-q', '--bare', join(root, 'remote.git')]);
+  g('init', '-q'); g('add', '-A'); g('commit', '-qm', 'release'); g('remote', 'add', 'origin', join(root, 'remote.git')); g('push', '-q', 'origin', 'HEAD:main');
+  g('fetch', '-q', 'origin');
+  let clean = null;
+  const plain = mgr.install({ ref: dir, scope: 'user', approval: async (b) => { clean = b; return false; } });
+  await until(plain);
+  await plain.return(null);
+  assert.equal(clean?.replaceCheckout, true, 'a clean checkout is replaced without force');
 });

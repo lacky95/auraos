@@ -17,8 +17,9 @@
  * While hosted:
  *   - AuraInputManager is scoped to the dialog (`setScope`): keys reach only a
  *     text field inside it, never an app frame or a pinned window (D29);
- *   - while the dialog carries `data-guarded` (its 3 s keyboard guard) every
- *     virtual key is dropped at the tap, and the dialog drops it again;
+ *   - while the dialog carries `data-guarded` (its 3 s keyboard guard) the
+ *     dialog drops a virtual key that decides the request (Enter, Esc, Space
+ *     on a button); typing reaches its fields at once (owner, 2026-12-23);
  *   - `data-secret` is on the keyboard while the target is a password field:
  *     the keys show no pressed state, so nothing echoes what was typed;
  *   - the dialog gets `data-keyboard-open` and `--aura-vkb-height`, so it can

@@ -1,13 +1,13 @@
 import { readFileSync, existsSync, mkdirSync, statSync, watch as fsWatch, type FSWatcher } from 'node:fs';
 import { join } from 'node:path';
 import chokidar from 'chokidar';
-import { AppManifestSchema, type AppManifest } from '../types/manifest.js';
+import { AppManifestSchema, LEGACY_MANIFEST_PERMISSIONS, legacyManifestPermissions, type AppManifest } from '../types/manifest.js';
 import { ZOD3 } from '../types/zodCompat.js';
 import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { operationalBlock, type OperationalBlock } from '../contract/types.js';
-import { applyManifestOverlay, readManifestOverlay, writeManifestOverlay } from './manifestOverlay.js';
+import { applyManifestOverlay, canonicalPermissionName, ManifestOverlayError, readManifestOverlay, writeManifestOverlay } from './manifestOverlay.js';
 import { systemIdentityRefusal } from '../security/systemIdentity.js';
 
 export interface AppRegistryOptions {
@@ -45,6 +45,10 @@ export class AppRegistry {
   private appWatches = new Map<string, FSWatcher>();
   /** Stat signature of each manifest file as last loaded, so a second watch never loads it twice. */
   private loadedSig = new Map<string, string>();
+  /** Told when a registered app's manifest was re-read from a watcher event (the catalog rebuilds its projections). */
+  private changeListener: ((appId: string) => void) | null = null;
+  /** Old permission names already warned about, per app and scope (the watcher reloads often). */
+  private readonly warnedLegacy = new Set<string>();
 
   constructor(scopes: ScopeDefinition[], private readonly opts: AppRegistryOptions = {}) {
     this.scopes = scopes.slice().sort((a, b) => a.priority - b.priority);
@@ -52,6 +56,45 @@ export class AppRegistry {
 
   setHostGuard(guard: ManifestHostGuard | null): void {
     this.hostGuard = guard;
+  }
+
+  /** Called with the app id whenever the watcher re-reads an already registered app's manifest. */
+  onManifestChange(listener: ((appId: string) => void) | null): void {
+    this.changeListener = listener;
+  }
+
+  /**
+   * Registered apps whose manifest file is no longer the one they were read
+   * from. The watchers miss edits: a file replaced by a rename (git checkout,
+   * stash, merge; editors' atomic saves) leaves chokidar's watch on the old
+   * inode, so later writes raise no event, and the registry kept an old
+   * manifest (stale permissions, tools, context[]) until something happened to
+   * re-read it. A stat per app is cheap enough for every reconcile tick.
+   * A missing file is not reported: the watcher's unlink and the install
+   * flows own removal.
+   */
+  changedOnDisk(): string[] {
+    const out: string[] = [];
+    for (const m of this.manifests.values()) {
+      const path = join(m.appDir, 'app.manifest.json');
+      const now = this.manifestSig(path);
+      if (now !== null && now !== this.loadedSig.get(path)) out.push(m.id);
+    }
+    return out;
+  }
+
+  /**
+   * A renamed permission still declared (owner, 2026-12-23: `system.overlay`
+   * is `shell.flight`): the schema already reads it as the current name; this
+   * only tells the developer, once per app and scope.
+   */
+  private warnLegacyPermissions(raw: unknown, appId: string, scope: string): void {
+    for (const old of legacyManifestPermissions(raw)) {
+      const k = `${scope}|${appId}|${old}`;
+      if (this.warnedLegacy.has(k)) continue;
+      this.warnedLegacy.add(k);
+      console.warn(`[AppRegistry] ${appId} (scope=${scope}) declares the deprecated permission '${old}': read as '${LEGACY_MANIFEST_PERMISSIONS[old]}'; rename it in app.manifest.json (the old name is accepted for one release)`);
+    }
   }
 
   private guarded(m: ScopedManifest): ScopedManifest {
@@ -158,7 +201,8 @@ export class AppRegistry {
   private loadManifestFile(manifestPath: string, scope: ScopeDefinition): void {
     if (!existsSync(manifestPath)) return;
     try {
-      const base = this.parseManifest(manifestPath);
+      const sig = this.manifestSig(manifestPath); // before the read: a write in between is seen as a change
+      const base = this.parseManifest(manifestPath, scope.id);
       // D117 R4 (owner 2026-12-02 §1): only the shipped system tree may declare a system identity. Any
       // other copy (a user/global install, a clone, a shadow of a system app) is refused, not loaded:
       // a lower scope's system copy stays the one that counts.
@@ -178,9 +222,9 @@ export class AppRegistry {
         }
         const isNew = !existing || existing.scopeId !== scope.id;
         this.manifests.set(base.id, candidate);
-        const sig = this.manifestSig(manifestPath);
         if (sig) this.loadedSig.set(manifestPath, sig);
         if (isNew) OsEventBus.emit('app:installed', { appId: base.id });
+        else this.changeListener?.(base.id);
         console.log(`[AppRegistry] Loaded: ${base.id} v${base.version} (scope=${scope.id})`);
         const blocked = operationalBlock(base);
         if (blocked) {
@@ -198,10 +242,11 @@ export class AppRegistry {
    * overlay is keyed by the manifest's own id. An invalid overlay throws: the app is refused
    * like an invalid manifest, never loaded without the owner's revokes.
    */
-  private parseManifest(manifestPath: string): AppManifest {
+  private parseManifest(manifestPath: string, scopeId: string): AppManifest {
     const raw = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
     const dir = this.opts.overlayAppsDir;
     const id = raw['id'];
+    if (typeof id === 'string') this.warnLegacyPermissions(raw, id, scopeId);
     const overlay = dir && typeof id === 'string' ? readManifestOverlay(dir, id) : null;
     return AppManifestSchema.parse(applyManifestOverlay(raw, overlay), ZOD3);
   }
@@ -215,6 +260,7 @@ export class AppRegistry {
 
     // Winner was removed — try to unmask the next-best entry from lower scopes.
     this.manifests.delete(appId);
+    this.loadedSig.delete(manifestPath);
     const lowerScope = this.findLowerScopeEntry(appId, scope.priority);
     if (lowerScope) {
       this.manifests.set(appId, lowerScope);
@@ -237,7 +283,10 @@ export class AppRegistry {
       const manifestPath = join(scope.appsDir, appId, 'app.manifest.json');
       if (!existsSync(manifestPath)) continue;
       try {
-        const base = this.parseManifest(manifestPath);
+        const sig = this.manifestSig(manifestPath);
+        const base = this.parseManifest(manifestPath, scope.id);
+        if (systemIdentityRefusal(base, scope.id)) continue; // never loaded from this scope (D117 R4)
+        if (sig) this.loadedSig.set(manifestPath, sig);
         return this.guarded({ ...base, scopeId: scope.id, appDir: join(scope.appsDir, base.id) });
       } catch { /* skip corrupt */ }
     }
@@ -263,26 +312,45 @@ export class AppRegistry {
    */
   public reloadFromDisk(appId: string): void {
     // Re-scan all scope dirs for this appId and re-apply priority merge.
-    this.manifests.delete(appId);
-    const candidates: ScopedManifest[] = [];
+    const candidates: Array<{ m: ScopedManifest; path: string; sig: string | null; scope: ScopeDefinition }> = [];
+    let unreadable = -1; // the highest priority whose manifest exists but does not parse
+    let refused = -1;    // the same for an invalid settings overlay: that fails closed
     for (const scope of this.scopes) {
-      const manifestPath = join(scope.appsDir, appId, 'app.manifest.json');
-      if (!existsSync(manifestPath)) continue;
+      const path = join(scope.appsDir, appId, 'app.manifest.json');
+      if (!existsSync(path)) continue;
+      const sig = this.manifestSig(path);
       try {
-        const base = this.parseManifest(manifestPath);
-        candidates.push({ ...base, scopeId: scope.id, appDir: join(scope.appsDir, base.id) });
-      } catch { /* skip */ }
+        const base = this.parseManifest(path, scope.id);
+        // D117 R4: the same refusal as a watched load; a lower scope's copy stays the one that counts.
+        const denied = systemIdentityRefusal(base, scope.id);
+        if (denied) { console.error(`[AppRegistry] ${path}: ${denied.error}: ${denied.message}`); continue; }
+        candidates.push({ m: { ...base, scopeId: scope.id, appDir: join(scope.appsDir, base.id) }, path, sig, scope });
+      } catch (err) {
+        if (err instanceof ManifestOverlayError) refused = Math.max(refused, scope.priority);
+        else unreadable = Math.max(unreadable, scope.priority);
+        console.error(`[AppRegistry] Invalid manifest at ${path}:`, err);
+      }
     }
-    if (candidates.length === 0) { this.unwatchApp(appId); return; }
     // Pick the highest-priority candidate.
-    const winner = candidates.sort((a, b) => this.scopePriority(b.scopeId) - this.scopePriority(a.scopeId))[0]!;
-    this.manifests.set(appId, this.guarded(winner));
-    const scope = this.scopes.find((s) => s.id === winner.scopeId);
-    if (scope) {
-      const sig = this.manifestSig(join(scope.appsDir, appId, 'app.manifest.json'));
-      if (sig) this.loadedSig.set(join(scope.appsDir, appId, 'app.manifest.json'), sig);
-      this.rearmApp(appId, scope);
+    const winner = candidates.sort((a, b) => b.scope.priority - a.scope.priority)[0];
+    const existing = this.manifests.get(appId);
+    const existingPriority = existing ? this.scopePriority(existing.scopeId) : -1;
+    if (existing && unreadable === existingPriority && refused < 0 && (!winner || unreadable > winner.scope.priority)) {
+      // A manifest caught mid-edit (or broken) keeps the app as it was: dropping it,
+      // or falling back to a lower scope's copy, would change a running app until
+      // the next good read. Its signature is taken, so it is retried once it changes.
+      const path = join(existing.appDir, 'app.manifest.json');
+      const sig = this.manifestSig(path);
+      if (sig) this.loadedSig.set(path, sig);
+      return;
     }
+    this.manifests.delete(appId);
+    if (existing) this.loadedSig.delete(join(existing.appDir, 'app.manifest.json'));
+    // No usable manifest in any scope (gone, refused, or an invalid overlay): unregistered.
+    if (!winner) { this.unwatchApp(appId); return; }
+    this.manifests.set(appId, this.guarded(winner.m));
+    if (winner.sig) this.loadedSig.set(winner.path, winner.sig);
+    this.rearmApp(appId, winner.scope);
   }
 
   getAll(): ScopedManifest[] {
@@ -318,7 +386,7 @@ export class AppRegistry {
   revokedPermissions(id: string): string[] {
     const dir = this.opts.overlayAppsDir;
     if (!dir) return [];
-    return [...(readManifestOverlay(dir, id)?.permissions?.remove ?? [])];
+    return (readManifestOverlay(dir, id)?.permissions?.remove ?? []).map(canonicalPermissionName);
   }
 
   /**
@@ -330,8 +398,9 @@ export class AppRegistry {
     if (!dir) return false;
     const overlay = readManifestOverlay(dir, id);
     const ops = overlay?.permissions;
-    if (!overlay || !ops?.remove.includes(permission)) return false;
-    writeManifestOverlay(dir, id, { ...overlay, permissions: { add: ops.add, remove: ops.remove.filter((p) => p !== permission) } });
+    const wanted = canonicalPermissionName(permission);
+    if (!overlay || !ops?.remove.some((p) => canonicalPermissionName(p) === wanted)) return false;
+    writeManifestOverlay(dir, id, { ...overlay, permissions: { add: ops.add, remove: ops.remove.filter((p) => canonicalPermissionName(p) !== wanted) } });
     return true;
   }
 

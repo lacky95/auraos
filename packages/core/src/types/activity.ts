@@ -106,7 +106,7 @@ export interface AppActivity {
    * How the shell shows this activity. 'window' (default) = a slot in a
    * workspace layout. 'flight' = a free-flight activity: floats above every
    * workspace in the shell's flight layer, is never a workspace member, and
-   * can perch on a screen edge as a tab. Needs `system.overlay`.
+   * can perch on a screen edge as a tab. Needs `shell.flight` (owner-granted).
    */
   presentation?: 'window' | 'flight';
   /** Geometry + tab state while `presentation === 'flight'`. */

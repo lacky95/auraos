@@ -17,6 +17,7 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { AppManifest } from '../types/manifest.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import type { AuthServices } from '../auth/services.js';
+import { FLIGHT_PERMISSION } from '../auth/index.js';
 import type { ExecutionMigrationRow } from '../security/installationSeal.js';
 import type { AppInstallation, AppSourceFingerprint } from '../app-hosts/contracts.js';
 import type { AppHostServices } from '../app-hosts/services.js';
@@ -324,6 +325,51 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
     }
   }
 
+  /**
+   * Owner 2026-12-23, in kernel init after the grant installation migration:
+   * `system.overlay` was declared but never checked; `shell.flight` replaces
+   * it and only counts once the owner grants it. Every app installed now that
+   * requests it (either name: the manifest schema reads the old one as the
+   * new one) gets the grant once, pinned to its installation, audited
+   * `grant.migrated`, so the flights that work today keep working. Later
+   * installs ask the owner. Stored grants of the old name were renamed by
+   * GrantStore `migrateLegacy` (auth services). Idempotent (GrantStore
+   * `grantOnce`); never fatal: until it ran, those apps open no flight, and
+   * the next boot retries. Waits for the App Host migration (installations).
+   */
+  async migrateFlightGrants(): Promise<void> {
+    if (!this.appHostsReady) {
+      console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration waits for the App Host migration: apps that request it open no flight until it ran`);
+      return;
+    }
+    try {
+      const auth = this.opts.auth();
+      const apps: Array<{ appId: string; appScope: string; installationId: string }> = [];
+      for (const m of this.registry.getAll()) {
+        if (!m.permissions.includes(FLIGHT_PERMISSION)) continue;
+        const appScope = this.registry.getScopeId(m.id) ?? m.scopeId;
+        const installationId = await this.installationIdOf(m.id, appScope);
+        if (!installationId) {
+          // Nothing to pin a grant to (S1): this app asks the owner like a later install.
+          console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration: ${m.id} has no installation in scope ${appScope}; the owner grants it later`);
+          continue;
+        }
+        apps.push({ appId: m.id, appScope: String(appScope), installationId });
+      }
+      const r = await auth.grants.grantOnce('shell.flight-2026-12-23', FLIGHT_PERMISSION, apps);
+      for (const g of r.granted) {
+        const message = `granted ${FLIGHT_PERMISSION} to ${g.appId} (it requested flights when they became a grant), pinned to installation ${g.installationId}`;
+        console.log(`[AppManager] ${message}`);
+        await auth.audit.record({
+          by: { kind: 'system' }, action: 'grant.migrated', target: `app:${g.appId}`,
+          detail: { subject: `app:${g.appId}`, permission: FLIGHT_PERMISSION, appScope: g.appScope, installationId: g.installationId, message },
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration failed: ${(err as Error).message}`);
+    }
+  }
+
   // ─── Enable state (`os:app-enabled`) ─────────────────────────────────────
 
   isEnabled(appId: string): boolean {
@@ -506,6 +552,17 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
   reloadManifest(appId: string): void {
     this.registry.reloadFromDisk(appId);
     this.refreshProjections();
+  }
+
+  /** Re-reads every registered manifest whose file changed since it was read (AppRegistry.changedOnDisk). */
+  resyncManifests(): string[] {
+    const changed = this.registry.changedOnDisk();
+    for (const appId of changed) {
+      console.log(`[AppManager] ${appId}: app.manifest.json changed on disk, re-reading it`);
+      this.registry.reloadFromDisk(appId);
+    }
+    if (changed.length) this.refreshProjections();
+    return changed;
   }
 
   /**

@@ -70,10 +70,11 @@ import type { InstallOrigin } from '../nexus/RegistryAuth.js';
 import type { PullCredential } from '../nexus/types.js';
 import { payloadHash } from '../approvals/state.js';
 import {
-  appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,
+  appGrantCounts, canonicalPermission, contextReadPermission, credentialReadPermission, FLIGHT_PERMISSION, HOME_PRIVATE_PERMISSION_RE, isPrivilegedPermission, userScope,
 } from '../auth/GrantStore.js';
 import { ownerUserId } from '../auth/owner.js';
-import { OS_SCOPE } from '../auth/types.js';
+import { OS_SCOPE, type AppGrantBinding } from '../auth/types.js';
+import type { PermissionManager } from '../permissions/index.js';
 import { toolBinaryName, toolsGrant } from '../capabilities/tool-allowlist.js';
 import { CredentialVault } from '../context/CredentialVault.js';
 import { resolveSecurityOptions, securityPolicyValue } from '../security/options.js';
@@ -827,6 +828,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
   });
   // D7: the restart orchestration (moved from the shell's lib/appRestart.ts): over the facade, as the shell called it.
   const restart = createInstanceRestart({
+    reloadManifest: (appId) => mgr().reloadManifest(appId),
     getManifest: (appId) => mgr().getManifest(appId),
     getInstancesByApp: (appId) => mgr().getInstancesByApp(appId),
     stop: (id, o) => mgr().stop(id, o),
@@ -927,6 +929,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
   flight = opts.flight ? opts.flight({
     activities: activities.flightPort,
     catalog: { getManifest: (appId) => mgr().registry.getById(appId) },
+    grants: { mayFly: flightPermission({ permissions: lifecycle.permissions, grants: () => auth().grants, binding: (appId) => mgr().appGrantBinding(appId) }) },
   }) : NO_FLIGHT;
   // D3: previews and the supervisor.
   const lookup = {
@@ -973,6 +976,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
       getManifests: () => catalog.getManifests(),
       getManifest: (appId) => catalog.getManifest(appId),
       isEnabled: (appId) => mgr().isEnabled(appId),
+      resyncManifests: () => catalog.resyncManifests(),
     },
     previews: { reapIdlePreviews: () => mgr().reapIdlePreviews() },
     get setup() { return setup; },
@@ -1050,6 +1054,27 @@ export function contextMigrationStep(deps: {
       }
     } catch (err) {
       console.warn(`[AppManager] context migration failed: ${(err as Error).message}`);
+    }
+  };
+}
+
+/**
+ * Whether an app holds `shell.flight` (owner, 2026-12-23; FlightPorts.grants): it requests it in its
+ * manifest (PermissionManager, ENFORCED) AND the owner granted it to this installation (GrantStore, as
+ * the Authorizer decides a privileged permission). Declaring it alone opens nothing.
+ */
+export function flightPermission(deps: {
+  permissions: Pick<PermissionManager, 'hasPermission'>;
+  grants: () => Pick<AuthServices['grants'], 'get'>;
+  binding: (appId: string) => Promise<AppGrantBinding>;
+}): (appId: string) => Promise<boolean> {
+  return async (appId) => {
+    if (!deps.permissions.hasPermission(appId, FLIGHT_PERMISSION)) return false;
+    try {
+      return appGrantCounts(await deps.grants().get({ kind: 'app', id: appId }, FLIGHT_PERMISSION), await deps.binding(appId));
+    } catch (err) {
+      console.warn(`[AppManager] ${appId}: the ${FLIGHT_PERMISSION} grant could not be read (${(err as Error).message}): no flight`);
+      return false;
     }
   };
 }

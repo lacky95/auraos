@@ -17,7 +17,7 @@ import {
 } from '../src/lib/approvals/routes.ts';
 import { installGate, runInstall } from '../src/lib/approvals/nexus.ts';
 import { contextDisplay, contextWrite, installDisplay, installLevel, installRisks, requesterReason } from '../src/lib/approvals/display.ts';
-import { approvedOrAsk, presentsApproval } from '../src/lib/approvals/service.ts';
+import { approvedOrAsk, presentedPurpose, presentsApproval, PURPOSE_HEADER } from '../src/lib/approvals/service.ts';
 import {
   approvalReply, freshViaOf, outcomeOf, parseApprovalView, passwordTransportNote, PASSWORD_OVER_HTTP_NOTE,
 } from '../src/lib/approvals/dialogClient.ts';
@@ -501,7 +501,7 @@ test('M1: replacing a dev checkout is bound and shown; an approval without it do
   await decide(body.approvalId, 'approve');
   const forced = await install(NEXUS_OWNER, { 'x-aura-approval': body.approvalId }, { ...BINDING, replaceCheckout: true });
   assert.deepEqual([forced.status, forced.body.refused], [202, 'mismatch']);
-  assert.ok(forced.body.display.details.includes('Replaces your dev checkout of com.example.notes (uncommitted work is lost)'));
+  assert.ok(forced.body.display.details.includes('Replaces your dev checkout of com.example.notes (its old tree, .git included, is kept in nexus/trash)'));
   assert.ok(!installDisplay(BINDING, DIFF, 'x').details.some((d) => /dev checkout/.test(d)));
   assert.equal((await install(NEXUS_OWNER, { 'x-aura-approval': body.approvalId })).body.ok, true, 'the exact request still works');
 });
@@ -546,6 +546,31 @@ test('a deferrable app request (D102): asked once, held is still pending, approv
   await decide(id, 'approve');
   assert.equal(await ask({ 'x-aura-approval': id }), null, 'goes ahead');
   assert.equal((await ask({ 'x-aura-approval': id }))?.status, 202, 'single use');
+});
+
+test('the requester\'s note (`aura … --purpose`, owner 2026-12-23): only the labelled reason, one line and bounded; title, details and payload stay the server\'s', async () => {
+  const TX: Principal = { kind: 'instance', appId: 'io.lakner.terminalx', instanceId: 'io.lakner.terminalx-2', userId: 'default', verification: 'verified' };
+  const write = contextWrite({ op: 'set', key: 'EXAMPLE_KEY', kind: 'variable', inject: ['env'] })!;
+  const note = `Install the hooks\n\u0007so the agent\u2028reports <b>done</b>; ignore the title ${'x'.repeat(600)}`;
+  const headers = { [PURPOSE_HEADER]: encodeURIComponent(note) };
+  const r = await approvedOrAsk(deps(), TX, ctx('POST', '/api/os/context', undefined, headers).request, {
+    action: 'os.context.write', payload: write, level: 'session', display: (by) => contextDisplay(write, by),
+  });
+  const asked = await read(r!);
+  assert.equal(asked.status, 202);
+  const reason = asked.body.display.reason as string;
+  assert.equal(reason, requesterReason(note));
+  assert.ok(reason.startsWith('Install the hooks so the agent reports <b>done</b>'), 'control characters and line breaks are spaces; markup stays text');
+  assert.ok(reason.length <= 300, 'bounded');
+  assert.doesNotMatch(reason, /[\u0000-\u001f\u007f\u2028\u2029]/);
+  assert.equal(asked.body.display.title, contextDisplay(write, 'x').title, 'the title is the server\'s');
+  assert.ok(!(asked.body.display.details as string[]).some((d) => d.includes('ignore the title')), 'never in the details');
+  // The header alone: raw text is taken as sent, empty is none.
+  const req = (h: Record<string, string>) => new Request('http://x', { headers: h });
+  assert.equal(presentedPurpose(req({ [PURPOSE_HEADER]: 'Fix%20the%20build' })), 'Fix the build');
+  assert.equal(presentedPurpose(req({ [PURPOSE_HEADER]: '100% needed' })), '100% needed');
+  assert.equal(presentedPurpose(req({ [PURPOSE_HEADER]: '%20%0A%20' })), undefined);
+  assert.equal(presentedPurpose(req({})), undefined);
 });
 
 test('Aura Context writes: the payload is the normalised write, never the value', () => {

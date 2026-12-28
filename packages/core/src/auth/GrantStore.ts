@@ -46,6 +46,7 @@ import {
   HOME_INHERIT_SIDECAR_PERMISSION_RE, CONTEXT_KEY_GRANT_PERMISSION_RE, INTERFACE_USE_PERMISSION_RE, isPrivilegedPermission,
 } from './privileged.js';
 import { isProtectedContextKey } from '../security/contracts.js';
+import { LEGACY_MANIFEST_PERMISSIONS } from '../types/manifest.js';
 import {
   OS_SCOPE, type AppGrantBinding, type ChangeAttribution, type GrantScope, type LegacyAdminAttribution, type GrantSubject, type GrantSubjectKind,
 } from './types.js';
@@ -74,9 +75,12 @@ export {
  * Deprecated permission names → their current name. Accepted by grant /
  * revoke / get (and the Authorizer for manifest permissions[]) so nothing
  * breaks mid-migration; `migrateLegacy()` rewrites stored grants once.
+ * The renamed manifest permissions (`system.overlay` → `shell.flight`, owner
+ * 2026-12-23) come from their one table in types/manifest.ts.
  */
 export const LEGACY_PERMISSION_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   'notifications.desktopModal': 'notifications.systemModal',
+  ...LEGACY_MANIFEST_PERMISSIONS,
 });
 /**
  * Retired permission names: the feature they granted is gone, so a stored
@@ -93,6 +97,10 @@ export function canonicalPermission(p: string): string {
 export const NOTIFICATIONS_READ_PERMISSION = 'notifications.read';
 export const TERMINAL_EMBED_PERMISSION = 'terminal.embed';
 export const TERMINAL_SESSIONS_LIST_PERMISSION = 'terminal.sessions.list';
+/** Opening a flight (owner, 2026-12-23): requested in the manifest AND granted by the owner. */
+export const FLIGHT_PERMISSION = 'shell.flight';
+/** Drawing overlays through the shell (owner, 2026-12-23): requested in the manifest AND granted by the owner. Same name as presentation/overlays.ts OVERLAYS_PERMISSION. */
+export const OVERLAYS_GRANT_PERMISSION = 'shell.overlays';
 export type PrivilegedPermission = typeof PRIVILEGED_PERMISSIONS[number];
 /** What GrantStore accepts. Deliberately not "any permission": no generic bypass. */
 export const GRANTABLE_PERMISSIONS: readonly string[] = [...PRIVILEGED_PERMISSIONS, ...APP_ACCESS_PERMISSIONS];
@@ -305,6 +313,8 @@ export interface ContextKeyUse {
   keys: Record<string, string>;
 }
 export const CONTEXT_KEY_USE_KEY = 'grant:context-key-use';
+/** HASH: one-time grant migrations that ran (`grantOnce`), marker → JSON `{ at, granted }`. */
+export const GRANT_MIGRATIONS_KEY = 'grant:migrations';
 
 export interface PermissionsChangedEvent {
   subjectKind: GrantSubjectKind;
@@ -807,8 +817,8 @@ export class GrantStore {
 
   /**
    * One-time migration (idempotent): stored grants of a deprecated permission
-   * name (`notifications.desktopModal`) become the current name
-   * (`notifications.systemModal`) — same subject, scope, appScope pinning,
+   * name (`notifications.desktopModal`, `system.overlay`) become the current
+   * name (`notifications.systemModal`, `shell.flight`): same subject, scope, appScope pinning,
    * attribution and grant time; stored grants of a retired permission
    * (`RETIRED_PERMISSIONS`) are removed (`to: null`). Returns what was
    * migrated (for the audit). No `permissions:changed` event: the effective
@@ -839,6 +849,34 @@ export class GrantStore {
       }
     }
     return out;
+  }
+
+  /**
+   * One-time continuity grant (idempotent): `permission` for each listed app
+   * installation, once per `marker` (`grant:migrations`). Used when a
+   * permission that apps only declared becomes one the owner grants (owner,
+   * 2026-12-23: `shell.flight`): the installations that declared it at that
+   * moment keep it, any later one asks the owner. An app grant that already
+   * exists is left as it is. The marker is written after the grants, so a
+   * failed run is retried at the next boot. Returns whether it ran and what
+   * it granted (for the audit).
+   */
+  async grantOnce(
+    marker: string, permission: string,
+    apps: ReadonlyArray<{ appId: string; appScope: string; installationId: string }>,
+  ): Promise<{ ran: boolean; granted: Array<{ appId: string; appScope: string; installationId: string }> }> {
+    const r = this.redis();
+    if (await r.hexists(GRANT_MIGRATIONS_KEY, marker)) return { ran: false, granted: [] };
+    const granted: Array<{ appId: string; appScope: string; installationId: string }> = [];
+    for (const a of apps) {
+      if (await this.get({ kind: 'app', id: a.appId }, permission)) continue;
+      await this.grant({ kind: 'app', id: a.appId }, permission, {
+        by: { kind: 'system' }, appScope: a.appScope, installationId: a.installationId,
+      });
+      granted.push({ ...a });
+    }
+    await r.hset(GRANT_MIGRATIONS_KEY, marker, JSON.stringify({ at: this.now(), permission, granted: granted.map((g) => g.appId) }));
+    return { ran: true, granted };
   }
 
   /**

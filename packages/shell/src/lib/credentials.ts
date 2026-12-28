@@ -26,7 +26,7 @@ import type { ResolvedPrincipal } from './access/identify.ts';
 import { liveSetupService } from './setup/service.ts';
 import { credentialAsk, credentialDisplay, credentialReadDisplay, requesterReason, type CredentialAsk, type CredentialRead } from './approvals/display.ts';
 import {
-  actionGate, consumeApproval, json, liveApprovalDeps, presentedApproval, refusal, requestApproval, requesterSummary,
+  actionGate, consumeApproval, json, liveApprovalDeps, presentedApproval, presentedPurpose, refusal, requestApproval, requesterSummary,
   requesterView, type ApprovalServiceDeps,
 } from './approvals/service.ts';
 
@@ -221,7 +221,7 @@ export async function readCredential(request: Request, handle: string | undefine
       return json({ error: 'no-installation', message: `${p.appId} has no installation record: a read grant is given to one installation of it.` }, 409);
     }
     const read: CredentialRead = { name: held.name, app: p.appId };
-    const gate = actionGate(deps, p, { approvalId: presentedApproval(request) });
+    const gate = actionGate(deps, p, { approvalId: presentedApproval(request), purpose: presentedPurpose(request) });
     if (!(await gate.allows('credential.read', read))) {
       const appName = deps.appName(p.appId) ?? p.appId;
       return gate.needsApproval({

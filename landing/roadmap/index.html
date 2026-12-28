@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="The AuraOS roadmap: phases, tracks and how they depend on each other.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#04080a">
+
+<title>AuraOS Roadmap</title>
+<link rel="preconnect" href="https://auraos-roadmap.lukas-lakner95.chatgpt.site">
+<!-- landing:head (sync-nav.mjs: favicon, nav.css and nav.js inlined) -->
+<link rel="icon" type="image/png" sizes="32x32" href="../assets/favicon.png?v=94ab2d8c">
+<style>
+/* The status bar every landing page shares (index.html, docs/, roadmap/, store/).
+   The markup comes from sync-nav.mjs, the menu behaviour from nav.js. This file
+   is the source only: sync-nav.mjs inlines it into every page, which never
+   loads it, so the pages work when only the HTML is deployed.
+
+   It mirrors the AuraOS shell's own status bar (StatusBar.astro): 28px tall,
+   surface ground, mono face at --aura-font-size-sm with .08em tracking, the
+   AURA/OS wordmark verbatim. Its tokens are its own, so it looks the same
+   whatever the page around it defines. */
+
+.statusbar {
+  --nb-surface:#0a1014; --nb-primary:#00aaff; --nb-human:#ffd166; --nb-dim:#557788;
+  --nb-border:rgba(0,170,255,.20); --nb-border-2:rgba(0,170,255,.42);
+  --nb-glow:0 0 4px #00aaff, 0 0 10px rgba(0,170,255,.22);
+  --nb-glow-text:0 0 4px #00aaff, 0 0 8px rgba(0,170,255,.18);
+  position:sticky; top:0; z-index:10; flex:none;
+  border-bottom:1px solid var(--nb-border); background:var(--nb-surface);
+  font-family:"Courier New","Courier",monospace; font-size:.75rem; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--nb-dim);
+}
+.statusbar .in { max-width:980px; margin:0 auto; height:28px; padding:0 28px;
+  display:flex; align-items:center; gap:12px; }
+
+/* AURA in primary + glow, OS dimmed */
+.os-name { color:var(--nb-primary); font-weight:bold; text-shadow:var(--nb-glow-text);
+  white-space:nowrap; user-select:none; flex-shrink:0; text-decoration:none; }
+.os-ver { color:var(--nb-dim); }
+/* the page you are on, next to the wordmark: phones only */
+.bar-here { display:none; color:var(--nb-primary); white-space:nowrap; }
+
+.bar-nav { margin-left:auto; display:flex; align-items:center; }
+.bar-links { list-style:none; margin:0; padding:0; display:flex; align-items:center; gap:10px; }
+.bar-links li { display:flex; align-items:center; gap:10px; }
+/* U+00B7 middle dot, centred on the row rather than sitting on the baseline */
+.bar-links li + li::before, .bar-end::before {
+  content:"\00B7"; color:var(--nb-primary); text-shadow:var(--nb-glow); user-select:none;
+  display:inline-flex; align-items:center; line-height:1; font-size:1.7em; }
+.bar-links .m-only { display:none; }
+.bar-link { color:var(--nb-dim); text-decoration:none; white-space:nowrap;
+  transition:color .18s ease, text-shadow .18s ease; }
+.bar-link:hover, .bar-link[aria-current="page"] { color:var(--nb-primary); text-shadow:var(--nb-glow-text); }
+
+.bar-end { display:flex; align-items:center; gap:10px; }
+.chip { border:1px solid rgba(255,209,102,.4); color:var(--nb-human); padding:2px 8px; font-size:.6rem;
+  letter-spacing:.16em; text-decoration:none; white-space:nowrap;
+  transition:border-color .18s ease, box-shadow .18s ease; }
+.chip:hover { border-color:var(--nb-human); box-shadow:0 0 10px rgba(255,209,102,.28); }
+/* amber, matching the PRE-ALPHA chip */
+.icon-btn { display:inline-flex; align-items:center; justify-content:center; color:var(--nb-human);
+  transition:filter .18s ease, transform .18s ease; }
+.icon-btn svg { display:block; }
+.icon-btn:hover { filter:drop-shadow(0 0 6px rgba(255,209,102,.65)); transform:translateY(-1px); }
+
+.menu-btn { display:none; }
+
+.statusbar a:focus-visible, .menu-btn:focus-visible { outline:2px solid var(--nb-primary); outline-offset:3px; }
+.statusbar .chip:focus-visible, .statusbar .icon-btn:focus-visible { outline-color:var(--nb-human); }
+
+/* ── phones ────────────────────────────────────────────────────────────────
+   A 44px bar (a full touch target): wordmark, the current page, Menu. Every
+   link moves into the menu, GitHub and the license included. */
+@media (max-width:720px) {
+  .statusbar .in { height:44px; padding:0 16px; gap:10px; }
+  .bar-here { display:inline; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+  .bar-here::before { content:"/ "; color:var(--nb-dim); }
+  .bar-end, html .statusbar .bar-links li.d-only { display:none; }
+
+  /* without JS (no data-nav-js) the links simply wrap under the wordmark */
+  html:not([data-nav-js]) .statusbar .in { height:auto; min-height:44px; padding:8px 16px; flex-wrap:wrap; }
+  html:not([data-nav-js]) .bar-nav { margin-left:0; flex-basis:100%; }
+  html:not([data-nav-js]) .bar-links { flex-wrap:wrap; gap:6px 10px; }
+  html:not([data-nav-js]) .bar-links .m-only { display:flex; }
+
+  html[data-nav-js] .menu-btn {
+    display:inline-flex; align-items:center; gap:8px; height:44px; margin-right:-10px; padding:0 10px;
+    background:none; border:0; color:var(--nb-primary); cursor:pointer;
+    font:inherit; letter-spacing:inherit; text-transform:inherit; }
+  .menu-btn svg { display:block; }
+  .menu-btn .ico-close { display:none; }
+  .menu-btn[aria-expanded="true"] .ico-open { display:none; }
+  .menu-btn[aria-expanded="true"] .ico-close { display:block; }
+
+  html[data-nav-js] .bar-links {
+    position:absolute; top:100%; left:0; right:0; display:none;
+    flex-direction:column; align-items:stretch; gap:0; padding:6px 0 10px;
+    background:var(--nb-surface); border-bottom:1px solid var(--nb-border-2);
+    box-shadow:0 18px 32px rgba(0,0,0,.55);
+    max-height:calc(100vh - 44px); max-height:calc(100dvh - 44px); overflow-y:auto; }
+  html[data-nav-js] .statusbar[data-open] .bar-links { display:flex; }
+  html[data-nav-js] .bar-links li { display:block; }
+  html[data-nav-js] .bar-links li::before { content:none; }
+  html[data-nav-js] .bar-links .m-only { display:block; }
+  html[data-nav-js] .bar-links .m-first { margin-top:6px; padding-top:6px; border-top:1px solid var(--nb-border); }
+  html[data-nav-js] .bar-link { display:flex; align-items:center; min-height:44px; padding:0 16px 0 14px;
+    border-left:2px solid transparent; font-size:.85rem; }
+  html[data-nav-js] .bar-link[aria-current="page"] { border-left-color:var(--nb-primary); background:rgba(0,170,255,.06); }
+  html[data-nav-js] .bar-link:focus-visible { outline-offset:-2px; }
+}
+</style>
+<script>
+/* The phone menu of the shared status bar (nav.css, sync-nav.mjs). The source
+   only: sync-nav.mjs inlines it into every page's <head>. Running there, before
+   the bar renders, it marks the page as having JS, so the menu is collapsed
+   from the first paint. Without JS the links wrap under the wordmark instead. */
+(function () {
+  document.documentElement.setAttribute("data-nav-js", "");
+
+  function init() {
+    var bar = document.querySelector("[data-nav]");
+    if (!bar) return;
+    var btn = bar.querySelector("[data-nav-toggle]");
+    var list = bar.querySelector("[data-nav-menu]");
+    var phone = window.matchMedia("(max-width:720px)");
+
+    function isOpen() { return btn.getAttribute("aria-expanded") === "true"; }
+    function set(open) {
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) bar.setAttribute("data-open", ""); else bar.removeAttribute("data-open");
+    }
+
+    btn.addEventListener("click", function () { set(!isOpen()); });
+    list.addEventListener("click", function (e) { if (e.target.closest("a")) set(false); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && isOpen()) { set(false); btn.focus(); }
+    });
+    document.addEventListener("click", function (e) { if (isOpen() && !bar.contains(e.target)) set(false); });
+    bar.addEventListener("focusout", function (e) {
+      if (e.relatedTarget && !bar.contains(e.relatedTarget)) set(false);
+    });
+    /* a click into a framed site never reaches this document; the window blurs */
+    window.addEventListener("blur", function () { set(false); });
+    var wide = function (e) { if (!e.matches) set(false); };
+    if (phone.addEventListener) phone.addEventListener("change", wide); else phone.addListener(wide);
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
+})();
+</script>
+<!-- /landing:head -->
+<style>
+  /* The shared status bar (../nav.css) on top; below it the published site
+     fills the rest of the viewport in a frame. The ground is that site's own
+     #04080a, so nothing white shows while the frame loads. */
+  :root { --bg:#04080a; --text:#ccecff; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; background:var(--bg); }
+  body { margin:0; color:var(--text); display:flex; flex-direction:column; overflow:hidden; }
+
+  /* the frame: every pixel under the bar */
+  .frame { flex:1 1 auto; min-height:0; display:block; width:100%; border:0; background:var(--bg);
+    transition:opacity .2s ease; }
+  /* A framed site that draws a status bar of its own (roadmap, store) slides
+     up under ours, so one bar shows. 29px is its height: 28px plus the border. */
+  .frame.tucked { margin-top:-29px; }
+  /* With JS on, the frame stays invisible until it has painted its first page. */
+  [data-frame="loading"] .frame { opacity:0; }
+  @media (prefers-reduced-motion:reduce) { .frame { transition:none; } }
+</style>
+<script>document.documentElement.setAttribute("data-frame", "loading");</script>
+</head>
+<body>
+
+<header class="statusbar" data-nav>
+  <div class="in">
+    <a class="os-name" href="../" aria-label="AuraOS home">AURA<span class="os-ver">OS</span></a>
+    <span class="bar-here" aria-hidden="true">Roadmap</span>
+    <nav class="bar-nav" aria-label="AuraOS">
+      <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-menu" data-nav-toggle>
+        <svg class="ico-open" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M1 3.5h14M1 8h14M1 12.5h14" stroke="currentColor" stroke-width="1.6"/></svg>
+        <svg class="ico-close" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6"/></svg>
+        <span>Menu</span>
+      </button>
+      <ul class="bar-links" id="site-menu" data-nav-menu>
+        <li><a class="bar-link" href="../">Start</a></li>
+        <li><a class="bar-link" href="../store/">Store</a></li>
+        <li><a class="bar-link" href="../docs/">Docs</a></li>
+        <li><a class="bar-link" href="../roadmap/" aria-current="page">Roadmap</a></li>
+        <li class="m-only m-first"><a class="bar-link" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener">GitHub &#8599;</a></li>
+        <li class="m-only"><a class="bar-link" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0 license &#8599;</a></li>
+        <li class="d-only"><a class="bar-link" href="https://github.com/lacky95/auraos/blob/main/LICENSE" target="_blank" rel="noopener">Apache 2.0</a></li>
+      </ul>
+    </nav>
+    <div class="bar-end">
+      <a class="chip" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub">Pre-alpha</a>
+      <a class="icon-btn" href="https://github.com/lacky95/auraos" target="_blank" rel="noopener" title="AuraOS on GitHub" aria-label="AuraOS on GitHub">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+      </a>
+    </div>
+  </div>
+</header>
+
+<iframe class="frame tucked" id="frame" title="AuraOS roadmap" src="https://auraos-roadmap.lukas-lakner95.chatgpt.site/"
+  referrerpolicy="strict-origin-when-cross-origin"></iframe>
+
+<script>
+  (function () {
+    var ORIGIN = "https://auraos-roadmap.lukas-lakner95.chatgpt.site";
+    var frame = document.getElementById("frame");
+    function show() { document.documentElement.removeAttribute("data-frame"); }
+    frame.addEventListener("load", show);
+    /* a slow or refused load still ends with the frame visible */
+    setTimeout(show, 6000);
+
+    /* Deep link: /roadmap/#/<path> opens that path of the framed
+       site. Only paths on its origin are accepted. */
+    var h = location.hash;
+    if (h.indexOf("#/") === 0) {
+      try {
+        var u = new URL(h.slice(1), ORIGIN);
+        if (u.origin === ORIGIN) frame.src = u.href;
+      } catch (e) { /* malformed: keep the start page */ }
+    }
+  })();
+</script>
+</body>
+</html>

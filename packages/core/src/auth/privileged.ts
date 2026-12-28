@@ -38,6 +38,13 @@ export const PRIVILEGED_PERMISSIONS = [
   // (delete and every destructive class: replace, truncate, a replacing move). Independent of
   // input, screen and embed. Destructive ops also need the owner's approval each time.
   'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
+  // Flights: floating windows above every workspace (owner, 2026-12-23). Was
+  // `system.overlay`, declared but never checked; apps that declared it at the
+  // rename keep it through the boot migration (catalog AppCatalog `migrateFlightGrants`).
+  'shell.flight',
+  // App overlays over the desktop (owner, 2026-12-23: the Shell Overlay API,
+  // shell lib/overlays/service.ts). No migration: the permission is new.
+  'shell.overlays',
 ] as const;
 
 /**

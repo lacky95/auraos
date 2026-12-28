@@ -73,6 +73,10 @@ function ownerGrantStep(appId: string, permission: string): string {
   }
   // The owner's Terminal grants (D25, 5.16) go by their full name (aura-cli notifPermission).
   if (permission.startsWith('terminal.')) return `the owner grants it: aura grant notif-perms ${appId} ${permission}`;
+  // Flights (owner, 2026-12-23) go by their full name too.
+  if (permission === 'shell.flight') return `the owner grants it: aura grant notif-perms ${appId} ${permission}`;
+  // App overlays (owner, 2026-12-23) as well.
+  if (permission === 'shell.overlays') return `the owner grants it: aura grant notif-perms ${appId} ${permission}`;
   return 'the owner grants it (a privileged permission)';
 }
 

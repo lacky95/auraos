@@ -139,8 +139,11 @@ export function runSession(req: SessionRequest, io: SessionIo = process_): Promi
       }
       // A detachable session: Ctrl-P Ctrl-Q detaches (the session stays); Ctrl-P and anything else go in as typed.
       let held = false;
-      const onData = (d: Buffer) => {
+      const onData = (typed: Buffer | string) => {
         if (ws.readyState !== WebSocket.OPEN) return;
+        // A string when someone set an encoding on stdin before us (the `aura jump`
+        // picker reads keys as utf8, and an encoding cannot be unset): send bytes.
+        const d = typeof typed === 'string' ? Buffer.from(typed, 'utf8') : typed;
         let out = d;
         if (sessionId && raw) {
           const keep: number[] = [];

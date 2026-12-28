@@ -53,6 +53,17 @@ const GHOST_OFFSET_PX = 4;
 const targets: WindowDropTarget[] = [];
 let policy: LayoutDragPolicy | null = null;
 let dragging = false;
+/** Re-resolves the target under the last pointer position (set while a drag runs). */
+let retrack: (() => void) | null = null;
+
+/**
+ * The drag's drop target, checked again under a pointer that stands still:
+ * chrome that scrolls under it during a drag (the workspace strip) calls this
+ * so the hover follows the content.
+ */
+export function retrackWindowDrag(): void {
+  retrack?.();
+}
 
 export function registerDropTarget(t: WindowDropTarget): () => void {
   targets.push(t);
@@ -122,10 +133,13 @@ function runGhostSession(ev: PointerEvent, src: DragSource, sourceEl: HTMLElemen
     bar.textContent = src.title;
     ghost.appendChild(bar);
     document.body.appendChild(ghost);
+    retrack = () => { if (lastMove) track(lastMove); };
     announceDrag(true);
   };
 
+  let lastMove: PointerEvent | null = null;
   const track = (e: PointerEvent) => {
+    lastMove = e;
     // The shell zooms via `body { transform: scale(...) }` plus margins, and a
     // transformed ancestor makes `position:fixed` relative to <body> in its
     // own (unscaled) units — so map viewport coords into body coords.
@@ -178,6 +192,8 @@ function runGhostSession(ev: PointerEvent, src: DragSource, sourceEl: HTMLElemen
     sourceEl.removeAttribute('data-drag-source');
     document.body.classList.remove('aura-window-dragging');
     dragging = false;
+    retrack = null;
+    lastMove = null;
     announceDrag(false);
     return hit;
   };

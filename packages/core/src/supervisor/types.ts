@@ -79,7 +79,11 @@ export interface SupervisorTickPort {
 
 export interface SupervisorPorts {
   lifecycle: Pick<InstanceLifecycle, 'start' | 'stop'> & InstanceLookupPort & Pick<InstancePoolPort, 'poolSize'> & InstanceLivenessPort & SupervisorSpawnPort & SupervisorTickPort;
-  catalog: { getManifests(): AppManifest[]; getManifest(appId: string): AppManifest | undefined; isEnabled(appId: string): boolean };
+  catalog: {
+    getManifests(): AppManifest[]; getManifest(appId: string): AppManifest | undefined; isEnabled(appId: string): boolean;
+    /** Re-read manifests edited outside the OS that the watchers missed; first in each tick. Absent: none (tests). */
+    resyncManifests?(): string[];
+  };
   previews: Pick<PreviewService, 'reapIdlePreviews'>;
   /** A4: the supervisor loops skip an app the gate last refused (`knownBlock`), instead of logging spawn errors. */
   setup: SetupBoundary | null;

@@ -7,7 +7,7 @@
  *    (core tests import them from their dist subpath, e.g. `../dist/app-manager/ProotRunner.js`).
  * Declared leaf subpaths (package.json `exports`, loadable without the kernel): `./theme`, `./keymap`,
  * `./setup-tickets`, `./system-identity`, `./logger`, `./host-rules`, `./relay-claim`, `./aura-channel`,
- * `./system-apps`, `./workload-env`, and the workers `./workers/ownership-apply`, `./workers/home-seed`.
+ * `./system-apps`, `./workload-env`, `./scaffold-config`, and the workers `./workers/ownership-apply`, `./workers/home-seed`.
  * A new subpath is a leaf file (no runtime import of a kernel module) added to that list first.
  */
 export * from './types/index.js';
@@ -60,7 +60,10 @@ export * from './nexus/index.js';
 export * from './logger.js';
 export * from './scopes/index.js';
 // AF1: what a scaffold payload may contain, and the unprivileged install of a new app.
-export { refusedScaffoldFiles, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS } from './scopes/scaffoldPayload.js';
+export { refusedScaffoldFiles, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS, type ScaffoldPayloadFile } from './scopes/scaffoldPayload.js';
+// Decision A (2026-12-23): the one app scaffold `aura dev new` and the launcher's wizard share.
+export * from './scopes/scaffoldConfig.js';
+export { buildScaffoldFiles, renderScaffoldManifest } from './scopes/scaffold.js';
 export { installAppDepsUnprivileged } from './app-manager/unprivilegedInstall.js';
 export * from './context/index.js';
 export {
@@ -197,3 +200,5 @@ export type { ManifestOverlay, OverlayEdit } from './catalog/manifestOverlay.js'
 export { writeCapabilityRegistryOverlay } from './capabilities/registryOverlay.js';
 export { OverlayMigrationError, applyOverlayMigration, overlayMigrationReport } from './release/overlayMigration.js';
 export type { OverlayMigrationOptions, OverlayMigrationResult } from './release/overlayMigration.js';
+// The Shell Overlay API contract (owner, 2026-12-23): schema, types and limits, data only.
+export * from './presentation/overlays.js';

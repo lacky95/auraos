@@ -190,7 +190,7 @@ entry + PID file in `/data/aura/state/services/<name>.pid`.
 | `AURA_USE_PROOT`        | `true` (in docker-compose)              | Whether `jump`/`exec` enter a PRoot or run raw      |
 | `AURA_REGISTRY_PATH`    | `/workspace/.aura/capabilities.yaml`    | Override the registry file location                 |
 | `AURA_STATE_PATH`       | `/data/aura/state/capabilities.json`    | Override the state file location                    |
-| `AURA_TEMPLATE_DIR`     | `…/aura-cli/src/templates/app`          | Override the `aura dev new` scaffold template       |
+| `AURA_TEMPLATE_DIR`     | `…/core/templates/app`                  | Override the `aura dev new` scaffold template       |
 
 ## Architecture Notes
 

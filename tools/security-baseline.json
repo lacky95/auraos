@@ -192,13 +192,6 @@
     },
     {
       "check": "patterns/html-sink",
-      "file": "packages/shell/src/components/shell/LauncherOverlay.astro",
-      "source": "ctxSubmenu.innerHTML = rows;",
-      "reason": "Proven safe (review fixes, 2026-11-25): Workspace rows: id and name through escapeAttr()/escapeHtml(); the slot is a number.",
-      "owner": "shell/Settings UI owner; keep while the line is unchanged"
-    },
-    {
-      "check": "patterns/html-sink",
       "file": "packages/shell/src/components/shell/ProcessManager.astro",
       "source": "list.innerHTML = `",
       "reason": "Proven safe (review fixes, 2026-11-25): emptyText and emptyHint are each one of three string constants.",
@@ -209,27 +202,6 @@
       "file": "packages/shell/src/components/shell/ProcessManager.astro",
       "source": "el.outerHTML = inspectBlock(inst);",
       "reason": "Proven safe (review fixes, 2026-11-25): inspectBlock() escapes every instance and sidecar field with escapeHtml(); numbers go through formatBytes()/formatCpu(); the DOM id is reduced to [A-Za-z0-9_-].",
-      "owner": "shell/Settings UI owner; keep while the line is unchanged"
-    },
-    {
-      "check": "patterns/html-sink",
-      "file": "packages/shell/src/components/shell/StatusBar.astro",
-      "source": "pillsEl.innerHTML = prev + numbered + next;",
-      "reason": "Proven safe (review fixes, 2026-11-25): Pills: workspace id and name through escapeAttr(); slot and member counts are numbers; chevrons are icon constants.",
-      "owner": "shell/Settings UI owner; keep while the line is unchanged"
-    },
-    {
-      "check": "patterns/html-sink",
-      "file": "packages/shell/src/components/shell/StatusBar.astro",
-      "source": "if (actionsEl) actionsEl.innerHTML = compact + add;",
-      "reason": "Proven safe (review fixes, 2026-11-25): Both buttons are constant markup with icon constants and a boolean `disabled`.",
-      "owner": "shell/Settings UI owner; keep while the line is unchanged"
-    },
-    {
-      "check": "patterns/html-sink",
-      "file": "packages/shell/src/components/shell/StatusBar.astro",
-      "source": "if (iconEl) iconEl.innerHTML = layoutIconSvg(icon);",
-      "reason": "Proven safe (review fixes, 2026-11-25): layoutIconSvg() admits only [a-z0-9-] icon names, else a constant.",
       "owner": "shell/Settings UI owner; keep while the line is unchanged"
     },
     {
@@ -335,6 +307,181 @@
       "file": "packages/shell/src/desktop-pages/index.astro",
       "source": "<div class=\"app-slot\" data-view-id={sl.viewId} data-instance-id={sl.instanceId} data-activity-id={sl.activityId} data-ssr=\"1\" style={sl.style} set:html={sl.html}></div>",
       "reason": "Proven safe (review fixes, 2026-11-25): sl.html is slotInnerHtml() (constant chrome) around iframeHtml(), which escapes the frame URL and title with escapeHtml().",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/dockBar.ts",
+      "source": "items.innerHTML = visible.map((id) => tileHtml(catalogApp(id)!, 'pinned')).join('') + more",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): tile, menu and drop-up markup: app names, ids and glyphs, instance ids and states go through esc(); counts are numbers; labels, icon names and actions are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/dockBar.ts",
+      "source": "menu.innerHTML = ctxBody(id, view);",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): tile, menu and drop-up markup: app names, ids and glyphs, instance ids and states go through esc(); counts are numbers; labels, icon names and actions are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/dockBar.ts",
+      "source": "ctx.innerHTML = ctxBody(id);",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): tile, menu and drop-up markup: app names, ids and glyphs, instance ids and states go through esc(); counts are numbers; labels, icon names and actions are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/dockBar.ts",
+      "source": "ctx.innerHTML = `<div class=\"dmm-body\">${section('Recent', 'history', recent, 'recent')}${section('Pinned', 'pin', pinned, 'pinned')}</div>`;",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): tile, menu and drop-up markup: app names, ids and glyphs, instance ids and states go through esc(); counts are numbers; labels, icon names and actions are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/dockBar.ts",
+      "source": "sub.innerHTML = ctxBody(id);",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): tile, menu and drop-up markup: app names, ids and glyphs, instance ids and states go through esc(); counts are numbers; labels, icon names and actions are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/dockBar.ts",
+      "source": "const fromHtml = (html: string) => { const t = document.createElement('div'); t.innerHTML = html; return t.firstElementChild as HTMLElement; };",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): tile, menu and drop-up markup: app names, ids and glyphs, instance ids and states go through esc(); counts are numbers; labels, icon names and actions are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/launcherPanel.ts",
+      "source": "tagRow.innerHTML = chip(null, 'All apps') + tags.map((t) => chip(t, t)).join('');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): app names, ids, glyphs, versions, descriptions, tags and workspace names go through esc(); counts are numbers; labels and icon names are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/launcherPanel.ts",
+      "source": "grid.innerHTML = newAppTile() + shown.map((a) => `<div class=\"lo-tile\" data-app-id=\"${esc(a.id)}\">",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): app names, ids, glyphs, versions, descriptions, tags and workspace names go through esc(); counts are numbers; labels and icon names are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/launcherPanel.ts",
+      "source": "ctx.innerHTML = `<div class=\"lo-ctx-head\">${head}</div><div class=\"lo-ctx-list\" role=\"menu\">${body}</div>${foot ? `<div class=\"lo-ctx-foot\">${foot}</div>` : ''}`;",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): app names, ids, glyphs, versions, descriptions, tags and workspace names go through esc(); counts are numbers; labels and icon names are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/launcherPanel.ts",
+      "source": "ctx.innerHTML = `<div class=\"lo-ctx-head\">${head}</div><div class=\"lo-ctx-list\" role=\"menu\">${body}</div>${foot ? `<div class=\"lo-ctx-foot\">${foot}</div>` : ''}`;",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): app names, ids, glyphs, versions, descriptions, tags and workspace names go through esc(); counts are numbers; labels and icon names are constants (icon() only reads the SSR template).",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.rail.innerHTML = list.map((s, i) => {",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.scope.innerHTML = cards(SCOPES, w.scope, 'scope');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.review.innerHTML = [",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.review.innerHTML = [",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.shape.innerHTML = cards(SHAPES, w.shape, 'shape');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.mode.innerHTML = cards(MODES, w.mode, 'mode');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.runtime.innerHTML = cards(runtimeCards(), w.runtime, 'runtime');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.srcmode.innerHTML = cards(SRC_MODES, w.srcMode, 'srcmode');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.tools.innerHTML = list === 'loading' ? '<p class=\"lw-hint\">Loading the tools…</p>'",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/newAppWizard.ts",
+      "source": "e.done.innerHTML = `<p class=\"lw-done-title\">${icon('check')}<span>${esc(name)} was created</span></p>`",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): typed values, runtime and tool names, descriptions and server notes go through esc(); shape, mode, scope and source mode are the wizard's own constants.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/presentation/overlays/layer.ts",
+      "source": "content.innerHTML = sanitizeOverlayHtml(html);",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): app HTML goes through sanitizeOverlayHtml() (allowlist, re-serialized from tokens, also run by the server on create and update) into a closed shadow root.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/workspaceBar.ts",
+      "source": "pillsEl.innerHTML = s.workspaces.map((w, i) => {",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): workspace ids and names and layout ids, names and descriptions go through esc(); slots and counts are numbers; layoutIconSvg() admits only plain icon names, else a constant.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/workspaceBar.ts",
+      "source": "listEl.innerHTML = s.workspaces.map((w, i) => {",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): workspace ids and names and layout ids, names and descriptions go through esc(); slots and counts are numbers; layoutIconSvg() admits only plain icon names, else a constant.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/workspaceBar.ts",
+      "source": "layoutSel.querySelector('.tb-select-icon')!.innerHTML = layoutIconSvg(meta?.icon ?? 'layout-grid');",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): workspace ids and names and layout ids, names and descriptions go through esc(); slots and counts are numbers; layoutIconSvg() admits only plain icon names, else a constant.",
+      "owner": "shell/Settings UI owner; keep while the line is unchanged"
+    },
+    {
+      "check": "patterns/html-sink",
+      "file": "packages/shell/src/lib/workspaceBar.ts",
+      "source": "layoutList.innerHTML = availableLayouts.map((l) => {",
+      "reason": "Proven safe (shell redesign merge, 2026-12-28): workspace ids and names and layout ids, names and descriptions go through esc(); slots and counts are numbers; layoutIconSvg() admits only plain icon names, else a constant.",
       "owner": "shell/Settings UI owner; keep while the line is unchanged"
     }
   ]

@@ -10,7 +10,7 @@ declare global {
      * Optional because it only exists once the installing script has run —
      * callers must use `window.auraLaunchApp?.(…)` rather than assume it.
      */
-    auraLaunchApp?: (appId: string, opts?: { workspaceId?: string }) => Promise<void> | void;
+    auraLaunchApp?: (appId: string, opts?: { workspaceId?: string; newInstance?: boolean }) => Promise<void> | void;
   }
   namespace App {
     interface Locals {

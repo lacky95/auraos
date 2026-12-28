@@ -722,13 +722,13 @@ export function registerVerbs(program: Command): void {
     .option('--include-secret', 'nperm read: secret notifications too')
     .option('--target <app>', 'perms apps.view: the app it may read (D104, app composition)')
     .option('--tools <names>', 'iface: the tools to ask for (default: all the provider lets apps use)')
-    .option('--purpose <text>', 'iface: why, shown to the owner as your words')
     .option('--future', 'ctx PREFIX_*: also keys created later (default: only the keys matching now, listed in the approval)')
     .option('--user <id>', 'ctx: the user whose instances get the keys (default: the owner)')
     .addHelpText('after', resourcesLine('grant') + examples([
       'aura grant perms com.aura.terminal apps.mount',
       'aura grant perms io.lakner.marklayer apps.view --target com.aura.sentinel   # read another app',
       'aura grant nperm com.example.dash read --scope app:com.example.notes   # read another app\'s notifications',
+      'aura grant nperm com.example.dash shell.flight    # let an app open flights (floating windows)',
       'aura grant caps com.example.hello ripgrep jq',
       'aura grant caps com.example.hello git --template worker    # every worker sidecar',
       'aura grant caps com.example.hello git --sidecar worker-7   # one running sidecar',
@@ -740,7 +740,7 @@ export function registerVerbs(program: Command): void {
     ]))
     .action(async (resource: string, app: string | undefined, names: string[], opts: { interactive?: boolean; template?: string; sidecar?: string; scope?: string; includeSecret?: boolean; target?: string; tools?: string; purpose?: string; future?: boolean; user?: string }) => {
       const def = resourceOrFail(resource, 'grant');
-      if ((opts.tools !== undefined || opts.purpose !== undefined) && def.name !== 'interfaces') fail('--tools / --purpose only apply to iface');
+      if (opts.tools !== undefined && def.name !== 'interfaces') fail('--tools only applies to iface');
       if (def.name === 'interfaces' && !opts.template && !opts.sidecar) return grantInterfaceCmd(app, names, opts);
       if (opts.target) return dispatch(['admin', 'grant', ...(app ? [app] : []), ...names, '--target', opts.target]);
       const target = targetedCaps(def, 'grant', app, names, opts);

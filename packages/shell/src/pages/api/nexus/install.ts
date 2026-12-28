@@ -29,8 +29,10 @@ import { installGate, runInstall } from '../../../lib/approvals/nexus.ts';
  *       `identity` set to one of `conflict.choices`.
  *   4xx/5xx { error: string }
  *
- * `force` replaces an app that is a dev checkout (`aura dev checkout`); without
- * it such an install fails rather than overwriting the working tree.
+ * Over a dev checkout (`aura dev checkout`) with work in no release (core
+ * `checkoutSafety`), an install answers 409 `{ error, code: 'dev-checkout',
+ * checkout }` unless `force`; a clean checkout is replaced. Either way the old
+ * tree, `.git` included, goes to nexus/trash.
  */
 export const POST: APIRoute = async ({ request, locals }) => {
   const principal = await authenticate(request);

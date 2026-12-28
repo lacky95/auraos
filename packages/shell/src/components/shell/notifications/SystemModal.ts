@@ -16,7 +16,10 @@
  * The owner dialog (OwnerPasswordDialog.astro, a native modal <dialog> in the
  * top layer) takes precedence: it is never made inert, events inside it pass
  * the guards, and this modal waits behind it — it does not take the focus
- * while the owner dialog is open and takes it back when that closes.
+ * while the owner dialog is open and takes it back when that closes. Which
+ * surfaces are above this one is the presentation arbiter's answer
+ * (lib/presentation/arbiter.ts: classes `security` and `lock`), and this
+ * modal registers there as class `system` (owner, 2026-12-23).
  *
  * Phase 6 — APP system modals (`systemModal`, granted notifications.systemModal)
  * use the same blocking shell, but are visibly NOT AuraOS: an identity bar
@@ -36,6 +39,7 @@ import { buildDialogFrame, focusFirst } from './DialogFrame.ts';
 import { createConfirmInline, type ConfirmInline } from './ConfirmInline.ts';
 import { senderLabel } from '../../../lib/notifications/format.ts';
 import { isForceHideShortcut } from '../../../lib/notifications/dialogs.ts';
+import { activeSurfaces, onPresentationChange, register, registeredSurfaces } from '../../../lib/presentation/arbiter.ts';
 
 export interface SystemModalOptions {
   actions: CardActions;
@@ -46,8 +50,13 @@ export interface SystemModalOptions {
 
 export const FORCE_HIDE_SHORTCUT_LABEL = 'Ctrl+Alt+Shift+Esc';
 
-/** The shell's owner dialog (components/shell/OwnerPasswordDialog.astro). */
-const ownerDialog = () => document.getElementById('aura-owner-password') as HTMLDialogElement | null;
+/** The elements of the surfaces above a system modal (the owner dialog): registered, open or not. */
+const elementsAbove = (): Element[] =>
+  registeredSurfaces({ above: 'system' }).map((s) => s.spec.element?.() ?? null).filter((e): e is Element => !!e);
+/** The open ones (the owner dialog while it is up). */
+const openAbove = (): Element[] =>
+  activeSurfaces({ above: 'system' }).map((s) => s.spec.element?.() ?? null).filter((e): e is Element => !!e);
+let modalSeq = 0;
 
 /** Make every body child except `keep` inert; returns the restore. */
 function inertSiblings(keep: Element[]): () => void {
@@ -137,21 +146,23 @@ export function mountSystemModal(n: Notification, opts: SystemModalOptions): Mou
   document.body.appendChild(overlay);
 
   const lock = document.getElementById('lockscreen');
-  const owner = ownerDialog();
-  const ownerOpen = () => !!owner?.open;
+  const surface = register({ id: `system-modal:${++modalSeq}`, cls: 'system', element: () => overlay, modal: true, label: 'notificationDialog' });
+  surface.setActive(true);
+  /** A surface above this one is open (the owner dialog): it has the focus and the keys. */
+  const aboveOpen = () => openAbove().some((el) => el !== lock);
   const restoreInert = inertSiblings([
-    overlay, ...(lock ? [lock] : []), ...(owner ? [owner] : []),
+    overlay, ...(lock ? [lock] : []), ...elementsAbove(),
     ...Array.from(document.querySelectorAll('.aura-dlg-system')).filter((e) => e !== overlay),
   ]);
 
   const inside = (e: Event) => {
     const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-    return path.includes(overlay) || (!!lock && path.includes(lock)) || (ownerOpen() && path.includes(owner!));
+    return path.includes(overlay) || (!!lock && path.includes(lock)) || openAbove().some((el) => path.includes(el));
   };
   const guard = (e: Event) => {
     // Phase 6: the protected force-hide shortcut wins over everything (apps never see it),
     // except the owner dialog, which is in front.
-    if (app && e.type === 'keydown' && !ownerOpen() && isForceHideShortcut(e as KeyboardEvent)) {
+    if (app && e.type === 'keydown' && !aboveOpen() && isForceHideShortcut(e as KeyboardEvent)) {
       e.preventDefault();
       e.stopPropagation();
       askHide();
@@ -181,9 +192,13 @@ export function mountSystemModal(n: Notification, opts: SystemModalOptions): Mou
     if (!focusFirst(frame.root)) frame.root.focus({ preventScroll: true });
   };
   // Behind an open owner dialog: wait, and take the focus once it closes (unless it reopened).
-  const onOwnerClose = () => { if (!ownerOpen() && !overlay.contains(document.activeElement)) takeFocus(); };
-  owner?.addEventListener('close', onOwnerClose);
-  if (!ownerOpen()) takeFocus();
+  let held = aboveOpen();
+  const offPresentation = onPresentationChange(() => {
+    const now = aboveOpen();
+    if (held && !now && !overlay.contains(document.activeElement)) takeFocus();
+    held = now;
+  });
+  if (!held) takeFocus();
 
   let disposed = false;
   return {
@@ -196,7 +211,8 @@ export function mountSystemModal(n: Notification, opts: SystemModalOptions): Mou
       window.removeEventListener('mousedown', guard, { capture: true });
       window.removeEventListener('touchstart', guard, { capture: true });
       overlay.removeEventListener('keydown', trapTab);
-      owner?.removeEventListener('close', onOwnerClose);
+      offPresentation();
+      surface.unregister();
       confirm?.dispose();
       frame.dispose();
       restoreInert();

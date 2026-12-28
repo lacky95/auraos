@@ -22,7 +22,7 @@ const RECT = { x: 10, y: 20, w: 300, h: 200 };
 const guard = isolationGuard('flight');
 const label = '[flight contract]';
 
-function setup({ permissions = ['system.overlay'], flight } = {}) {
+function setup({ permissions = ['shell.flight'], flight } = {}) {
   const activities = new Map();
   const manifests = new Map([[APP, { id: APP, name: 'Flyer', permissions, ...(flight ? { flight } : {}) }]]);
   const writes = [];
@@ -46,6 +46,8 @@ function setup({ permissions = ['system.overlay'], flight } = {}) {
       },
     },
     catalog: { getManifest: (id) => manifests.get(id) },
+    // The composition root's port: here an app that requests shell.flight holds it.
+    grants: { mayFly: async (id) => manifests.get(id)?.permissions.includes('shell.flight') === true },
   };
   const open = (n) => {
     const activityId = `${APP}#a${n}`;
@@ -62,11 +64,11 @@ function events() {
   return { seen, off: () => OsEventBus.off('activity:flightChanged', fn) };
 }
 
-test(`${label} takeoff: a window becomes a free flight at its rect, through setFlight, with one event`, () => {
+test(`${label} takeoff: a window becomes a free flight at its rect, through setFlight, with one event`, async () => {
   const s = setup();
   const id = s.open(1);
   const ev = events();
-  const state = s.tracker.takeOffActivity(id, { rect: RECT }, 'user');
+  const state = await s.tracker.takeOffActivity(id, { rect: RECT }, 'user');
   ev.off();
   assert.equal(state.mode, 'free');
   assert.deepEqual(state.rect, RECT);
@@ -77,13 +79,13 @@ test(`${label} takeoff: a window becomes a free flight at its rect, through setF
   assert.deepEqual(s.tracker.getFlights().map((a) => a.activityId), [id]);
 });
 
-test(`${label} rules: no system.overlay is flight-not-permitted; the cap is flight-limit; unknown is activity-not-found`, async () => {
+test(`${label} rules: no shell.flight is flight-not-permitted; the cap is flight-limit; unknown is activity-not-found`, async () => {
   const denied = setup({ permissions: [] });
   const a = denied.open(1);
   assert.equal((await failure(() => denied.tracker.takeOffActivity(a))).code, 'flight-not-permitted');
   assert.equal((await failure(() => denied.tracker.assertMayFly(APP, denied.manifests.get(APP)))).code, 'flight-not-permitted');
   const capped = setup();
-  capped.tracker.takeOffActivity(capped.open(1));
+  await capped.tracker.takeOffActivity(capped.open(1));
   const err = await failure(() => capped.tracker.takeOffActivity(capped.open(2)));
   assert.equal(err.code, 'flight-limit');
   assert.match(err.message, /flight\.maxPerApp=1/);
@@ -93,7 +95,7 @@ test(`${label} rules: no system.overlay is flight-not-permitted; the cap is flig
 test(`${label} update: a valid patch is applied and returned (title through setTitle); an invalid one is flight-invalid and changes nothing`, async () => {
   const s = setup();
   const id = s.open(1);
-  s.tracker.takeOffActivity(id, { rect: RECT });
+  await s.tracker.takeOffActivity(id, { rect: RECT });
   const next = s.tracker.updateFlight(id, { perch: { edge: 'left', pos: 2 }, badge: { label: 'hello world, long', count: 3 }, title: 'T' });
   assert.equal(next.folded, true);
   assert.deepEqual(next.anchor, { edge: 'left', pos: 1 }, 'pos clamps');
@@ -108,10 +110,10 @@ test(`${label} update: a valid patch is applied and returned (title through setT
   assert.equal(s.tracker.updateFlight(`${APP}#a9`, { folded: true }), null, 'unknown activity: null');
 });
 
-test(`${label} notice: set, stamped and cleared; an unfolding patch clears it`, () => {
+test(`${label} notice: set, stamped and cleared; an unfolding patch clears it`, async () => {
   const s = setup();
   const id = s.open(1);
-  s.tracker.takeOffActivity(id);
+  await s.tracker.takeOffActivity(id);
   const n = s.tracker.notifyFlight(id, { level: 'attention', text: 'new' });
   assert.equal(n.notice.level, 'attention');
   assert.equal(typeof n.notice.at, 'number');
@@ -121,10 +123,10 @@ test(`${label} notice: set, stamped and cleared; an unfolding patch clears it`, 
   assert.equal(s.tracker.notifyFlight(`${APP}#a9`, { level: 'info' }), null);
 });
 
-test(`${label} land: the flight becomes a window; the event carries the state it left`, () => {
+test(`${label} land: the flight becomes a window; the event carries the state it left`, async () => {
   const s = setup();
   const id = s.open(1);
-  s.tracker.takeOffActivity(id, { rect: RECT });
+  await s.tracker.takeOffActivity(id, { rect: RECT });
   const ev = events();
   assert.equal(s.tracker.landFlight(id), true);
   ev.off();

@@ -112,6 +112,8 @@ export function installRisks(
     else if (p === 'apps.mount') add(`Permission: ${p}`, 'It may mount other apps\' source and data into its sandbox (writable when a mount is made with --wr).', permAdded(p));
     else if (p === 'sidecars.mounts') add(`Permission: ${p}`, 'Its sidecars may get other apps\' files mounted at runtime.', permAdded(p));
     else if (p === 'apps.port') add(`Permission: ${p}`, 'It may pull other apps\' ports onto its loopback and publish its own ports on the host.', permAdded(p));
+    else if (p === 'shell.flight') add(`Permission: ${p}`, 'It may open floating windows (flights) above every workspace (once you grant it).', permAdded(p));
+    else if (p === 'shell.overlays') add(`Permission: ${p}`, 'It may draw hints and highlights over the desktop, marked with its name, below every AuraOS dialog (once you grant it).', permAdded(p));
     else if (isHighRiskPermission(p)) add(`Permission: ${p}`, 'A privileged permission: only the owner grants it, and it reaches beyond the app itself (credentials, other apps, interfaces or OS-wide state).', permAdded(p));
   }
   if ((binding.context ?? []).length) {
@@ -150,7 +152,7 @@ export function installDisplay(binding: InstallBinding, diff: PermissionDiff, re
     `Source: ${binding.source} ${binding.address}`,
     `Artifact: ${binding.digest}`,
   ];
-  if (binding.replaceCheckout) details.push(`Replaces your dev checkout of ${binding.appId} (uncommitted work is lost)`);
+  if (binding.replaceCheckout) details.push(`Replaces your dev checkout of ${binding.appId} (its old tree, .git included, is kept in nexus/trash)`);
   if (binding.action === 'app.patch.activate') {
     details.push('Replaces the installed source with this prepared tree; the previous tree is kept for rollback.');
   }

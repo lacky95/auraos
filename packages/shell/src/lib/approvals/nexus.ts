@@ -20,11 +20,16 @@
  * gate audits it (`app.execution-approved`).
  */
 import * as core from '@aura/core';
-import type { AccessPrincipal, ApprovalLevel, InstallBinding, InstallRecord, NexusProgressEvent, PermissionDiff } from '@aura/core';
+import type { AccessPrincipal, ApprovalLevel, CheckoutSafety, InstallBinding, InstallRecord, NexusProgressEvent, PermissionDiff } from '@aura/core';
 import { installDisplay, installLevel } from './display.ts';
-import { actionGate, json, presentedApproval, requesterSummary, type ApprovalServiceDeps } from './service.ts';
+import { actionGate, json, presentedApproval, presentedPurpose, requesterSummary, type ApprovalServiceDeps } from './service.ts';
 import { errorResponse, legacyErrorBody } from '../appResponse.js';
 import { nexusFailure, nexusFailureBody } from '../nexusErrors.ts';
+
+/** A dev checkout that holds work: its own refusal text and what a replace would lose. */
+function devCheckoutResponse(message: string, checkout: CheckoutSafety, status: number): Response {
+  return json({ error: 'dev-checkout', category: 'conflict', message, code: 'dev-checkout', checkout }, status);
+}
 
 type InstallGenerator = AsyncGenerator<NexusProgressEvent, InstallRecord | null, { approve: boolean } | void>;
 
@@ -47,7 +52,7 @@ export function installGate(
   },
 ) {
   const gate = actionGate(deps, principal, {
-    approvalId: presentedApproval(request),
+    approvalId: presentedApproval(request), purpose: presentedPurpose(request),
     ...(operatorCode !== undefined ? { operatorCode } : {}),
   });
   let approved: { binding: InstallBinding; by: core.GrantedBy } | null = null;
@@ -165,6 +170,8 @@ export async function runInstall(
         await gate.auditRefused(ev.body, ev.action ?? 'nexus.install');
         return errorResponse(422, ev.body);
       }
+      // Over a dev checkout that holds work: what a replace would lose, so the store can offer Replace.
+      if (ev.type === 'error' && ev.checkout) return devCheckoutResponse(ev.message, ev.checkout, errorStatus(ev));
       if (ev.type === 'error') return errorResponse(ev.message, errorStatus(ev));
       if (ev.type === 'install.done') { await gate.grantContext(); await gate.auditExecution(); return json({ ok: true, record: ev.record }); }
       cursor = await it.next();
@@ -174,6 +181,8 @@ export async function runInstall(
   } catch (err) {
     // Refused before approval, nothing written (e.g. foreign install inputs): the D105 body, 400.
     if (err instanceof core.InstallRefusedError) return errorResponse(400, err.body);
+    // Over a dev checkout with work in no release: what update answers, so the store can offer Replace.
+    if (err instanceof core.DevCheckoutError) return devCheckoutResponse(err.message, err.checkout, 409);
     // Phase 7a: an activation that is busy, failed before the swap, or cannot switch atomically says so.
     const e = err as Error & { code?: string; heldBy?: unknown; step?: string };
     const activation = e.code === core.ACTIVATION_BUSY ? 409 : e.code === 'install-prepare-failed' ? 422 : e.code === core.INSTALL_NOT_ATOMIC ? 503 : 0;

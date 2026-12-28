@@ -197,6 +197,16 @@ export interface ExecBridgeDeps {
   sessionContext(instanceId: string, req: { mode: JumpHomeMode; caller: SessionCaller; detach?: boolean; attach?: string; network?: SessionNetworkMode }): Promise<SessionContext>;
   /** D116 §2.2: the master target's runtime (absent: no master sessions on this installation). */
   master?(): MasterSessionPort | undefined;
+  /**
+   * The session's OS credentials (`OS_API_BASE`, `AURA_INSTANCE_TOKEN`; sessionCredentials.ts), or null.
+   * NOT wired by the composition root: D135 (R-A) and `inv.ordinary-session-no-app-credential` say an ordinary
+   * session gets no app credential. Wiring it is the owner's decision. Never asked for a root, master or detachable session.
+   */
+  sessionCredentials?(input: { instanceId: string; sessionId: string; ctx: SessionContext; caller: SessionCaller }): Record<string, string> | null;
+  /** The session ended: its credentials stop verifying. */
+  endSessionCredentials?(sessionId: string): void;
+  /** The session's Context keys (sessionContextEnv.ts): never one the session's env already has. Not wired either (D135). */
+  sessionContextEnv?(input: { instanceId: string; sessionId: string; ctx: SessionContext; caller: SessionCaller }): Promise<Record<string, string>>;
 }
 
 const MAX_ARGV = 1024;
@@ -208,7 +218,7 @@ const SESSION_ENV = ['TERM', 'COLORTERM', 'LANG', 'LC_ALL'] as const;
 const ENV_VALUE = /^[A-Za-z0-9_.:@+-]{0,64}$/;
 const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** Keys a caller never sets in a session: the kernel's. */
-const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'AURA_SESSION', 'PATH', 'SHELL']);
+const RESERVED_ENV = new Set(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'XDG_RUNTIME_DIR', 'AURA_SESSION', 'PATH', 'SHELL', 'OS_API_BASE', 'AURA_INSTANCE_TOKEN']);
 /**
  * D115 (SR-FS-11): a Terminal session's own variables (its id, label and per-session token) never reach a
  * session's environment, whatever a caller sends.
@@ -465,6 +475,12 @@ export class ExecBridge {
     // D116 §3: a root session is the one its approval created (the id was bound before the approval).
     const sessionId = caller.root?.sessionId ?? randomUUID();
     env['AURA_SESSION'] = sessionId;
+    // Never for a root or master session, nor for a detachable one (it outlives the shell that would end its token).
+    if (!caller.root && instanceId !== MASTER_TARGET && !open.detach) {
+      const keys = await this.deps.sessionContextEnv?.({ instanceId, sessionId, ctx, caller }) ?? {};
+      for (const [k, v] of Object.entries(keys)) if (!(k in env) && !reservedEnv(k)) env[k] = v;
+      Object.assign(env, this.deps.sessionCredentials?.({ instanceId, sessionId, ctx, caller }) ?? {});
+    }
     return {
       ...ctx, env, sessionId, instanceId,
       argv: open.argv ?? DEFAULT_JUMP_ARGV, tty: open.tty, cols: open.cols, rows: open.rows,
@@ -506,12 +522,15 @@ export class ExecBridge {
       return this.track(session, open, caller, { sessionId: randomUUID(), instanceId, kind: 'sidecar', home: null, uid: null });
     }
     const spec = await this.sessionSpec(instanceId, open, caller);
+    const ended = () => this.deps.endSessionCredentials?.(spec.sessionId);
     let session: ExecSession;
     try {
       session = await this.targetRunner(instanceId).openSession!(instanceId, spec, onOutput);
     } catch (err) {
+      ended();
       throw engineError(err);
     }
+    void session.exited.then(ended, ended);
     // D115 §3.11: an interactive jump through a System Terminal is recorded for the FS API's binding; a master
     // session never is (the FS API has no master target).
     const tracked = instanceId === MASTER_TARGET ? session

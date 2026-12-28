@@ -129,7 +129,7 @@ export interface ActivityPorts {
    * `activity:opened` copy), both as in `flight/types.ts` `FlightRules`.
    */
   flight: {
-    assertMayFly(appId: string, manifest: AppManifest): void;
+    assertMayFly(appId: string, manifest: AppManifest): Promise<void>;
     normalize(req: Partial<FlightState>, defaults?: AppManifest['flight']): FlightState;
     clone(flight: FlightState): FlightState;
   } | null;

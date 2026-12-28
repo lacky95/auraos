@@ -14,13 +14,16 @@ import http from 'node:http';
 import { Duplex } from 'node:stream';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DockerApi, EngineDemux, engineExec, engineLogs, engineSession } from '../dist/app-manager/DockerApi.js';
 import {
   ExecBridge, ExecBridgeError, parseSessionOpen, parseSince, parseTail, execAudit, DEFAULT_JUMP_ARGV,
   sessionCallerOf,
 } from '../dist/sessions/ExecBridge.js';
+import { sessionCredentials } from '../dist/sessions/sessionCredentials.js';
+import { sessionContextEnv, sessionContextSource } from '../dist/sessions/sessionContextEnv.js';
+import { InstanceTokens } from '../dist/app-manager/InstanceTokens.js';
 import { SessionBroker } from '../dist/sessions/SessionBroker.js';
 import { HomeDeniedError } from '../dist/homes/types.js';
 import { OutputLog } from '../dist/app-manager/outputLog.js';
@@ -154,7 +157,7 @@ function defaultContext(req) {
 }
 
 const BROKER_SID = '11111111-2222-4333-8444-555555555555';
-function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = [], log = null, context = defaultContext } = {}) {
+function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = [], log = null, context = defaultContext, extra = {} } = {}) {
   const instances = new Map([['io.test.app-1', { appId: 'io.test.app', instanceId: 'io.test.app-1', state: 'resumed' }]]);
   const dir = mkdtempSync(join(tmpdir(), 'broker-'));
   const helper = join(dir, 'helper-src');
@@ -185,6 +188,7 @@ function bridgeOver(engine, { sandbox = 'container', running = true, sidecars = 
     }),
     sidecars: () => sidecars,
     sessionContext: async (id, req) => context(req),
+    ...extra,
   });
   bridge.docker = docker;
   bridge.broker = broker;
@@ -361,11 +365,157 @@ test('sessionCallerOf: the verified principal decides the user, never the frame'
   assert.deepEqual(sessionCallerOf({ kind: 'user', userId: 'bob', role: 'member' }, 'member', 'default'), { user: { userId: 'bob', role: 'member' } });
   assert.deepEqual(sessionCallerOf({ kind: 'user', userId: 'bob', role: 'member' }, 'owner', 'default'), {}, 'a member never passes as the owner');
   assert.deepEqual(sessionCallerOf({ kind: 'instance', appId: 'com.aura.terminal', instanceId: 't-1', userId: 'default' }, 'owner', 'default'), { user: { userId: 'default', role: 'owner' } });
+  assert.deepEqual(sessionCallerOf({ kind: 'instance', appId: 'io.other.app', instanceId: 'o-1', userId: 'default' }, 'owner', 'default'), { user: { userId: 'default', role: 'owner' } });
   assert.deepEqual(sessionCallerOf({ kind: 'instance', appId: 'io.test.app', instanceId: 'io.test.app-1', userId: 'default' }, 'self', 'default'), {}, 'the instance itself is no user');
   // 5-main (J + T + I.2): a member's own Terminal acts for the member at the member level; a sidecar never.
   assert.deepEqual(sessionCallerOf({ kind: 'instance', appId: 'com.aura.terminal', instanceId: 't-2', userId: 'bob' }, 'member', 'default'), { user: { userId: 'bob', role: 'member' } });
   assert.deepEqual(sessionCallerOf({ kind: 'instance', appId: 'com.aura.terminal', instanceId: 't-2', userId: 'bob', sidecar: 'db' }, 'member', 'default'), {});
   assert.deepEqual(sessionCallerOf({ kind: 'instance', appId: 'com.aura.terminal', instanceId: 't-2' }, 'member', 'default'), {}, 'no user, no member');
+});
+
+// @security-test inv.ordinary-session-no-app-credential
+test('D135 (R-A): as composed, a session gets neither an instance token nor Context keys: nothing hands the bridge a source', async (t) => {
+  const eng = await fakeEngine(t);
+  const bridge = bridgeOver(eng.api); // the deps the composition root hands in: none of the three
+  const caller = { user: { userId: 'u1', role: 'owner' }, via: { instanceId: 't-1' } };
+  for (const home of ['private', 'ephemeral', 'app']) {
+    const spec = await bridge.sessionSpec('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true, home }), caller);
+    assert.deepEqual(Object.keys(spec.env).filter((k) => !['HOME', 'TMPDIR', 'AURA_SESSION'].includes(k)), [], `--home ${home}`);
+  }
+  const compose = readFileSync(new URL('../src/system/compose.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(compose, /sessionCredentials|sessionContextEnv|mintSession/, 'wiring them needs an owner decision (D135)');
+});
+
+// The three tests below cover the code of the branch's session credentials and Context keys, handed in by the test only.
+test('sessionCredentials: the Terminal identity for the user\'s home, the app\'s for --home app, none for root', () => {
+  const minted = [];
+  const tok = (i, u) => ['tok', i, u ?? '-'].join(':');
+  const deps = {
+    tokens: { mintSession: (i, x, u) => { minted.push([i, x, u]); return tok(i, u); } },
+    osApiBase: () => 'http://aura-shell:3000',
+    instance: (id) => ({ 't-1': { appId: 'com.aura.terminal', owner: 'u1' }, 't-bob': { appId: 'com.aura.terminal', owner: 'bob' }, 'io.test.app-1': { appId: 'io.test.app', owner: 'u1' } })[id] ?? null,
+  };
+  const via = { user: { userId: 'u1', role: 'owner' }, via: { instanceId: 't-1' } };
+  const at = (kind, caller) => sessionCredentials(deps, { instanceId: 'io.test.app-1', sessionId: 's-1', ctx: { kind }, caller });
+  assert.deepEqual(at('user', via), { OS_API_BASE: 'http://aura-shell:3000', AURA_INSTANCE_TOKEN: tok('t-1', 'u1') }, 'private/ephemeral: you, via your Terminal');
+  assert.deepEqual(at('app', via), { OS_API_BASE: 'http://aura-shell:3000', AURA_INSTANCE_TOKEN: tok('io.test.app-1', 'u1') }, '--home app: the app acting for the user');
+  assert.equal(at('user', { user: { userId: 'u1', role: 'owner' } }).AURA_INSTANCE_TOKEN, tok('io.test.app-1', 'u1'), 'no Terminal behind the caller: the app identity, never more');
+  assert.equal(at('user', { user: { userId: 'u1', role: 'owner' }, via: { instanceId: 't-bob' } }).AURA_INSTANCE_TOKEN, tok('io.test.app-1', 'u1'), 'another user\'s Terminal is not a via');
+  assert.equal(at('user', { user: { userId: 'u1', role: 'owner' }, via: { instanceId: 'io.test.app-1' } }).AURA_INSTANCE_TOKEN, tok('io.test.app-1', 'u1'), 'a non-Terminal via is ignored');
+  assert.equal(at('app', {}).AURA_INSTANCE_TOKEN, tok('io.test.app-1'), 'the instance itself: its own identity');
+  assert.equal(at('root', { ...via, root: true }), null, 'a root tab: none');
+  assert.equal(sessionCredentials(deps, { instanceId: 't-1', sessionId: 's-2', ctx: { kind: 'user' }, caller: via }), null, 'never into a Terminal');
+  assert.equal(sessionCredentials({ ...deps, osApiBase: () => null }, { instanceId: 'io.test.app-1', sessionId: 's-3', ctx: { kind: 'user' }, caller: via }), null);
+  assert.equal(sessionCredentials({ ...deps, tokens: { mintSession: () => null } }, { instanceId: 'io.test.app-1', sessionId: 's-4', ctx: { kind: 'user' }, caller: via }), null, 'no nonce, no token');
+  assert.ok(minted.every(([, x]) => x.startsWith('s-')), 'every token names its session');
+});
+
+test('a session carries its credentials in env only; they stop verifying when it ends; the caller cannot set them', async (t) => {
+  const eng = await fakeEngine(t);
+  const tokens = new InstanceTokens(join(mkdtempSync(join(tmpdir(), 'aura-tok-')), 'k'));
+  tokens.mint('t-1', undefined, 'u1');
+  const instances = { 't-1': { appId: 'com.aura.terminal', owner: 'u1' }, 'io.test.app-1': { appId: 'io.test.app', owner: 'u1' } };
+  const extra = {
+    sessionCredentials: (input) => sessionCredentials({ tokens, osApiBase: () => 'http://aura-shell:3000', instance: (id) => instances[id] ?? null }, input),
+    endSessionCredentials: (id) => tokens.endSession(id),
+  };
+  const bridge = bridgeOver(eng.api, { extra });
+  const caller = { user: { userId: 'u1', role: 'owner' }, via: { instanceId: 't-1' } };
+  const s = await bridge.openSession('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true }), () => {}, caller);
+  const env = Object.fromEntries(enterOf(eng).enter.env.map((v) => [v.slice(0, v.indexOf('=')), v.slice(v.indexOf('=') + 1)]));
+  assert.equal(env.OS_API_BASE, 'http://aura-shell:3000');
+  const claims = tokens.verify(env.AURA_INSTANCE_TOKEN);
+  assert.deepEqual(claims, { instanceId: 't-1', userId: 'u1', session: env.AURA_SESSION }, 'the Terminal acting for u1, bound to this session');
+  assert.ok(!JSON.stringify(bridge.broker.sessions()).includes(env.AURA_INSTANCE_TOKEN), 'never in the session record');
+  await until(() => enterOf(eng).resized);
+  s.input(Buffer.from('exit 3\r'));
+  assert.equal(await s.exited, 3);
+  await until(() => tokens.verify(env.AURA_INSTANCE_TOKEN) === null);
+
+  const r = await bridge.run('io.test.app-1', { cmd: ['true'], env: { AURA_INSTANCE_TOKEN: 'forged', OS_API_BASE: 'http://evil' } }, { caller });
+  assert.equal(r.exitCode, 0);
+  const runEnv = enterOf(eng).enter.env;
+  assert.ok(!runEnv.includes('AURA_INSTANCE_TOKEN=forged') && !runEnv.includes('OS_API_BASE=http://evil'), 'the kernel\'s credentials, not the caller\'s');
+});
+
+/** Context deps: the Terminal declares TRAIN_KEY and holds a D120 grant GEMINI_*; the app declares APP_KEY_X (granted). */
+function fakeContext() {
+  const recorded = [];
+  const values = { TRAIN_KEY: 'v-train', GEMINI_API_KEY: 'v-gemini', APPKEY: 'v-app', HOME: '/evil', AURA_INSTANCE_TOKEN: 'forged', SHELL: '/evil' };
+  return {
+    recorded,
+    deps: {
+      systemGranted: async (appId, key) => (appId === 'com.aura.terminal' && ['TRAIN_KEY', 'HOME'].includes(key)) || (appId === 'io.test.app' && key === 'APPKEY'),
+      vaultGranted: async () => false,
+      systemEnv: async (keys) => Object.fromEntries(keys.filter((k) => k in values).map((k) => [k, values[k]])),
+      systemValue: async (k) => values[k] ?? null,
+      vaultValue: async () => null,
+      keyGrants: async (appId, userId) => (appId === 'com.aura.terminal' && userId === 'u1'
+        ? [{ permission: 'context.key:GEMINI_*', context: { mode: 'future' } }, { permission: 'context.key:SHELL' }] : []),
+      keyNames: async () => ({ vault: [], system: Object.keys(values) }),
+      keyGrantUse: async (use) => { recorded.push(use); },
+    },
+  };
+}
+
+test('sessionContextEnv: the Terminal\'s keys for the user\'s home, the app\'s own for --home app, none otherwise', async () => {
+  const instances = {
+    't-1': { appId: 'com.aura.terminal', owner: 'u1' }, 't-bob': { appId: 'com.aura.terminal', owner: 'bob' },
+    'io.test.app-1': { appId: 'io.test.app', owner: 'u1' }, 'io.bob.app-1': { appId: 'io.test.app', owner: 'bob' },
+  };
+  const declared = { 'com.aura.terminal': ['TRAIN_KEY', 'HOME'], 'io.test.app': ['APPKEY'] };
+  const fc = fakeContext();
+  const audits = [];
+  const deps = { context: fc.deps, instance: (id) => instances[id] ?? null, declared: (a) => declared[a], audit: async (e) => { audits.push(e); } };
+  const u1 = { user: { userId: 'u1', role: 'owner' } };
+  const via = { ...u1, via: { instanceId: 't-1' } };
+  const at = (kind, caller, instanceId = 'io.test.app-1') => sessionContextEnv(deps, { instanceId, sessionId: 's-1', ctx: { kind }, caller });
+
+  assert.deepEqual(await at('user', via), { TRAIN_KEY: 'v-train', GEMINI_API_KEY: 'v-gemini' },
+    'private/ephemeral: the Terminal\'s declared and granted keys, never HOME or SHELL, never the app\'s APPKEY');
+  assert.deepEqual(await at('app', via), { APPKEY: 'v-app' }, '--home app: the app\'s own keys, nothing from the Terminal');
+  assert.deepEqual(await at('user', u1), {}, 'no Terminal behind the caller: none');
+  assert.deepEqual(await at('user', { ...u1, via: { instanceId: 't-bob' } }), {}, 'another user\'s Terminal: none');
+  assert.deepEqual(await at('user', { ...u1, via: { instanceId: 'io.test.app-1' } }), {}, 'a non-Terminal via: none');
+  assert.deepEqual(await at('app', via, 'io.bob.app-1'), {}, '--home app into another owner\'s instance: never their keys');
+  assert.deepEqual(await at('app', {}), {}, 'no human user: none');
+  assert.deepEqual(await at('root', { ...via, root: true }), {}, 'a root tab: none');
+  assert.deepEqual(await at('user', via, 't-1'), {}, 'never into a Terminal');
+  assert.equal(sessionContextSource(deps, { instanceId: 'gone-1', sessionId: 's', ctx: { kind: 'user' }, caller: via }), null);
+
+  assert.deepEqual(fc.recorded, [], 'the instance\'s own D120 start record is never touched');
+  assert.equal(audits.length, 1, 'the D120 grant use is audited once (the user session)');
+  assert.deepEqual([audits[0].action, audits[0].detail.keys, audits[0].detail.via, audits[0].detail.session], ['context.grant-use', ['GEMINI_API_KEY'], 'jump-session', 's-1']);
+  assert.ok(!JSON.stringify(audits).includes('v-gemini'), 'names only, never a value');
+});
+
+test('a session gets its Context keys in env only; they never replace its own env', async (t) => {
+  const eng = await fakeEngine(t);
+  const tokens = new InstanceTokens(join(mkdtempSync(join(tmpdir(), 'aura-tok-')), 'k'));
+  tokens.mint('t-1', undefined, 'u1');
+  const instances = { 't-1': { appId: 'com.aura.terminal', owner: 'u1' }, 'io.test.app-1': { appId: 'io.test.app', owner: 'u1' } };
+  const fc = fakeContext();
+  const extra = {
+    sessionCredentials: (input) => sessionCredentials({ tokens, osApiBase: () => 'http://aura-shell:3000', instance: (id) => instances[id] ?? null }, input),
+    endSessionCredentials: (id) => tokens.endSession(id),
+    // A source that tries to set reserved names too: the bridge drops them.
+    sessionContextEnv: async (input) => ({
+      ...(await sessionContextEnv({ context: fc.deps, instance: (id) => instances[id] ?? null, declared: () => ['TRAIN_KEY'] }, input)),
+      HOME: '/evil', AURA_SESSION: 'forged', OS_API_BASE: 'http://evil',
+    }),
+  };
+  const bridge = bridgeOver(eng.api, { extra });
+  const caller = { user: { userId: 'u1', role: 'owner' }, via: { instanceId: 't-1' } };
+  const s = await bridge.openSession('io.test.app-1', parseSessionOpen({ op: 'open', kind: 'jump', tty: true, env: { GEMINI_API_KEY: 'mine' } }), () => {}, caller);
+  const env = Object.fromEntries(enterOf(eng).enter.env.map((v) => [v.slice(0, v.indexOf('=')), v.slice(v.indexOf('=') + 1)]));
+  assert.equal(env.TRAIN_KEY, 'v-train', 'the Terminal\'s key reaches the session');
+  assert.notEqual(env.HOME, '/evil');
+  assert.notEqual(env.AURA_SESSION, 'forged');
+  assert.equal(env.OS_API_BASE, 'http://aura-shell:3000');
+  assert.ok(!JSON.stringify(bridge.broker.sessions()).includes('v-train'), 'never in the session record');
+  await until(() => enterOf(eng).resized);
+  s.input(Buffer.from('exit 3\r'));
+  assert.equal(await s.exited, 3);
 });
 
 test('parseSessionOpen validates the first frame', () => {

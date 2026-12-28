@@ -11,6 +11,7 @@ import {
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
 import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
+import { liveScaffoldConfigDeps, resolveScaffoldConfig, type ScaffoldConfigDeps } from '../../../lib/scaffoldConfig.ts';
 
 /**
  * Server-side app scaffolding.
@@ -34,6 +35,15 @@ import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
  * scopes/scaffoldPayload.ts), modes are 0644/0755, and the install runs
  * without lifecycle scripts or pnpmfile, as an unprivileged uid for
  * user/global apps (core app-manager/unprivilegedInstall.ts).
+ *
+ * Two request forms (Decision A, 2026-12-23):
+ *   • `{appId, scope, files}`: the files `aura dev new` rendered (older CLIs);
+ *   • `{appId, scope, config, check?}`: the shell renders the files with core's
+ *     generator, the same one the CLI uses (lib/scaffoldConfig.ts), so the
+ *     launcher's wizard and `aura dev new` create identical apps. `check: true`
+ *     validates only (200 {ok: true} or 4xx {error, message, field}) and
+ *     writes nothing.
+ * Both then take the same path below.
  */
 
 /** Fallback when no scope was sent (legacy callers). System scope keeps the
@@ -63,6 +73,10 @@ type FileEntry = CreateFile;
 
 interface ScaffoldRequest {
   appId: string;
+  /** The config form: what the app should be; the shell renders the files (lib/scaffoldConfig.ts). */
+  config?: unknown;
+  /** With `config`: validate only, write nothing. */
+  check?: boolean;
   /** When true, overwrite an existing apps/<appId>/ dir. */
   force?: boolean;
   /** Rendered template payload (placeholders already substituted client-side). */
@@ -77,17 +91,34 @@ interface ScaffoldRequest {
   plan?: unknown;
 }
 
-export const POST: APIRoute = async (ctx) => {
+export const POST: APIRoute = (ctx) => postScaffold(ctx);
+
+export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () => ScaffoldConfigDeps = liveScaffoldConfigDeps): Promise<Response> {
   const { request } = ctx;
   let body: ScaffoldRequest;
   try { body = await request.json() as ScaffoldRequest; }
   catch { return json({ error: 'invalid-json' }, 400); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'invalid-json' }, 400);
+
+  // The config form: check it against the running system, then render its files once. From here on both
+  // forms are the same request: validated, asked, revalidated and written on exactly these files.
+  let rendered = false;
+  if (body.config !== undefined || body.check !== undefined) {
+    if (body.files !== undefined) {
+      return json({ error: 'invalid-request', message: 'Send either files (rendered by the client) or config (rendered by the shell), not both.' }, 400);
+    }
+    const r = await resolveScaffoldConfig(body as unknown as Record<string, unknown>, configDeps());
+    if (!r.ok) return json({ error: r.error, message: r.message, ...(r.field ? { field: r.field } : {}) }, r.status);
+    if (body.check === true) return json({ ok: true });
+    body = { ...body, files: r.files!, scope: r.config.scope };
+    rendered = true;
+  }
 
   // Owner decision 12: validate first (validateScaffold: id, files, paths, duplicate targets, summary and
   // plan, the manifest's parse, schema and id, the target's state, the level), then ask the owner on
   // exactly that (D109 AF2 `app.create`; D50 `admin.change` for an overwrite, which replaces the code that
   // runs under the id and whatever was granted to it). The desktop owner and the host operator act directly.
-  const env = { appsDir: resolveScopeAppsDir, exists: existsSync };
+  const env = { appsDir: resolveScopeAppsDir, exists: existsSync, rendered };
   const v = validateScaffold(body as unknown as Record<string, unknown>, env);
   if ('status' in v) return json(v.body, v.status);
   // D34: the system scope of a release is read-only; nothing to ask the owner.
@@ -224,7 +255,7 @@ export const POST: APIRoute = async (ctx) => {
     ...(installError ? { installError } : {}),
     git: { commit: gitCommit, ...(gitError ? { error: gitError } : {}) },
   });
-};
+}
 
 function json(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload, null, 2), {

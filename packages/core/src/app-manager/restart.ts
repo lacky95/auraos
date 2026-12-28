@@ -35,6 +35,8 @@ type RestartResult = InstanceRestartResult;
 export interface RestartPorts {
   getManifest(appId: string): AppManifest | undefined;
   getInstancesByApp(appId: string): AppInstance[];
+  /** Re-read the app's manifest first: a restart after editing it runs on the edited one, never a stale registry copy. */
+  reloadManifest(appId: string): void;
   stop(instanceId: string, opts: { reason?: StopReason }): Promise<void>;
   stopAll(appId: string, opts: { reason?: StopReason }): Promise<void>;
   start(appId: string, opts: LaunchUser): Promise<string>;
@@ -74,6 +76,8 @@ export function createInstanceRestart(ports: RestartPorts): InstanceRestart {
    */
   async function restartPerOwner(appId: string, only?: string[]): Promise<RestartResult> {
     const mgr = ports;
+    // A restart after editing the manifest runs on the edited one, never a stale registry copy.
+    mgr.reloadManifest(appId);
     const all = mgr.getInstancesByApp(appId);
     const chosen = all.filter((i) => only ? only.includes(i.instanceId) : !i.inPool);
     const owners = [...new Set(chosen.map((i) => ownerOf(i) ?? localOwnerId()))];

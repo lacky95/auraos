@@ -6,7 +6,7 @@
  */
 import type { AppManifest } from '../types/manifest.js';
 import type { ScopeId } from '../scopes/types.js';
-import type { AppSourceInfo, SourceMode } from './AppSource.js';
+import type { AppSourceInfo, CheckoutSafety, SourceMode } from './AppSource.js';
 import type { AuraErrorBody } from '../errors/contracts.js';
 
 /** Where an app came from. Stored in the install record per app. */
@@ -269,7 +269,8 @@ export type NexusProgressEvent =
   | { type: 'publish.progress';   message: string }
   | { type: 'publish.done';       ref: string }
   | { type: 'error';              code: string; message: string; /** A D105 body (`AuraErrorBody`) to answer as is (the start gate). */ body?: AuraErrorBody;
-                                  /** With `body`: the install action it refused (`nexus.install`, `nexus.update`, `app.patch.activate`). */ action?: string };
+                                  /** With `body`: the install action it refused (`nexus.install`, `nexus.update`, `app.patch.activate`). */ action?: string;
+                                  /** `dev-checkout`: what a replace would lose. */ checkout?: CheckoutSafety };
 
 /**
  * A registry credential for pulling one image on behalf of one installed app

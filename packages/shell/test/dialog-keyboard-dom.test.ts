@@ -198,15 +198,17 @@ function fromSettings(data: Record<string, unknown>): void {
 
 // ── tests ────────────────────────────────────────────────────────────────
 
-test('markup: the dialog is a keyboard host; the ⌨ button is the last of the answer row (bottom-right), not a Tab stop', () => {
+test('markup: the dialog is a keyboard host; the ⌨ button is the Dock\'s, at its place (viewport bottom-right), in the dialog, not a Tab stop', () => {
   assert.equal(dlg.matches(HOST_SELECTOR), true);
   assert.equal(toggle.matches(TOGGLE_SELECTOR), true);
-  const row = dlg.querySelector('.aura-owner-password-actions')!;
-  assert.equal(row.lastElementChild, toggle, 'last in the row');
-  assert.match(astro, /\.aura-owner-password-actions \{[^}]*justify-content: flex-end/, 'the row is right-aligned');
+  assert.equal(toggle.parentElement, dlg, 'a child of the dialog (top layer, under its guards), outside the form');
+  assert.equal(toggle.classList.contains('dock-kb-btn'), true, 'the Dock button\'s own style');
+  assert.match(astro, /#aura-owner-password-keyboard \{[^}]*position: fixed;[^}]*right: 16px;[^}]*bottom: calc\(\(var\(--aura-dock-height\) - 44px\) \/ 2\)/, 'where the Dock has it');
   assert.equal(toggle.getAttribute('type'), 'button', 'never a submit');
   assert.equal(toggle.getAttribute('aria-label'), 'On-screen keyboard');
-  assert.match(astro, /#aura-owner-password\[data-keyboard-open\] \{[^}]*bottom: var\(--aura-vkb-height/, 'the dialog makes room above the keyboard');
+  assert.match(astro, /#aura-owner-password \{[^}]*inset: 0 0 var\(--aura-dock-height\)/, 'the dialog leaves the button\'s strip free');
+  assert.match(astro, /#aura-owner-password\[data-keyboard-open\] \{[^}]*bottom: calc\(var\(--aura-vkb-height, 0px\) \+ var\(--aura-dock-height\)/, 'the dialog makes room above the keyboard');
+  assert.match(overlay, /\.aura-vkb\[data-host="dialog"\] \{[^}]*bottom: calc\(var\(--aura-dock-height\)/, 'the hosted keyboard sits above the strip');
 });
 
 test('every approval kind and the password dialogs show the button', async () => {
@@ -267,7 +269,7 @@ test('the button follows the 1 s pointer guard; then the keyboard opens INSIDE t
   await deny();
 });
 
-test('virtual keys count as keyboard input: none for 3 s (no typing, Enter, Space, Esc); afterwards they type into the focused field only', async () => {
+test('virtual keys count as keyboard input: for 3 s no deciding key (Enter, Esc), typing works at once (owner, 2026-12-23), into the focused field only', async () => {
   framePosts.splice(0);
   decisions.splice(0);
   const v = approval({ level: 'fresh', freshVia: 'password' });
@@ -276,11 +278,12 @@ test('virtual keys count as keyboard input: none for 3 s (no typing, Enter, Spac
   tap(toggle);
   await settle();
   assert.equal(dlg.hasAttribute('data-guarded'), true, 'inside the keyboard guard');
-  assert.deepEqual(await vtype('ab'), [false, false], 'dropped at the tap');
-  assert.equal(current.value, '');
-  for (const k of ['{enter}', '{space}', '{escape}', '{tab}']) assert.equal(await vkey(k), false, `${k} dropped`);
+  assert.deepEqual(await vtype('ab'), [true, true], 'typed at once');
+  assert.equal(current.value, 'ab');
+  for (const k of ['{enter}', '{escape}']) assert.equal(await vkey(k), false, `${k} dropped`);
   assert.equal(dlg.open, true, 'nothing answered the request');
   assert.equal(decisions.length, 0);
+  current.value = '';
   await guardsOver(at);
   assert.deepEqual(await vtype('s3cr3t'), [true, true, true, true, true, true]);
   assert.equal(current.value, 's3cr3t', 'typed into the password field');
@@ -371,9 +374,11 @@ test('a guarded password dialog (no gesture): the same guards for virtual keys',
   tap(toggle);
   await settle();
   assert.equal(await vkey('{escape}'), false);
+  assert.equal(await vkey('{enter}'), false);
   await vtype('x');
-  assert.equal(current.value, '');
+  assert.equal(current.value, 'x', 'typing works at once (owner, 2026-12-23)');
   assert.equal(dlg.open, true);
+  current.value = '';
   await guardsOver(at);
   await vtype('old');
   assert.equal(current.value, 'old');

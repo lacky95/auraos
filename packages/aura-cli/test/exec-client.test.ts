@@ -126,6 +126,27 @@ test('a session: the open frame, the token on the handshake, stdout and stderr a
   assert.deepEqual(Object.keys(openFrame!['env'] as object).sort(), ['COLORTERM', 'LANG', 'LC_ALL', 'TERM']);
 });
 
+test('stdin that already has an encoding (the jump picker set utf8) still reaches the session as bytes', async (t) => {
+  let typed: Buffer | null = null;
+  const s = await server(t, {
+    script: (msg, send) => {
+      if (msg.text && JSON.parse(msg.text).op === 'open') { send.text({ op: 'opened' }); return; }
+      if (!msg.binary) return;
+      typed = msg.binary;
+      send.text({ op: 'exit', code: 0 });
+      send.close();
+    },
+  });
+  const r = await captured(s.base, (io) => {
+    io.stdin.setEncoding('utf8');
+    const session = runSession({ instanceId: 'x-1', kind: 'jump', tty: false }, io);
+    setTimeout(() => (io.stdin as unknown as PassThrough).write('lä'), 50);
+    return session;
+  });
+  assert.deepEqual(r.result, { opened: true, code: 0 });
+  assert.deepEqual(typed, Buffer.concat([Buffer.from([0]), Buffer.from('lä', 'utf8')]));
+});
+
 test('refusals before the session opens are reported for a fallback', async (t) => {
   const refused = await server(t, { status: 403, script: () => {} });
   const a = await captured(refused.base, (io) => runSession({ instanceId: 'x-1', kind: 'jump', tty: false }, io));

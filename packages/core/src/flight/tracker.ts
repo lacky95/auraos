@@ -21,12 +21,12 @@ function fail(code: FlightErrorCode, message: string): never {
 }
 
 export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightRules {
-  const { activities, catalog } = ports;
+  const { activities, catalog, grants } = ports;
 
-  /** Throws unless the app declares `system.overlay` and is below its flight cap. */
-  function assertMayFly(appId: string, manifest: AppManifest, except?: string): void {
-    if (!manifest.permissions.includes('system.overlay')) {
-      fail('flight-not-permitted', `App ${appId} may not open flights (needs the system.overlay permission)`);
+  /** Rejects unless the app holds `shell.flight` (`grants.mayFly`: requested and granted by the owner) and is below its flight cap. */
+  async function assertMayFly(appId: string, manifest: AppManifest, except?: string): Promise<void> {
+    if (!(await grants.mayFly(appId))) {
+      fail('flight-not-permitted', `App ${appId} may not open flights (needs the shell.flight permission, requested in app.manifest.json and granted by the owner: aura grant notif-perms ${appId} shell.flight)`);
     }
     const max = manifest.flight?.maxPerApp ?? 1;
     const live = activities.getAllActivities().filter((a) => a.appId === appId && a.presentation === 'flight' && a.activityId !== except).length;
@@ -133,13 +133,17 @@ export function createFlightTracker(ports: FlightPorts): FlightTracker & FlightR
     },
 
     /** Window → flight, starting at `init.rect` (the window's current rect). */
-    takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState {
+    async takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): Promise<FlightState> {
       const a = activities.getActivity(activityId);
       if (!a) fail('activity-not-found', `Activity not found: ${activityId}`);
       if (a.presentation === 'flight' && a.flight) return cloneFlight(a.flight);
       const manifest = catalog.getManifest(a.appId);
       if (!manifest) throw new Error(`Manifest gone for ${a.appId}`);
-      assertMayFly(a.appId, manifest, activityId);
+      await assertMayFly(a.appId, manifest, activityId);
+      // The activity may have closed or taken off while the grant was read.
+      const now = activities.getActivity(activityId);
+      if (!now) fail('activity-not-found', `Activity not found: ${activityId}`);
+      if (now.presentation === 'flight' && now.flight) return cloneFlight(now.flight);
       // A window takes off as a free flight at its own rect (when the app allows free).
       const f = normalizeFlight({ mode: 'free', ...init }, manifest.flight);
       if (!activities.setFlight(activityId, f)) fail('activity-not-found', `Activity not found: ${activityId}`);

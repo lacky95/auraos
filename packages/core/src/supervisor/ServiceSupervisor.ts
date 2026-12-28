@@ -239,9 +239,13 @@ class Supervisor implements ServiceSupervisor {
     }
   }
 
-  /** One tick, in the order before the move: lifecycle step 0, the preview reap, lifecycle 1-3, the pool top-up (4), lifecycle 5-6. */
+  /** One tick, in the order before the move: the manifest resync, lifecycle step 0, the preview reap, lifecycle 1-3, the pool top-up (4), lifecycle 5-6. */
   private async reconcileOnce(): Promise<void> {
     const { lifecycle } = this.ports;
+    // Manifests edited outside the OS that the watcher missed (an open install edited through
+    // /mnt/aura, a git checkout/merge that renamed the file into place): re-read them, or
+    // permissions, tools and context[] stay stale.
+    this.ports.catalog.resyncManifests?.();
     await lifecycle.reconcileAdoption();
     await this.ports.previews.reapIdlePreviews().catch((err: unknown) => console.warn(`[AppManager] preview reaper failed: ${(err as Error).message}`));
     await lifecycle.reconcileInstances();

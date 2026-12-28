@@ -28,6 +28,7 @@
  * the first one's.
  */
 import { postToFrame } from './appFrame.ts';
+import { occluderOf as presentationOccluder } from './presentation/arbiter.ts';
 
 /** A rectangle in the requesting app's own CSS pixel space. */
 export interface SurfaceRect {
@@ -68,8 +69,13 @@ export const OVERLAY_SELECTORS: ReadonlyArray<{ name: string; selector: string }
   { name: 'processManager', selector: '#pm-panel[aria-hidden="false"]' },
   { name: 'lockscreen',     selector: '#lockscreen[aria-hidden="false"]' },
   { name: 'dialog',         selector: '[role="dialog"][data-state="open"]' },
-  { name: 'workspaces',     selector: '#ws-bundle[data-open="true"] #ws-content' },
+  { name: 'workspaces',     selector: '#ws-menu:not([hidden])' },
   { name: 'workspaceMenu',  selector: '#ws-ctx:not([hidden])' },
+  { name: 'layoutMenu',     selector: '#layout-menu:not([hidden])' },
+  { name: 'userMenu',       selector: '#user-menu:not([hidden])' },
+  { name: 'dockMenu',       selector: '.dock-ctx:not([hidden])' },
+  { name: 'launcherMenu',   selector: '#lo-ctx:not([hidden])' },
+  { name: 'processMenu',    selector: '#pm-ctx:not([hidden])' },
   // Notification dialogues (phase 4): window overlay panel / blocking cover,
   // floating panel / phone sheet / full view, AuraOS desktop decision.
   { name: 'notificationDialog', selector: '.aura-dlg[data-open="true"]' },
@@ -100,6 +106,11 @@ function intersects(a: SurfaceRect, b: DOMRect): boolean {
  * backdrop, so they intersect by construction and always win.
  */
 export function occluderOf(rect: SurfaceRect): string | null {
+  // The shell's dialogs and overlays registered with the presentation arbiter
+  // (owner, 2026-12-23): the native <dialog>s and About / Viewport, which the
+  // selectors below miss.
+  const presented = presentationOccluder(rect);
+  if (presented) return presented;
   for (const { name, selector } of OVERLAY_SELECTORS) {
     for (const el of document.querySelectorAll(selector)) {
       if (!isPainted(el)) continue;

@@ -371,6 +371,8 @@ test('the CLI and the SDK agree on what is a proxy path', () => {
 
 test('the owner\'s Terminal grants pass by their full name, terminal.screen.read included', () => {
   for (const p of ['terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input']) assert.equal(notifPermission(p), p);
+  // App overlays (owner, 2026-12-23) go by their full name too.
+  assert.equal(notifPermission('shell.overlays'), 'shell.overlays');
 });
 
 test('reidentify prints categories and counts, never a value', () => {

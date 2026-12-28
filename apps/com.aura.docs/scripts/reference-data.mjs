@@ -155,7 +155,6 @@ export const PERMISSION_NOTES = {
   'network.internet': 'Declares that the app reaches the internet. Informational in the alpha: not enforced.',
   'network.local': 'Declares that the app reaches the local network. Informational in the alpha: not enforced.',
   'system.clipboard': 'Clipboard access through the OS. Auto-granted in the alpha.',
-  'system.overlay': 'Open free-flight activities (`presentation: flight`, manifest `flight`).',
   'system.theme.broadcast': 'Broadcast theme changes to the OS. Auto-granted in the alpha.',
   'ipc.broadcast': 'Broadcast on the OS event bus. Auto-granted in the alpha.',
 };

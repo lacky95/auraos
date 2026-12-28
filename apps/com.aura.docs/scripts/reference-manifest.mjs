@@ -42,7 +42,10 @@ function serviceEntries(text) {
  * the named schema; plus `optional` / the default. Only the outer call and its top-level chain are read.
  */
 export function zodType(expr) {
-  const src = expr.trim();
+  let src = expr.trim();
+  // z.preprocess(fn, X): a reader sees X (the preprocess only accepts older spellings).
+  const pre = /^z\.preprocess\(\s*\w+\s*,\s*/.exec(src);
+  if (pre) { const end = closing(blank(src), 'z.preprocess'.length); src = src.slice(pre[0].length, end - 1) + src.slice(end); }
   const b = blank(src);
   const head = /^(z\.([A-Za-z]+)|([A-Z][A-Za-z]*Schema))/.exec(src);
   if (!head) return { type: 'see the schema', presence: '' };

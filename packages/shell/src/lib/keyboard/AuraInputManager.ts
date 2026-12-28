@@ -23,9 +23,9 @@
  * a shell dialog (the owner dialog: approvals and passwords), only a text
  * field inside that dialog is a target. No iframe, no pinned activity, no
  * field outside it: a key typed there never reaches an app (D29). While the
- * dialog carries `data-guarded` (its keyboard guard, ownerDialog.ts) every
- * key is dropped here already, at the tap; the dialog's own listeners drop
- * it again on delivery.
+ * dialog carries `data-guarded` (its keyboard guard, ownerDialog.ts) its own
+ * key handler drops a key that decides the request; typing reaches its
+ * fields at once (owner, 2026-12-23).
  *
  * Singleton on `window`: the overlay script and the React island are
  * separate module instances.
@@ -219,8 +219,8 @@ function create(): AuraInputManager {
       held.delete(id);
       return deliver(h.target, input);
     }
-    // The dialog's keyboard guard: a virtual key is a key, dropped at the tap.
-    if (scope?.hasAttribute('data-guarded')) return false;
+    // The dialog's keyboard guard is its own key handler's (dialogKey): one rule
+    // for a real and a virtual key, deciding keys held, typing at once.
     const t = resolveTarget();
     notify();
     if (!t) return false;

@@ -19,8 +19,9 @@
  * `checkoutApp` uses that to make an installed app ready for development:
  * init `.git` in place, fetch the repo, and point HEAD at the release commit
  * without touching the app's files (only publish's stamp in app.manifest.json
- * is undone). An app with a `.git` is a dev checkout;
- * Nexus refuses to update or replace it unless forced (NexusManager).
+ * is undone). An app with a `.git` is a dev checkout: Nexus replaces it only
+ * when `checkoutSafety` finds no work outside a release, else only when
+ * forced (NexusManager).
  */
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -152,7 +153,71 @@ export function readPublishMarker(appDir: string): PublishMarker | null {
   }
 }
 
-/** An app dir that has its own `.git` — a dev checkout Nexus must not overwrite. */
+/**
+ * What replacing a dev checkout would lose: files that differ from HEAD,
+ * commits no remote-tracking ref has, stashes. `clean` only when all three
+ * are known to be empty; a git that fails (no work tree, no commit yet) is
+ * never clean. Remote-tracking refs are not fetched first: a stale one can
+ * only over-report unpushed commits, never hide them.
+ */
+export interface CheckoutSafety {
+  clean:    boolean;
+  /** `git status --porcelain` lines (untracked files included), capped; null when unreadable. */
+  changes:  string[] | null;
+  /** Commits on HEAD or a local branch that no remote-tracking ref has; null when unknown. */
+  unpushed: number | null;
+  /** `git stash list` entries; null when unknown. */
+  stashes:  number | null;
+}
+
+export function checkoutSafety(appDir: string): CheckoutSafety {
+  // An installed app dir belongs to its owner (5-main): git runs as that owner, as
+  // readAppSource does, or the root shell's git refuses it as dubious ownership.
+  const as = authorGitOptions(appDir);
+  const lines = (args: string[]): string[] | null => {
+    try {
+      return execFileSync('git', ['-C', appDir, ...args],
+        { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...GIT_ENV, ...as.env } }).toString().split('\n').filter(Boolean);
+    } catch { return null; }
+  };
+  const changes = lines(['status', '--porcelain']);
+  const count = lines(['rev-list', '--count', 'HEAD', '--branches', '--not', '--remotes']);
+  const unpushed = count && /^\d+$/.test(count[0] ?? '') ? Number(count[0]) : null;
+  const stashes = lines(['stash', 'list'])?.length ?? null;
+  return {
+    clean: changes !== null && changes.length === 0 && unpushed === 0 && stashes === 0,
+    changes: changes ? changes.slice(0, 50) : null,
+    unpushed,
+    stashes,
+  };
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+
+/** Why a dev checkout is not replaced, naming the work a replace would put in trash. */
+export function checkoutRefusal(appId: string, s: CheckoutSafety, force: string): string {
+  const work: string[] = [];
+  if (s.changes === null) work.push('its git state could not be read');
+  else if (s.changes.length) {
+    const names = s.changes.slice(0, 3).map((l) => l.slice(3)).join(', ');
+    work.push(`${plural(s.changes.length, 'changed file')} (${names}${s.changes.length > 3 ? ', …' : ''})`);
+  }
+  if (s.unpushed === null) work.push('unpushed commits unknown');
+  else if (s.unpushed) work.push(plural(s.unpushed, 'unpushed commit'));
+  if (s.stashes) work.push(plural(s.stashes, 'stash'));
+  return `'${appId}' is a dev checkout with work in no release: ${work.join(', ')}. `
+    + `Commit and push it, or replace it anyway (${force}); the old tree, .git included, is kept in nexus/trash.`;
+}
+
+/** An install refused over a dev checkout that holds work (the shell answers 409 `dev-checkout`). */
+export class DevCheckoutError extends Error {
+  readonly code = 'dev-checkout';
+  constructor(message: string, public readonly checkout: CheckoutSafety) {
+    super(message);
+    this.name = 'DevCheckoutError';
+  }
+}
+
 export interface CheckoutStatus {
   repository: string | null;
   branch:     string | null;

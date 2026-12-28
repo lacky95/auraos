@@ -47,7 +47,7 @@ const PRIVILEGED_PERMISSIONS = [
   'notifications.locked', 'notifications.popup', 'notifications.read', 'notifications.systemModal',
   'terminal.embed', 'terminal.sessions.list', 'terminal.screen.read', 'terminal.sessions.input',
   'terminal.fs.read', 'terminal.fs.write', 'terminal.fs.move', 'terminal.fs.delete',
-  'apps.view', 'apps.embed',
+  'apps.view', 'apps.embed', 'shell.flight', 'shell.overlays',
 ];
 const PRIVILEGED_PATTERNS = [
   /^system\.kv\.os\.[A-Za-z0-9_-]{1,128}\.write$/, /^credential\.read:[A-Z_][A-Z0-9_]{0,63}$/, /^context\.read:[A-Z_][A-Z0-9_]{0,127}$/,

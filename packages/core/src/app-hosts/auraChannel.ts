@@ -166,6 +166,13 @@ export const AURA_CHANNEL_MESSAGES = {
   'aura.flight.closing': TO_APP,
   'aura.flight.action': TO_APP,
 
+  // App overlays (owner, 2026-12-23: the Shell Overlay API). Only an overlay's
+  // own frame may send them (shell auraChannelShell.ts OVERLAY_FRAME_ONLY);
+  // the shell names the overlay from the frame, never from the payload.
+  'aura.overlay.resize': TO_SHELL,
+  'aura.overlay.close': TO_SHELL,
+  'aura.overlay.action': TO_SHELL,
+
   // Terminal embed
   'aura.terminal.ready': FROM_EMBEDDED,
   'aura.terminal.locked': FROM_EMBEDDED,
@@ -218,7 +225,7 @@ export interface AuraApprovalResult {
   approvalId: string;
   ok: boolean;
   error?: string;
-  /** D102: the owner's optional words with a denial (`error: 'denied'`). Grants nothing. */
+  /** D102: the owner's optional words with a denial (`error: 'denied'`) or an approval (owner, 2026-12-23). Grants nothing. */
   feedback?: string;
 }
 
@@ -239,8 +246,8 @@ export interface AuraUserConfirmRequest {
 /**
  * `aura.user.confirm.result`: only whether the owner confirmed, and then the
  * single-use approval id the app's server presents (consumed once). Never a
- * password or a session. D102: `feedback`, only on a no, is the owner's own
- * optional message typed with Deny.
+ * password or a session. D102: `feedback` is the owner's own optional
+ * message typed with Deny or (owner, 2026-12-23) Approve.
  */
 export interface AuraUserConfirmResult {
   type: 'aura.user.confirm.result';

@@ -144,11 +144,14 @@ contractCase('boot-init-inert', 'boot: a failing runtime init() is logged and ne
 /** A restart over fakes: one app with `instances`, a `multi` activity manifest, the calls in order. */
 function restartOver({ placement = true, startFails = false, instances = [{ instanceId: 'io.ex.a-1', appId: 'io.ex.a', owner: 'u1', inPool: false }] } = {}) {
   const order = [];
+  const reloads = [];
   const acts = [{ activityId: 'io.ex.a-1#a1', instanceId: 'io.ex.a-1', path: '/doc', title: 'Doc', createdAt: new Date(0).toISOString() }];
   let n = 0;
   const ports = {
     getManifest: (appId) => (appId === 'io.ex.a' ? { id: appId, activityMode: 'multi', componentType: 'activity' } : undefined),
     getInstancesByApp: () => instances,
+    // The manifest is re-read before anything stops.
+    reloadManifest: (appId) => { reloads.push([appId, order.length]); },
     stop: async (id) => { order.push(`stop ${id}`); },
     stopAll: async (appId) => { order.push(`stopAll ${appId}`); },
     start: async (appId, o) => { order.push(`start ${appId} ${o.userId}`); if (startFails) throw new Error('no start'); return 'io.ex.a-2'; },
@@ -166,7 +169,7 @@ function restartOver({ placement = true, startFails = false, instances = [{ inst
   OsEventBus.on('app:restarted', on.restarted);
   OsEventBus.on('app:restartFailed', on.failed);
   const off = () => { OsEventBus.off('app:restarting', on.restarting); OsEventBus.off('app:restarted', on.restarted); OsEventBus.off('app:restartFailed', on.failed); };
-  return { restart: createInstanceRestart(ports), order, off };
+  return { restart: createInstanceRestart(ports), order, reloads, off };
 }
 
 contractCase('restart-order', 'restart: placement snapshot, app:restarting, stop, start, activities re-opened, placed, app:restarted; placed again 3 s later', async () => {
@@ -178,6 +181,7 @@ contractCase('restart-order', 'restart: placement snapshot, app:restarting, stop
       'snapshot u1 io.ex.a-1#a1', 'app:restarting io.ex.a', 'stopAll io.ex.a', 'start io.ex.a u1', 'open io.ex.a-2',
       'place u1 io.ex.a-1#a1>io.ex.a-2#a1 true', 'app:restarted io.ex.a',
     ]);
+    assert.deepEqual(r.reloads, [['io.ex.a', 0]], 'the edited manifest is re-read once, before anything stops');
     assert.equal(result.instanceId, 'io.ex.a-2');
     assert.equal(result.workspacesUpdated, true);
     assert.deepEqual(result.restored.map((x) => [x.from, x.to, x.path, x.title]), [['io.ex.a-1#a1', 'io.ex.a-2#a1', '/doc', 'Doc']]);

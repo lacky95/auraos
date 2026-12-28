@@ -22,8 +22,13 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KvValue } from '@aura/kv-store';
 
-/** The preferences that are per user. Everything else in `os` stays OS-wide. */
-export const USER_PREF_KEYS = Object.freeze(['theme', 'locale', 'keymap', 'workspaces', 'app-mru', 'session', 'lastWindow'] as const);
+/**
+ * The preferences that are per user. Everything else in `os` stays OS-wide.
+ * `dock-pins` (string[] of app ids, in dock order) and `launcher-tags`
+ * (`{ tags: string[]; assigned: Record<appId, string[]> }`, the user's own
+ * launcher tags) belong to the Web Shell's dock and launcher.
+ */
+export const USER_PREF_KEYS = Object.freeze(['theme', 'locale', 'keymap', 'workspaces', 'app-mru', 'session', 'lastWindow', 'dock-pins', 'launcher-tags'] as const);
 export type UserPrefKey = (typeof USER_PREF_KEYS)[number];
 export const isUserPrefKey = (key: string): key is UserPrefKey => (USER_PREF_KEYS as readonly string[]).includes(key);
 

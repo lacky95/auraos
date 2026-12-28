@@ -458,6 +458,11 @@ command lines, environment, mounts, home). A session never gains the app's
 group or any capability; access to an app's files as yourself goes through an
 authorized mount.
 
+**No app credential in a session:** an ordinary session gets neither an
+`AURA_INSTANCE_TOKEN` nor Context keys, whatever its `--home`: entering an app
+never gives you the app's access or its secrets. Do OS work (`aura`, MCP servers
+that need the shell) from your Terminal.
+
 **Runtime limitation (container runtime, Linux):** a session as yourself
 (`private`, `ephemeral`) lists only its own processes. Linux shows a process
 list either per process owner or to everyone in the PID namespace, so showing

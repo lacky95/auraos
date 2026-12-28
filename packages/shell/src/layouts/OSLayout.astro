@@ -9,27 +9,30 @@ import AppHostSetupBar from '../components/shell/AppHostSetupBar.astro';
 import OwnerPasswordDialog from '../components/shell/OwnerPasswordDialog.astro';
 import TerminalShareDialog from '../components/shell/TerminalShareDialog.astro';
 import LastWindowDialog from '../components/shell/LastWindowDialog.astro';
+import NewAppWizard from '../components/shell/NewAppWizard.astro';
 import NotificationCenter from '../components/shell/notifications/NotificationCenter.astro';
 import NotificationToasts from '../components/shell/notifications/NotificationToasts.astro';
 import NotificationDialogs from '../components/shell/notifications/NotificationDialogs.astro';
 import LockScreenNotifications from '../components/shell/notifications/LockScreenNotifications.astro';
 import KeyboardOverlay from '../components/shell/keyboard/KeyboardOverlay.astro';
 import FlightLayer from '../components/shell/flight/FlightLayer.astro';
+import OverlayLayer from '../components/shell/overlays/OverlayLayer.astro';
 import ClientSession from '../components/shell/ClientSession.astro';
 import DeveloperModeBadge from '../components/shell/DeveloperModeBadge.astro';
 import AccessModeWarning from '../components/shell/AccessModeWarning.astro';
 import { ThemeManager, readUserPrefValue } from '@aura/core';
 import { localOwnerId, requestUserId } from '../lib/userContext';
-import type { AppManifest, ColorMode } from '@aura/core';
+import type { ColorMode } from '@aura/core';
+import type { DockBoot } from '../lib/dockPins';
 import { sharedKv } from '../lib/sharedKv';
 
 interface Props {
-  pinnedApps?: AppManifest[];
-  /** Per-app enable/disable map. Threaded down to the Dock so its tiles can
-   *  carry `data-enabled` for the live SSE-driven toggle. */
-  enabledMap?: Record<string, boolean>;
+  /** The dock's pins and recency (pages/index.astro reads them with the other prefs). */
+  dock?: DockBoot;
+  /** The user's launcher tags (pref `launcher-tags`), for the launcher. */
+  launcherTags?: { value: unknown; userId: string | null };
 }
-const { pinnedApps = [], enabledMap = {} } = Astro.props;
+const { dock, launcherTags } = Astro.props;
 
 // SSR theme load now goes through the OS KV (Redis) directly — no app
 // dependency. `bootstrapKv()` ensures `os/theme` exists before this SSR
@@ -540,14 +543,14 @@ const activeThemeId   = activeTheme.id;
     <main id="desktop">
       <slot />
     </main>
-    <Dock apps={pinnedApps} enabledMap={enabledMap} />
+    <Dock boot={dock} />
   </div>
   <!--
     LauncherOverlay mounted at body root (not inside the dock) so its
     position:fixed isn't subject to any potential ancestor stacking context
     or overflow:auto clipping from #dock / #os-root.
   -->
-  <LauncherOverlay />
+  <LauncherOverlay tags={launcherTags} />
   <!--
     Notification list (drop-up / phone sheet, z 1060) and pop-ups (z 1070),
     at body root like the launcher — outside #os-root's grid. Both attach to
@@ -561,6 +564,8 @@ const activeThemeId   = activeTheme.id;
   <FlightLayer />
   <!-- Virtual keyboard: one shell-owned keyboard for every activity (z 1065). -->
   <KeyboardOverlay />
+  <!-- App overlays (owner, 2026-12-23: the Shell Overlay API), z 1300: below the system modals, the lock screen and the owner dialog. -->
+  <OverlayLayer />
   <!-- D3, D60: the permanent Developer mode indicator (z 1870, no pointer events; below the
        system modals and the lock screen, and the trusted dialogs are in the top layer). -->
   <DeveloperModeBadge />
@@ -569,6 +574,7 @@ const activeThemeId   = activeTheme.id;
   <OwnerPasswordDialog />
   <TerminalShareDialog />
   <LastWindowDialog />
+  <NewAppWizard />
   <!--
     LockScreenOverlay mounted last so its z-index 2000 sits above every
     other shell surface (launcher 1000, focus-view 50, dock, statusbar,

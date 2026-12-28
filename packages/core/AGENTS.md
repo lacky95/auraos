@@ -29,7 +29,7 @@ resource: context users homes
 communication: interfaces app-hosts content
 system-management: nexus patches release infra updater contract capabilities setup catalog builds asi
 platform-services: notifications
-presentation-contracts: theme layout keymap flight
+presentation-contracts: theme layout keymap flight presentation
 ```
 
 | Sector | Responsibility | Not here |
@@ -41,7 +41,7 @@ presentation-contracts: theme layout keymap flight
 | **Communication** (`interfaces`, `app-hosts`, `content`) | the Interface Registry, App Host routing and gateway contracts, content providers | sockets, HTTP and WS, which are server-layer transport |
 | **System Management** (`nexus`, `patches`, `release`, `infra`, `updater`, `contract`, `capabilities`, `setup`, `catalog`, `builds`, `asi`) | install and remove, sources, app contract checks, patch series, releases (incl. the 7a activation lock and crash points) and D94 infra, the self-updater, the capability registry, the `tools[]` allowlist (`capabilities/tool-allowlist.ts`, a leaf) and provisioning; app setup (D108); installed apps and builds (Phase 8); `asi`, the host-system interface contract (D141) | grants (Identity & Security) |
 | **Platform services** (`notifications`) | a system service reached through its contract; not a kernel sector (D97 §4) | kernel decisions |
-| **Presentation contracts** (`theme`, `layout`, `keymap`, `flight`) | themes and icons, layout strategies, keymaps, window flight shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
+| **Presentation contracts** (`theme`, `layout`, `keymap`, `flight`, `presentation`) | themes and icons, layout strategies, keymaps, window flight, overlays, shared by the Web Shell, the SDK types and Settings; **outside the kernel boundary** (labelled now, relocated after the alpha) | anything the headless kernel needs |
 
 ## Dependency direction
 
@@ -55,7 +55,7 @@ presentation-contracts: theme layout keymap flight
 
 ## Public contract
 
-- **Today:** others import the root `@aura/core` (`src/index.ts`) or the leaf subpaths in `package.json` `exports` (`theme`, `keymap`, `setup-tickets`, `system-identity`, `runtime-master`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `step-journal`).
+- **Today:** others import the root `@aura/core` (`src/index.ts`) or the leaf subpaths in `package.json` `exports` (`theme`, `keymap`, `setup-tickets`, `system-identity`, `runtime-master`, `system-apps`, `workload-env`, `logger`, `host-rules`, `aura-channel`, `step-journal`, `scaffold-config`).
 - **Don't widen the barrel with implementation classes.** Phase 8 narrows it.
 - **Inside core**, a cross-module import targets the other module's `index.ts`, a leaf (`types.ts`, `contracts.ts`, `keys.ts`, `ari.ts`) or a declared contract leaf (`CONTRACT_LEAVES` in `tools/dep-check.mjs`); Foundation is imported directly. The rest is baselined (Phase 8).
 - **Module files** (contract, keys, events, invariants): `src/auth/`, `src/approvals/`, `src/nexus/`, `src/app-hosts/`, `src/app-manager/`, `src/runtimes/` each have an `AGENTS.md`.

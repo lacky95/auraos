@@ -10,7 +10,7 @@ import { describeClose } from '../../../../../lib/activityClose.js';
 /**
  * Flight transitions.
  *
- *   POST …/flight/takeoff  body `{ rect? }` — window → flight (needs system.overlay)
+ *   POST …/flight/takeoff  body `{ rect? }`: window → flight (needs shell.flight, owner-granted)
  *   POST …/flight/land                     — flight → window (active workspace)
  *   POST …/flight/close    body `{ reason? }` — a USER close. Closes at once,
  *        unless the app turned the veto on (`confirmClose`): then the app gets
@@ -37,14 +37,14 @@ export const POST: APIRoute = async ({ params, request }) => {
         // drawer come back where the user last had them.
         await loadFlightMemory();
         const last = rememberedFlight(a.appId, a.path);
-        const flight = mgr.takeOffActivity(id, {
+        const flight = await mgr.takeOffActivity(id, {
           ...(body?.rect ? { rect: body.rect } : {}),
           ...(last ? { anchor: last.anchor, edgeSize: last.edgeSize } : {}),
         }, by);
         return jsonResponse({ activityId: id, presentation: 'flight', flight });
       } catch (err) {
         const msg = (err as Error).message;
-        return errorResponse(msg, /system\.overlay/.test(msg) ? 403 : /limit/.test(msg) ? 409 : 400);
+        return errorResponse(msg, /shell\.flight/.test(msg) ? 403 : /limit/.test(msg) ? 409 : 400);
       }
     case 'land':
       if (a.presentation !== 'flight') return errorResponse(`Activity ${id} is not a flight`, 409);

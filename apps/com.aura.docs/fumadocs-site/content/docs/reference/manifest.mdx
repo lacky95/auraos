@@ -59,7 +59,7 @@ prints a portability note for each environment-bound field; `aura dev new` write
 | `backgroundService` | boolean | default `false` | requirement | the backend keeps running after its last window closes |
 | `keepRunningOnBuild` | boolean | default `false` | requirement | a new build does not restart the running instances |
 | `viewConfig` | object | required | presentation | the default window size |
-| `flight` | object | optional | presentation | free-flight activities: modes, sizes, the cap (needs `system.overlay`) |
+| `flight` | object | optional | presentation | free-flight activities: modes, sizes, the cap (needs `shell.flight`) |
 | `lifecycleBasePath` | string | default `'/api/lifecycle'` | informational | parsed, not read: the hooks are always at `/api/lifecycle` |
 | `preferredLayout` | string | default `'any'` | presentation | the layout strategy the app prefers |
 | `keymapActions` | list | default `[]` | presentation | remappable shortcuts in Settings → Keyboard |

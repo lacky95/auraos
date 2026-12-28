@@ -68,6 +68,15 @@ export function filesDigest(files: readonly CreateFile[]): string {
   return sha256(JSON.stringify(rows));
 }
 
+/** Shell-rendered files with the manifest's fresh `originId` left out (digest only, never what is written). */
+function withoutOriginId(files: readonly CreateFile[]): CreateFile[] {
+  return files.map((f) => {
+    if (landingPath(f.relPath) !== MANIFEST) return f;
+    const { originId: _fresh, ...manifest } = JSON.parse(f.content) as Record<string, unknown>;
+    return { ...f, content: JSON.stringify(manifest) };
+  });
+}
+
 /**
  * SHA-256 of a staged tree (a clone), with its manifest's `originId` left
  * out: a clone gets a fresh one on every staging, and the retry must hash
@@ -317,6 +326,12 @@ export const SCAFFOLD_MAX_BYTES = 1_000_000;
 export interface ScaffoldEnv {
   appsDir(scope: CreateScope): string | null;
   exists(path: string): boolean;
+  /**
+   * The shell rendered the files itself from a `config` request (lib/scaffoldConfig.ts). It gives the
+   * manifest a fresh `originId` each time, so the digest leaves that out, as a clone's does: the
+   * approved retry must hash the same. Never for files a client sent.
+   */
+  rendered?: boolean;
 }
 
 export interface ValidScaffold {
@@ -405,7 +420,7 @@ export function validateScaffold(body: Record<string, unknown>, env: ScaffoldEnv
   }
   const target: CreateTarget = {
     via: 'scaffold', appId, scope, dest, replaces: replacing,
-    files: { digest: filesDigest(list), count: list.length, bytes: totalBytes },
+    files: { digest: filesDigest(env.rendered ? withoutOriginId(list) : list), count: list.length, bytes: totalBytes },
     ...(body['summary'] !== undefined ? { summary: body['summary'] as string } : {}),
     ...(body['plan'] !== undefined ? { plan: body['plan'] } : {}),
   };

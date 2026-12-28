@@ -24,6 +24,24 @@ test('mint → verify round-trips the claims', () => {
   assert.deepEqual(t.verify(sc.token), { instanceId: 'com.example.app-2', sidecar: 'db' });
 });
 
+test('session tokens: no rotation, bound to an open session, gone with it or the instance', () => {
+  const t = new InstanceTokens(fresh().file);
+  assert.equal(t.mintSession('io.none-1', 's-0', 'u1'), null, 'no nonce: no session token');
+  const own = t.mint('com.aura.terminal-7', undefined, 'u1');
+  const s1 = t.mintSession('com.aura.terminal-7', 's-1', 'u1');
+  assert.deepEqual(t.verify(s1), { instanceId: 'com.aura.terminal-7', userId: 'u1', session: 's-1' });
+  assert.deepEqual(t.verify(own.token), { instanceId: 'com.aura.terminal-7', userId: 'u1' }, 'the instance\'s own token keeps working');
+  const s2 = t.mintSession('com.aura.terminal-7', 's-2', 'u1');
+  t.endSession('s-1');
+  assert.equal(t.verify(s1), null, 'its session ended');
+  assert.ok(t.verify(s2), 'another session is unaffected');
+  t.mint('com.aura.terminal-7', undefined, 'u1');
+  assert.equal(t.verify(s2), null, 'a new life of the instance ends every session token');
+  // Never a sidecar's: a session claim with `s` does not verify.
+  const sc = t.mint('io.other-1', 'db');
+  assert.ok(t.verify(sc.token));
+});
+
 test('the `u` claim names the user an owned instance acts for; tokens without it stay valid', () => {
   const t = new InstanceTokens(fresh().file);
   const owned = t.mint('com.example.app-3', undefined, 'default');

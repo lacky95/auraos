@@ -47,7 +47,7 @@ setup.start()                        ← this.setup?.start()
 supervisor.startServices()           ← this.startService(m.id) / this.start(m.id) loops (D3: done; services first, then autoStart)
 ```
 
-`setup.start()` keeps its place (after the pool refill, before services). `migrateGrantInstallations` keeps its place between `migrateAppHosts` and `migrateRuntimes` (it is not in today's golden; D7 adds it).
+`setup.start()` keeps its place (after the pool refill, before services). `migrateGrantInstallations` keeps its place between `migrateAppHosts` and `migrateRuntimes` (it is not in today's golden; D7 adds it); `migrateFlightGrants` (owner 2026-12-23, `shell.flight`) runs right after it.
 
 ## Golden extension (proposal for D7)
 

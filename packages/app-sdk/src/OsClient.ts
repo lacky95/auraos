@@ -46,6 +46,7 @@ import { ActivityApi } from './activity.js';
 import { InterfacesApi } from './interfaces.js';
 import { NotificationsApi, type CreateResult } from './notifications.js';
 import { FlightApi } from './flight.js';
+import { ShellApi } from './overlays.js';
 import { UserApi } from './user.js';
 import { StorageApi } from './storage.js';
 import { ContextApi } from './aura-context.js';
@@ -109,9 +110,17 @@ export class OsClient {
   /**
    * Free-flight activities — small floating popups of your app above every
    * workspace that can perch on a screen edge as a tab. Needs
-   * `system.overlay`. See ./flight.ts.
+   * `shell.flight`, granted by the owner. See ./flight.ts.
    */
   readonly flight: FlightApi;
+  /**
+   * The shell's public UI contract (owner, 2026-12-23): `shell.overlays`
+   * draws highlights, spotlights, arrows, popovers, banners and custom boxes
+   * over the desktop (needs `shell.overlays`, granted by the owner), and
+   * `shell.anchors.ids` lists the public anchor ids they attach to. See
+   * ./overlays.ts.
+   */
+  readonly shell: ShellApi;
   /**
    * The user this app acts for: `get()` and `onChange()` (D46). The owner's
    * `confirm()` asks for their yes in AuraOS's own dialog, with the password
@@ -163,6 +172,7 @@ export class OsClient {
     this.interfaces = new InterfacesApi(this);
     this.notifications = new NotificationsApi();
     this.flight = new FlightApi(this);
+    this.shell = new ShellApi();
     this.user = new UserApi(this);
     this.storage = new StorageApi();
     this.context = new ContextApi();

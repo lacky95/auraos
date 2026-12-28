@@ -18,9 +18,11 @@
  * answers with it): no duplicate request, no second notification. Every
  * outcome other than approved is printed as one JSON line on stdout when
  * stdout is not a terminal (`{"approval": {"outcome": …}}`), with the
- * owner's denial feedback when they gave any.
+ * owner's denial feedback when they gave any. An approval with the owner's
+ * feedback (owner, 2026-12-23) prints it on stderr before the command goes on.
  */
 import { APPROVAL_REFUSAL_TEXT } from '@aura/core';
+import type { Command } from 'commander';
 import { issueSetupCode } from './setup-ticket.js';
 import { shellFetch } from './identity.js';
 
@@ -53,6 +55,80 @@ export const APPROVAL_HEADER = 'X-Aura-Approval';
 export const POLL_MS = 2_000;
 /** D102: a non-interactive caller whose request is on hold exits with this (EX_TEMPFAIL). */
 export const EXIT_ON_HOLD = 75;
+
+// ── the requester's note (owner, 2026-12-23) ────────────────────────────────
+
+/**
+ * `--purpose <text>`: the caller's own words for the approval dialog, what it
+ * asks for and why. Every call of the command sends it in this header; a
+ * route that asks the owner shows it as the request's labelled reason
+ * (shell lib/approvals/service.ts `presentedPurpose`), never as AuraOS's
+ * text. The same name `aura secret ask` and `aura grant iface` used first.
+ */
+export const PURPOSE_HEADER = 'X-Aura-Approval-Purpose';
+export const PURPOSE_FLAGS = '--purpose <text>';
+export const PURPOSE_HELP = 'why you need this, shown in the approval dialog as your note (keep it short: what and why)';
+/** The server keeps at most this much (shell lib/approvals/display.ts `requesterReason`). */
+const MAX_PURPOSE = 300;
+
+/**
+ * The commands that can raise an approval dialog (from a Terminal, any call
+ * of theirs a route answers with needs-approval): each takes `--purpose`.
+ * test/purpose.test.ts checks every one exists.
+ */
+export const PURPOSE_COMMANDS: readonly string[] = [
+  // kubectl verbs (owner views such as `get perms`, grants, installs, deletes, an OS restart)
+  'get', 'describe', 'grant', 'revoke', 'install', 'delete', 'restart',
+  'mount', 'mount add', 'mount rm',
+  'cap install', 'cap update', 'cap doctor', 'cap remove', 'cap grant', 'cap revoke', 'cap registry add', 'cap registry remove',
+  'nexus app install', 'nexus app update', 'nexus install', 'nexus update',
+  'dev new', 'dev clone', 'dev origin', 'dev checkout', 'dev open', 'dev patch activate', 'dev update', 'dev rebuild', 'dev restart',
+  'admin grants', 'admin grant', 'admin revoke', 'admin dev system-decision', 'admin notif release',
+  'admin access-report', 'admin contract-report', 'admin audit', 'admin security list', 'admin security set',
+  'admin homes plan', 'admin homes ownership', 'admin homes import-report', 'admin homes import', 'admin homes reset',
+  'admin identity check', 'admin apps privileges', 'admin apps run-as',
+  'shell mode', 'mode', 'secret ask', 'secret ls', 'secret rm', 'apikey create', 'apikey ls', 'apikey revoke',
+  'runtime set', 'runtime enable', 'runtime disable', 'runtime default', 'runtime override set', 'runtime override rm', 'runtime migrate',
+  'jump', 'master', 'master ls', 'master end', 'root', 'root ls', 'root end',
+  'admin app set-type-review', 'admin apps execution-seal report', 'admin context-key reinit', 'admin security reset', 'admin security reconfirm',
+  'admin infra apply', 'admin infra doctor', 'admin infra credential set', 'admin infra credential rm', 'admin overlay apply', 'admin overlay report',
+  'admin release-mounts', 'admin user-id report', 'admin user-id migrate', 'admin user-id rollback', 'admin user-id finalize', 'system patch activate',
+  'app remove', 'app perm grant', 'app perm revoke',
+];
+
+let approvalPurpose: string | null = null;
+
+/**
+ * Keep the note for this process's calls: one line, bounded. A command
+ * re-dispatched without the option (`aura grant caps` runs `cap grant`)
+ * keeps it; `null` clears it.
+ */
+export function setApprovalPurpose(text: unknown): void {
+  if (text === null) { approvalPurpose = null; return; }
+  if (typeof text !== 'string') return;
+  const s = text.replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, MAX_PURPOSE);
+  if (s) approvalPurpose = s;
+}
+
+/** The header that carries the note, percent-encoded (a header value is bytes); none without one. */
+export function purposeHeaders(): Record<string, string> {
+  return approvalPurpose ? { [PURPOSE_HEADER]: encodeURIComponent(approvalPurpose) } : {};
+}
+
+/** Give every command in PURPOSE_COMMANDS the one `--purpose` option, and keep its value for the calls. */
+export function addPurposeOption(program: Command): void {
+  for (const path of PURPOSE_COMMANDS) {
+    let cmd: Command | undefined = program;
+    for (const name of path.split(' ')) cmd = cmd?.commands.find((c) => c.name() === name);
+    if (cmd && !cmd.options.some((o) => o.long === '--purpose')) cmd.option(PURPOSE_FLAGS, PURPOSE_HELP);
+  }
+  // A parent that takes it too (`mount`, `root`) parses it wherever it stands on the line: look up the chain.
+  program.hook('preAction', (_root, action) => {
+    for (let c: Command | null = action; c; c = c.parent) {
+      if (c.opts()['purpose'] !== undefined) { setApprovalPurpose(c.opts()['purpose']); return; }
+    }
+  });
+}
 
 /** How a wait ended. `on_hold`: the owner put it on hold and this caller does not wait for it. */
 export type ApprovalOutcome = 'approved' | 'denied' | 'expired' | 'cancelled' | 'on_hold' | 'unknown';
@@ -143,7 +219,7 @@ export async function postJson<T>(path: string, body: unknown, opts: { approvalI
     method: 'POST',
     intent: 'self',
     ...(opts.waitUpTo ? { waitUpTo: opts.waitUpTo } : {}),
-    headers: { 'Content-Type': 'application/json', ...(opts.approvalId ? { [APPROVAL_HEADER]: opts.approvalId } : {}) },
+    headers: { 'Content-Type': 'application/json', ...purposeHeaders(), ...(opts.approvalId ? { [APPROVAL_HEADER]: opts.approvalId } : {}) },
     body: JSON.stringify(body),
   });
   const text = await res.text();
@@ -295,7 +371,10 @@ export async function askOwner(
   const r = await (opts.wait ?? waitForApproval)(id, {
     onHold: (v) => print(`On hold in the AuraOS desktop until ${heldUntil(v)}. Still waiting; Ctrl-C withdraws it.`),
   });
-  if (r.outcome === 'approved') return { approvalId: id };
+  if (r.outcome === 'approved') {
+    if (r.view?.feedback) print(`Approved, with the owner's note: ${r.view.feedback}`);
+    return { approvalId: id };
+  }
   if (r.outcome === 'on_hold') exitOnHold(id, r.view ?? {}, print);
   printApprovalResult(id, r);
   return { refused: `not approved: ${outcomeText(r)}`, outcome: r.outcome, ...(r.view?.feedback ? { feedback: r.view.feedback } : {}) };

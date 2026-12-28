@@ -269,6 +269,8 @@ export class AppManager {
     // Before the scan: an install a crash interrupted is finished or undone (Phase 7a).
     this.catalog.recoverInstalls();
     await this.registry.init();
+    // A watcher re-read of an installed app's manifest changes what is derived from it too.
+    this.registry.onManifestChange(() => this.catalog.refreshProjections());
     this.catalog.refreshProjections();
     console.log(`[AppManager] Ready. Apps found: ${this.registry.getAll().length}`);
     // D7: the runtimes' init (D121 O4 seam), adoption of the survivors, their reconcile, the tokenless
@@ -277,6 +279,8 @@ export class AppManager {
     await this.catalog.migrateAppHosts();
     // S1: app grants pinned to their installation, before the Context migration grants more.
     await this.catalog.migrateGrantInstallations();
+    // Owner 2026-12-23: shell.flight becomes a grant; apps that declared it keep it. Before any restore or start.
+    await this.catalog.migrateFlightGrants();
     // D117 R4: before any start, the explicit execution identities are sealed (the rest refuses until the owner's run-as).
     await this.catalog.migrateExecutionSeals();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.
@@ -435,7 +439,7 @@ export class AppManager {
   updateFlight(activityId: string, patch: FlightPatch, by?: string): FlightState | null { return this.flight.updateFlight(activityId, patch, by); }
   notifyFlight(activityId: string, notice: FlightNotice | null, by?: string): FlightState | null { return this.flight.notifyFlight(activityId, notice, by); }
   landFlight(activityId: string, by?: string): boolean { return this.flight.landFlight(activityId, by); }
-  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): FlightState { return this.flight.takeOffActivity(activityId, init, by); }
+  takeOffActivity(activityId: string, init: Partial<FlightState> = {}, by?: string): Promise<FlightState> { return this.flight.takeOffActivity(activityId, init, by); }
   getFlights(): AppActivity[] { return this.flight.getFlights(); }
 
   async closeActivity(activityId: string): Promise<ActivityCloseResult> { return this.activities.closeActivity(activityId); }

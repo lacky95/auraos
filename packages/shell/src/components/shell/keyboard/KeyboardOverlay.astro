@@ -90,10 +90,11 @@ import { NATIVE_KEYBOARD_JS } from '../../../lib/keyboard/nativeKeyboardScript.t
   .aura-vkb[data-mode="floating"],
   .aura-vkb[data-mode="activity"] { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5), var(--aura-glow-subtle, none); }
   /* In a shell dialog (dialogHost.ts): full width at the bottom of the viewport,
-     whatever mode it has elsewhere; it can't float, attach or push there. */
+     whatever mode it has elsewhere; it can't float, attach or push there. It sits
+     above the Dock's strip, where the dialog shows the ⌨ button (OwnerPasswordDialog). */
   .aura-vkb[data-host="dialog"] {
     left: 0; right: 0; top: auto; width: auto; height: auto;
-    bottom: calc(env(safe-area-inset-bottom, 0px) / 2);
+    bottom: calc(var(--aura-dock-height) + env(safe-area-inset-bottom, 0px) / 2);
     max-height: 48vh; max-height: 48dvh;
     border-left: none; border-right: none; border-bottom: none;
     box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.4);

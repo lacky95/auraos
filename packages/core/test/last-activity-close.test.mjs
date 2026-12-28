@@ -17,7 +17,7 @@ import { createActivityService } from '../dist/activities/index.js';
 import { OsEventBus } from '../dist/ipc/OsEventBus.js';
 import { createFlightTracker } from '../dist/flight/index.js';
 
-const BG = { id: 'io.bg.app', name: 'Bg', componentType: 'activity', activityMode: 'multi', backgroundService: true, permissions: ['system.overlay'], flight: { maxPerApp: 2 } };
+const BG = { id: 'io.bg.app', name: 'Bg', componentType: 'activity', activityMode: 'multi', backgroundService: true, permissions: ['shell.flight'], flight: { maxPerApp: 2 } };
 const FG = { id: 'io.fg.app', name: 'Fg', componentType: 'activity', activityMode: 'multi', backgroundService: false };
 
 function fakeManager() {
@@ -37,7 +37,7 @@ function fakeManager() {
     catalog: { getManifest: manifests },
     services: {}, previews: {}, flight: null,
   });
-  const flight = createFlightTracker({ activities: activities.flightPort, catalog: { getManifest: manifests } });
+  const flight = createFlightTracker({ activities: activities.flightPort, catalog: { getManifest: manifests }, grants: { mayFly: async () => true } });
   return {
     stops,
     run(id) { running.add(id); },
@@ -106,7 +106,7 @@ test('a flight is a window of its instance: takeoff and landing are no close, an
   await m.open('io.bg.app-1#a1', BG.id, 'io.bg.app-1');
   await m.open('io.bg.app-1#a2', BG.id, 'io.bg.app-1');
   const ev = closedEvents();
-  m.takeOffActivity('io.bg.app-1#a2', { rect: { x: 0, y: 0, w: 300, h: 200 } });
+  await m.takeOffActivity('io.bg.app-1#a2', { rect: { x: 0, y: 0, w: 300, h: 200 } });
   assert.equal(m.getActivitiesByInstance('io.bg.app-1').length, 2, 'takeoff keeps the activity');
   const r = await m.closeActivity('io.bg.app-1#a1');
   assert.equal(r.lastOfInstance, false, 'the flight still holds the instance');
@@ -127,7 +127,7 @@ test('closing an activity that is already gone reports nothing closed', async ()
 // D2: an AppManager built directly gets flights only when a tracker is handed
 // in (bootSystem() does so in `desktop`); without one every flight member
 // answers `presentation-unavailable`.
-test('the facade delegates flights to the handed-in tracker; without one they are presentation-unavailable', () => {
+test('the facade delegates flights to the handed-in tracker; without one they are presentation-unavailable', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-flight-facade-'));
   try {
     const dirs = { appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: join(dataDir, 'rootfs'), toolchainDir: join(dataDir, 'tc') };
@@ -135,7 +135,7 @@ test('the facade delegates flights to the handed-in tracker; without one they ar
     assert.deepEqual(desktop.getFlights(), []);
     assert.equal(desktop.landFlight('io.bg.app-1#a1'), false, 'an unknown activity does not land');
     assert.equal(desktop.updateFlight('io.bg.app-1#a1', { folded: true }), null);
-    assert.throws(() => desktop.takeOffActivity('io.bg.app-1#a1'), (e) => e.code === 'activity-not-found');
+    await assert.rejects(desktop.takeOffActivity('io.bg.app-1#a1'), (e) => e.code === 'activity-not-found');
     const server = composeAppManager(dirs);
     for (const call of [() => server.getFlights(), () => server.landFlight('x#a1'), () => server.takeOffActivity('x#a1'), () => server.notifyFlight('x#a1', null)]) {
       assert.throws(call, (e) => e.code === 'presentation-unavailable');

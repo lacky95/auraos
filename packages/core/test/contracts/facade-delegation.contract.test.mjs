@@ -129,11 +129,13 @@ test(`${label} init: the boot order as module calls (the boot-order golden, run)
     'catalog.prepareAppHostGuard',
     'catalog.recoverInstalls',
     'catalog.registry.init',
+    'catalog.registry.onManifestChange',
     'catalog.refreshProjections',
     'catalog.registry.getAll',
     'lifecycle.bootAdopt',
     'catalog.migrateAppHosts',
     'catalog.migrateGrantInstallations',
+    'catalog.migrateFlightGrants',
     // D117 R4: the execution seal migration, before any start.
     'catalog.migrateExecutionSeals',
     'lifecycle.initializeRuntimeSettingsOnce',

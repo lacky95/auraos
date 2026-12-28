@@ -51,7 +51,7 @@ export const POST: APIRoute = async ({ params, request }) => {
     | (Record<string, unknown> & { data?: Record<string, unknown>; stackParent?: string; presentation?: string; flight?: Partial<FlightState>; path?: string; title?: string })
     | undefined;
   const stackParent = typeof body?.stackParent === 'string' ? body.stackParent : undefined;
-  // `presentation: 'flight'` opens a free-flight activity (needs system.overlay).
+  // `presentation: 'flight'` opens a free-flight activity (needs shell.flight, owner-granted).
   const flight = body?.presentation === 'flight'
     ? ((body.flight && typeof body.flight === 'object') ? body.flight : {})
     : undefined;
@@ -91,7 +91,7 @@ export const POST: APIRoute = async ({ params, request }) => {
     return jsonResponse({ activityId: activity.activityId, activity });
   } catch (err) {
     const msg = String(err);
-    if (flight && /system\.overlay/.test(msg)) return errorResponse(msg, 403);
+    if (flight && /shell\.flight/.test(msg)) return errorResponse(msg, 403);
     if (flight && /flight limit/.test(msg)) return errorResponse(msg, 409);
     return errorResponse(msg, 500);
   }
