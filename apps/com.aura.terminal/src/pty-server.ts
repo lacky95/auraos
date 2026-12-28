@@ -4,7 +4,7 @@ import { parse as parseUrl } from 'node:url';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { HOST_LABEL, TMUX_CONF, TMUX_SOCKET_ARGS, asSessionUser, liveTmuxSessions, ptyCwd, respawnIfDead, sessionEnv, sessionEnvArgs, shellArgv, shellCwd, tmuxArg, tmuxBin, tmuxKill, tmuxName } from './tmux-control.ts';
+import { HOST_LABEL, TMUX_CONF, TMUX_SOCKET_ARGS, asSessionUser, liveTmuxSessions, ptyCwd, respawnIfDead, sessionEnv, sessionEnvArgs, shellArgv, shellCwd, tmuxBin, tmuxDir, tmuxKill, tmuxName } from './tmux-control.ts';
 import { dialogAction, getDialog, installDialogHooks, setDialogText } from './input-dialog.ts';
 import { openPaneTap, paneRepaint, tmuxHasSession, type PaneTap } from './pane-tap.ts';
 import { forgetSessionPicks } from './window-session.ts';
@@ -317,7 +317,7 @@ function spawnPty(sessionId: string | null, cols: number, rows: number): IPty {
     '-f', TMUX_CONF,
     '-u',
     'new-session', '-A', '-s', tmuxName(sessionId),
-    ...(dir ? ['-c', tmuxArg(dir)] : []),
+    ...(dir ? ['-c', tmuxDir(dir)] : []),
     ...sessionEnvArgs(sessionId),   // its label, its id and its hook token (session events); ignored on attach
     ...shellArgv(shell),   // root `exit` ends the session, a crash restarts the shell
   ], opts);
