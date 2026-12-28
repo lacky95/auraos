@@ -47,6 +47,7 @@ const tc = await import('../src/tmux-control.ts');
 const { getPtyWss, killSession } = await import('../src/pty-server.ts');
 const { paneRepaint, tmuxHasSession } = await import('../src/pane-tap.ts');
 const { recordCwds, savedCwd } = await import('../src/session-cwd.ts');
+const { waitForShellReady } = await import('../src/launch-commands.ts');
 const { hookToken } = await import('../src/hook-token.ts');
 
 const raw = (...args) => spawnSync(realTmux || 'tmux', ['-L', SOCKET, ...args], { encoding: 'utf8' });
@@ -55,16 +56,24 @@ const alive = () => [...tc.liveTmuxSessions()].map((n) => n.replace(/^.*_/, ''))
 const server = http.createServer();
 server.on('upgrade', (req, socket, head) => getPtyWss().handleUpgrade(req, socket, head, (ws) => getPtyWss().emit('connection', ws, req)));
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-after(() => {
-  if (realTmux) raw('kill-server');
+after(async () => {
+  if (realTmux) await endServer();
   server.closeAllConnections();
   server.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** End the tmux server and wait until it is gone: kill-server returns earlier, and a session opened meanwhile fails. */
+async function endServer() {
+  const pid = raw('display-message', '-p', '#{pid}').stdout.trim();
+  raw('kill-server');
+  const running = () => { try { return !/^\d+ \(.*\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+  for (let i = 0; pid && running(); i++) { assert.ok(i < 500, 'the tmux server ends'); await new Promise((r) => setTimeout(r, 10)); }
+}
+
 /** #a1, #a2 and #a10 run, and a window shows #a1. */
 async function threeSessionsOneWindow() {
-  if (realTmux) raw('kill-server');
+  await endServer();
   for (const n of [10, 2, 1]) await tc.newSession(S(n), 80, 24);
   const { WebSocket } = await import('ws');
   const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/ws?_aura_session=${encodeURIComponent(S(1))}&_aura_browser=b-${Math.random()}`);
@@ -72,6 +81,8 @@ async function threeSessionsOneWindow() {
     ws.on('error', reject);
     ws.on('message', (data, binary) => { if (binary && JSON.parse(new TextDecoder().decode(data)).type === 'granted') resolve(); });
   });
+  // Granted comes before the window's tmux client is attached; a kill in between lets that client create #a1 again.
+  for (let i = 0; !raw('list-clients', '-t', tc.sessionTarget(S(1))).stdout; i++) { assert.ok(i < 500, 'the window attaches'); await new Promise((r) => setTimeout(r, 10)); }
   assert.deepEqual(alive(), ['a1', 'a10', 'a2']);
 }
 
@@ -109,8 +120,9 @@ test('closing #a1, shown in a window, leaves #a10 alone: kill_session', { skip }
 });
 
 test('with #a1 gone, nothing meant for it reads, types into or resizes #a10', { skip }, async () => {
-  raw('kill-server');
+  await endServer();
   await tc.newSession(S(10), 100, 30);
+  assert.ok(await waitForShellReady(S(10)));
   await tc.sendLiteral(S(10), 'echo ONLY_IN_TEN');
   for (let i = 0; i < 50 && !(await tc.captureScreen(S(10))).join().includes('ONLY_IN_TEN'); i++) await new Promise((r) => setTimeout(r, 100));
   const before = await tc.snapshot(S(10));

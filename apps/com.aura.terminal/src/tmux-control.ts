@@ -147,7 +147,7 @@ export function sessionEnv(
 export function sessionEnvArgs(sessionId: string): string[] {
   return [
     '-e', tmuxArg(`AURA_TERM_LABEL=${HOST_LABEL}`),
-    '-e', `AURA_TERM_SESSION=${sessionId}`,
+    '-e', tmuxArg(`AURA_TERM_SESSION=${sessionId}`),
     '-e', `${HOOK_TOKEN_ENV}=${hookToken(sessionId)}`,
   ];
 }
@@ -562,8 +562,10 @@ export function checkText(text: string): void {
 /** Type `text` as-is — `-l` means no key-name lookup, `--` guards a leading `-`. */
 export async function sendLiteral(sessionId: string, text: string): Promise<void> {
   checkText(text);
-  for (let i = 0; i < text.length; i += LITERAL_CHUNK) {
-    await tmux(['send-keys', '-t', paneTarget(sessionId), '-l', '--', tmuxArg(text.slice(i, i + LITERAL_CHUNK))]);
+  for (let i = 0, end; i < text.length; i = end) {
+    end = i + LITERAL_CHUNK;
+    if (/[\uD800-\uDBFF]/.test(text[end - 1] ?? '')) end--;   // an emoji is two units: never cut between them
+    await tmux(['send-keys', '-t', paneTarget(sessionId), '-l', '--', tmuxArg(text.slice(i, end))]);
   }
 }
 

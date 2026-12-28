@@ -20,6 +20,7 @@ for (const k of Object.keys(process.env)) if (k.startsWith('AURA_') || k === 'OS
 process.env.OS_API_BASE = 'http://127.0.0.1:9'; // nothing listens there
 process.env.APP_INSTANCE_ID = 'com.aura.terminal-0';
 process.env.AURA_TERM_TMUX_SOCKET = SOCKET;
+process.env.AURA_TERM_TAP_DIR = join(dir, 'tap');
 process.env.AURA_DATA_DIR = dir;
 process.env.HOME = dir;
 process.env.SHELL = '/bin/bash';
@@ -58,8 +59,15 @@ async function arrives(send) {
   await until('the end mark', () => readFileSync(got, 'utf8').endsWith(END));
   return readFileSync(got, 'utf8').slice(0, -END.length);
 }
+/** End the tmux server and wait until it is gone: kill-server returns earlier, and a session opened meanwhile fails. */
+async function endServer() {
+  const pid = raw('display-message', '-p', '#{pid}').stdout.trim();
+  raw('kill-server');
+  const running = () => { try { return !/^\d+ \(.*\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+  for (let i = 0; pid && running(); i++) { assert.ok(i < 500, 'the tmux server ends'); await new Promise((r) => setTimeout(r, 10)); }
+}
 before(async () => { if (realTmux) await tc.newSession(ID, 80, 24); });
-after(() => { if (realTmux) raw('kill-server'); rmSync(dir, { recursive: true, force: true }); });
+after(async () => { if (realTmux) await endServer(); rmSync(dir, { recursive: true, force: true }); });
 
 const TEXTS = ['a;', ';', ';;', 'a\\;', 'a\\\\;', 'a;b', 'find . -exec ls {} \\;', `${'x'.repeat(4095)};after`, `${'x'.repeat(4094)}\\;after;`];
 for (const paste of [false, true]) {
@@ -67,6 +75,12 @@ for (const paste of [false, true]) {
     for (const text of TEXTS) assert.equal(await arrives(() => inputLocal(ID, { text, paste })), text, text.slice(-30));
   });
 }
+
+test('an emoji across the chunk boundary arrives whole', { skip }, async () => {
+  for (const text of [`${'x'.repeat(4095)}\u{1F600}b`, '\u{1F600}'.repeat(5000), `x${'\u{1F600}'.repeat(5000)};`]) {
+    assert.equal(await arrives(() => inputLocal(ID, { text })), text);
+  }
+});
 
 test('keys and the review dialog: a ; arrives too', { skip }, async () => {
   assert.equal(await arrives(() => inputLocal(ID, { text: 'a;', keys: ['Alt+;', 'x', 'Enter'] })), 'a;\x1b;x\r');
@@ -92,6 +106,12 @@ test('a launch command that ends in \\; runs; a directory ending in ; is where t
   assert.ok(tap, 'a session created with its window');
   tap.close();
   assert.equal(raw('display-message', '-p', '-t', tc.paneTarget(tapped), '#{pane_start_path}').stdout.trim(), home);
+});
+
+test('a session whose id ends in ; opens and knows its id', { skip }, async () => {
+  const id = 'com.aura.terminal-0#a9;';
+  await tc.newSession(id, 80, 24);
+  assert.equal(raw('show-environment', '-t', tc.sessionTarget(id), 'AURA_TERM_SESSION').stdout, `AURA_TERM_SESSION=${id}\n`);
 });
 
 test('text or a key with a NUL is a 400 before tmux is called, without the text', { skip }, async () => {
