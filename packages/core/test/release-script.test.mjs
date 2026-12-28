@@ -471,8 +471,9 @@ for (const [what, recorded] of RECORDED) {
   });
 
   test(`to-normal, the updater killed after it wrote normal, ${what} recorded: normal until the snapshot is put back, then exactly that`, () => {
+    // The lock holder dies with it, as it does when its container is killed.
     const wrote = `printf 'normal\n' > "$MODE_FILE"\n`;
-    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(wrote).length, 2); return script.replace(wrote, () => `${wrote}kill -9 $$\n`); } });
+    const { data, r } = modeSwitch(recorded, { env: {}, edit: (script) => { assert.equal(script.split(wrote).length, 2); return script.replace(wrote, () => `${wrote}kill -9 "$LOCKPID" $$\n`); } });
     assert.notEqual(r.status, 0);
     assert.ok(!['done', 'failed', 'rolled-back'].includes(r.job.phase), 'the job never finished');
     assert.equal(modeOf(data), 'normal\n');
