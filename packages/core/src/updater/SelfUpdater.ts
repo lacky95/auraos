@@ -230,6 +230,10 @@ export interface UpdatePreflight {
    * revision updates only from its floor or later, and this checkout is below it (its message is also a blocker).
    */
   floor?: UpgradeFloorRefusal;
+  /** The release line refusal for `main` (os/release/lines.mjs `developer`: another line, an older version, a manifest that does not count); also a blocker. */
+  line?: { code: string; message: string };
+  /** Said with the result, no blocker: the source has no release line manifest yet. */
+  notice?: string;
 }
 
 /** The floor refusal os/release/floor.mjs reports (one check on every upgrade path). */
@@ -360,6 +364,55 @@ export function upgradeFloorCheck(ws: string, texts: { FROM_PKG: string; TO_PKG:
   return { code: r.code ?? 'min-from', message: r.message, from: r.from ?? null, minFrom: r.minFrom ?? null };
 }
 
+/** Where the shared release line rules live in a checkout (os/release/lines.mjs). */
+export const RELEASE_LINES_SCRIPT = 'os/release/lines.mjs';
+
+/**
+ * The release line rules for a Developer-Mode update from `main` (release lines, owner 2026-12-28): the one resolver of
+ * the checkout. `{ ok: true }` when it may go on; no answer refuses (fail closed).
+ */
+export function developerLineCheck(ws: string, dataDir: string, o: { url: string; to: string; fromPkg: string; fromManifest: string }): { ok: true; notice: string | null } | { ok: false; code: string; message: string } {
+  let stdout = '';
+  try {
+    stdout = execFileSync(process.execPath, [join(ws, RELEASE_LINES_SCRIPT), 'developer', '--data', dataDir, '--workspace', ws, '--url', o.url, '--to', o.to], {
+      env: { ...process.env, FROM_PKG: o.fromPkg, FROM_MANIFEST: o.fromManifest }, stdio: ['ignore', 'pipe', 'ignore'], timeout: 150_000, encoding: 'utf-8',
+    });
+  } catch (err) { stdout = String((err as { stdout?: unknown }).stdout ?? ''); }
+  try {
+    const r = JSON.parse(stdout) as { ok?: boolean; notice?: string | null; code?: string; message?: string };
+    if (r.ok === true) return { ok: true, notice: r.notice ?? null };
+    if (typeof r.message === 'string') return { ok: false, code: r.code ?? 'lines-failed', message: `Release line: ${r.message}` };
+  } catch { /* below */ }
+  return { ok: false, code: 'lines-failed', message: 'The release line check gave no answer: refused rather than update unchecked. Nothing was changed.' };
+}
+
+/** What code a tree is: its version and the data format it writes (os/release/persisted-format.json). */
+export interface CodeIdentity { version: string | null; persistedFormat: number | null }
+export function codeIdentity(ws: string): CodeIdentity {
+  const read = (f: string): Record<string, unknown> => { try { return JSON.parse(readFileSync(join(ws, f), 'utf8')) as Record<string, unknown>; } catch { return {}; } };
+  const { version } = read('package.json');
+  const { persistedFormat } = read('os/release/persisted-format.json');
+  return { version: typeof version === 'string' ? version : null, persistedFormat: typeof persistedFormat === 'number' ? persistedFormat : null };
+}
+/** The checkout's code as this process started with it: what has been writing the data, whatever the checkout is moved to later. */
+const STARTED_WITH = codeIdentity('/workspace');
+
+/**
+ * Developer → Normal must not start older code on newer data: the checkout may have been reset to a published version
+ * behind the code that runs. The version comparison is the shared one (os/release/floor.mjs, `upgradeFloorCheck`).
+ */
+function olderCodeRefusal(ws: string, running: CodeIdentity): string | null {
+  const to = codeIdentity(ws);
+  if (running.version && to.version !== running.version) {
+    const older = upgradeFloorCheck(ws, { FROM_PKG: JSON.stringify({ version: to.version }), TO_PKG: JSON.stringify({ version: running.version }), TO_FLOOR: JSON.stringify({ minFrom: running.version }) });
+    if (older) return `the checkout is ${to.version ?? 'of an unknown version'}, but AuraOS runs ${running.version} on this data`;
+  }
+  if (running.persistedFormat !== null && (to.persistedFormat ?? 0) < running.persistedFormat) {
+    return `the checkout reads data format ${to.persistedFormat ?? 'unknown'}, but AuraOS runs with format ${running.persistedFormat}`;
+  }
+  return null;
+}
+
 /** buildsWithoutInfra(), an unreadable config counted as needing its inputs (start() refuses, never throws). */
 const infraNotNeeded = (dataDir: string): boolean => { try { return buildsWithoutInfra(dataDir); } catch { return false; } };
 
@@ -425,7 +478,7 @@ export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
  * (before it asks the owner for an approval) run, so an approval is never asked for a switch the updater refuses.
  * Each refusal says which condition failed (run 20261208-063314-vm3: a missing `main` read as "not a git checkout").
  */
-export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: true; head: string } | { ok: false; reason: string } {
+export function toNormalSource(ws = '/workspace', timeoutMs = 15_000, running: CodeIdentity = ws === '/workspace' ? STARTED_WITH : { version: null, persistedFormat: null }): { ok: true; head: string } | { ok: false; reason: string } {
   const git = (...args: string[]): { out: string; code: number | null; timedOut: boolean } => {
     try {
       return { out: execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, encoding: 'utf-8' }).trim(), code: 0, timedOut: false };
@@ -453,6 +506,8 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: tru
   if (main.out !== head.out) {
     return { ok: false, reason: `HEAD is not main: the first release is built from main (${main.out.slice(0, 12)}), and ${at}. Check out main, or move your work to a branch first.` };
   }
+  const older = olderCodeRefusal(ws, running);
+  if (older) return { ok: false, reason: `The first release would be older than what runs now: ${older}. Older code is never started on newer data: bring main to that version or a newer one, then switch again.` };
   return { ok: true, head: head.out };
 }
 
@@ -736,6 +791,11 @@ export class SelfUpdater {
         const show = (spec: string): string => { try { return git('show', spec); } catch { return ''; } };
         const floor = upgradeFloorCheck(ws, { FROM_PKG: show('HEAD:package.json'), TO_PKG: show('FETCH_HEAD:package.json'), TO_FLOOR: show(`FETCH_HEAD:${UPGRADE_FLOOR_FILE}`) });
         if (floor) { out.floor = floor; out.blockers.push(floor.message); }
+        if (branch === 'main') {
+          const line = developerLineCheck(ws, this.dataDir, { url: remote.fetchUrl, to: out.latestRev, fromPkg: show('HEAD:package.json'), fromManifest: show('HEAD:release.yaml') });
+          if (!line.ok) { out.line = { code: line.code, message: line.message }; out.blockers.push(line.message); }
+          else if (line.notice) out.notice = line.notice;
+        }
       }
     } catch (err) {
       out.blockers.push(`Could not reach ${remote.fetchUrl} (${branch}): ${(err as Error).message.split('\n')[0]}`);
@@ -787,6 +847,7 @@ export class SelfUpdater {
       // in between must not get rebuilt over.
       const pre = this.preflight(branch);
       if (pre.floor) return { ok: false, reason: pre.floor.message, code: pre.floor.code };
+      if (pre.line) return { ok: false, reason: pre.line.message, code: pre.line.code };
       if (pre.blockers.length) return { ok: false, reason: pre.blockers[0]! };
     }
 
@@ -1464,6 +1525,19 @@ if [ "$(g rev-parse HEAD)" != "$(g rev-parse FETCH_HEAD)" ]; then
     FLOOR_MSG=$(printf '%s' "$FLOOR_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{m=JSON.parse(s.trim().split("\\n").pop()).message||""}catch{}process.stdout.write(m||"The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.")})')
     step forward failed "min-from"
     fail "min-from: $FLOOR_MSG"
+  fi
+  # The release line rules (os/release/lines.mjs) on what was actually fetched: main may recommend another line or an
+  # older version by now. A refusal, or a check that does not run, leaves the checkout exactly as it was.
+  if [ "$BRANCH" = main ]; then
+    LINE_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" FROM_MANIFEST="$(g show HEAD:release.yaml 2>/dev/null)" \\
+      node "$WS/${RELEASE_LINES_SCRIPT}" developer --data /data --workspace "$WS" --url "$FETCH_URL" --to "$(g rev-parse FETCH_HEAD)" 2>/dev/null)
+    LINE_RC=$?
+    LINE_MSG=$(printf '%s' "$LINE_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{const r=JSON.parse(s);m=r.ok?(r.notice||""):(r.code+": "+r.message)}catch{m="the release line check gave no answer"}process.stdout.write(m)})')
+    if [ $LINE_RC -ne 0 ]; then
+      step forward failed "release line"
+      fail "release line refused: $LINE_MSG. Nothing was changed."
+    fi
+    [ -n "$LINE_MSG" ] && say pulling "$LINE_MSG"
   fi
 fi
 if ! g merge --ff-only FETCH_HEAD 2>&1 | tee -a "$LOGFILE" | tail -4; then

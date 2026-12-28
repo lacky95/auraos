@@ -24,7 +24,7 @@
 // ── Trust and maturity are separate (owner, Phase 8 decision 5) ─────────────
 // Every release of every maturity is a signed tag. The channel says which
 // trust an install follows: `signed` = signed release tags only (default),
-// `main` = the unsigned development head (owner opt-in). Within the signed
+// `main` = the unsigned head of the branch main (owner opt-in). Within the signed
 // channel, `maturity` is a signed label that must match the version's
 // prerelease part (`-alpha.N` → alpha, `-beta.N`/`-rc.N` → beta, none →
 // stable); an install or update picks the newest signed release at or above

@@ -506,7 +506,7 @@ const S = {
           : `You're on the latest commit on ${pre.branch}.`;
         return;
       }
-      note.textContent = 'A new version is ready — click Update AuraOS to apply.';
+      note.textContent = `A new version is ready: click Update AuraOS to apply.${pre.notice ? ` ${pre.notice}` : ''}`;
     }
 
     // Click = CHECK first, in the shell process: a couple of seconds, no

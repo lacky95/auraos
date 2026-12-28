@@ -499,7 +499,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     title: 'Update channel',
     description: 'Where release updates come from. signed (default): signed release tags only; a missing, invalid or '
       + 'untrusted signature is refused, and an update never falls back to an unsigned revision. main: the unsigned '
-      + 'development head; its releases are shown as unsigned and a security-update claim in them is ignored. Switching '
+      + 'head of the branch main; its releases are shown as unsigned and a security-update claim in them is ignored. Switching '
       + 'to main needs your password and is its own decision, never a side effect of an update. install.sh records the '
       + 'channel it installed from; release updates read this option (Phase 6, stream U).',
     type: 'enum', values: ['signed', 'main'], default: 'signed', source: 'policy',

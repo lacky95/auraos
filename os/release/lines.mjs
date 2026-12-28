@@ -42,7 +42,7 @@ import {
   maturityOfVersion, meetsMaturity, parseArgs, resolveCommit, selectRelease, seriesOf, tryGit, verifySignature, verifyTagWithChain,
   LINE_SIG_DOMAIN,
 } from '../release-verify.mjs';
-import { FLOOR_FILE, FloorError, effectiveFloor, floorRefusal, parseFloor } from './floor.mjs';
+import { FLOOR_FILE, FloorError, effectiveFloor, floorRefusal, packageVersion, parseFloor } from './floor.mjs';
 import { currentTrust, readPointer, readRelease } from './activate.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { LINE_NAME_RE, layout } from './layout.mjs';
@@ -456,12 +456,43 @@ export async function query({ dataRoot, trusted, url, choice }) {
   return read(mirror);
 }
 
+/**
+ * A Developer checkout's update from `main` (core SelfUpdater: its preflight and the updater script after the fetch).
+ * `main` recommends a published version of one line, so its head may move to another line or name an older version:
+ * neither is an update. `fromPkg` and `fromManifest` are the checkout's package.json and release.yaml texts, `to` the
+ * fetched commit. Null when it may go on, `{ notice }` while the source has no manifest at all; throws the refusal.
+ */
+export async function developerCheck({ dataRoot, workspace, url, to, fromPkg, fromManifest }) {
+  return withSource({ url, mirror: join(workspace, '.git') }, (repo) => {
+    const res = resolveLines(repo, { trust: currentTrust(dataRoot, workspace) });
+    if (!res.anyManifest) return { notice: 'The source has no release line manifest yet: the head of main is taken as it is.' };
+    const main = res.rows.find((r) => r.line === DEFAULT_LINE) ?? refuse('no-manifest', 'the source has no branch main');
+    if (main.error) refuse(main.error.code, main.error.message);
+    if (!main.latest) refuse('no-release', 'main recommends no version');
+    if (resolveCommit(repo, `refs/heads/${DEFAULT_LINE}`).commit !== to) refuse('latest-mismatch', 'main moved while the update was checked: check again');
+    let from = packageVersion(fromPkg);
+    try { from = parseManifest(Buffer.from(fromManifest ?? ''), DEFAULT_LINE).latest?.version ?? from; } catch { /* a checkout from before the manifests, or on a line's branch: its package.json says it */ }
+    const version = main.latest.version;
+    const byHand = 'To do it anyway, merge it in the checkout with git.';
+    const line = from ? res.rows.find((r) => r.type === 'release' && r.series !== null && fits(r, from))?.line : null;
+    if (!line) refuse('no-line', `this checkout (${from ?? 'no version'}) belongs to no release line, and main recommends ${version} of ${main.originLine}. ${byHand}`);
+    if (line !== main.originLine) refuse('switch-not-allowed', `this checkout is on release line ${line}, and main now recommends ${version} of ${main.originLine}: an update never changes the line. ${byHand}`);
+    if (compareSemver(version, from) < 0) refuse('downgrade', `main recommends ${version}, which is older than this checkout (${from}): an update never goes back`);
+    return null;
+  });
+}
+
 export async function main(argv = process.argv.slice(2)) {
   const a = parseArgs(argv, []);
   const out = (o) => process.stdout.write(`${JSON.stringify(o, null, 2)}\n`);
   const [cmd] = a._;
-  if (!['list', 'plan', 'check'].includes(cmd) || !a.data || (cmd === 'plan' && !a.url) || (cmd === 'list' && !a.url === !a.stored)) { process.stderr.write('usage: lines.mjs list|plan|check --data D --trusted T … (see the file header)\n'); return 64; }
+  if (!['list', 'plan', 'check', 'developer'].includes(cmd) || !a.data || (cmd === 'developer' && !(a.workspace && a.url && a.to)) || (cmd === 'plan' && !a.url) || (cmd === 'list' && !a.url === !a.stored)) { process.stderr.write('usage: lines.mjs list|plan|check|developer --data D --trusted T … (see the file header)\n'); return 64; }
   try {
+    if (cmd === 'developer') {
+      const r = await developerCheck({ dataRoot: a.data, workspace: a.workspace, url: a.url, to: a.to, fromPkg: process.env.FROM_PKG ?? '', fromManifest: process.env.FROM_MANIFEST ?? '' });
+      process.stdout.write(`${JSON.stringify({ ok: true, notice: r?.notice ?? null })}\n`);
+      return 0;
+    }
     if (cmd === 'check') {
       const no = lineCheck(a.data, { to: String(a.to), line: String(a.line), trust: currentTrust(a.data, a.trusted) });
       out(no ? { ok: false, ...no } : { ok: true });

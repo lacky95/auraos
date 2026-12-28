@@ -10,7 +10,9 @@ How an installation changes version depends on its layout ([Configuration](/docs
 - **Normal layout** (the default install): AuraOS runs from **releases** kept in its data volume. An update
   builds a new release and switches to it; a rollback switches back.
 - **Developer layout** (`install.sh --developer`, or [Developer Mode](/docs/developer-mode)): AuraOS runs from
-  a git checkout. You change it with git; Settings → About fast-forwards the checkout and rebuilds.
+  a git checkout. You change it with git; Settings → About fast-forwards the checkout and rebuilds. It stays in
+  the checkout's release line: when `main` recommends another line or an older version, the update is refused with the
+  reason. A switch to the Normal layout is refused when the checkout is older than the AuraOS that runs.
 
 <Callout type="warn" title="Known limitation">
 In this alpha, the switch between releases (`aura update`, `aura release build`, `activate`, `rollback`, `accept`), the

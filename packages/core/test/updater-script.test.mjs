@@ -82,7 +82,7 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false, lines = { ok: true, notice: null } } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
   // The checkout's shared upgrade floor check (owner D9 D #2): os/release/floor.mjs and what it imports, and the
   // texts the stub git shows for HEAD and the fetched revision (`floor` null: the fetched revision has no floor file).
@@ -92,6 +92,9 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
     copyFileSync(new URL('../../../os/release-verify.mjs', import.meta.url), join(work, 'os/release-verify.mjs'));
     // release-verify.mjs imports ./main-module.mjs (D94 IC-5, 57a14c29): the closure a real checkout has.
     copyFileSync(new URL('../../../os/main-module.mjs', import.meta.url), join(work, 'os/main-module.mjs'));
+    // The release line rules (os/release/lines.mjs) answer `lines` here; null: a checkout without them. The rules
+    // themselves: release-main-head.test.mjs.
+    if (lines) writeFileSync(join(work, 'os/release/lines.mjs'), `console.log(${JSON.stringify(JSON.stringify(lines))}); process.exitCode = ${lines.ok ? 0 : 3};\n`);
   }
   writeFileSync(join(work, 'stub-from-pkg.json'), JSON.stringify({ name: 'aura', ...(from ? { version: from } : {}) }));
   writeFileSync(join(work, 'stub-to-pkg.json'), JSON.stringify({ name: 'aura', version: '0.1.0-alpha.2' }));
@@ -244,6 +247,19 @@ test('Developer Mode update: the floor check fails closed (a checkout without it
   assert.equal(r.status, 1);
   assert.match(r.job.log.join('\n'), /upgrade floor is unreadable/);
   assert.equal(r.job.toRev, undefined);
+});
+
+test('Developer Mode update: the release line rules run on the fetched revision, before the fast-forward; a refusal or no answer changes nothing', () => {
+  for (const [lines, why] of [[{ ok: false, code: 'switch-not-allowed', message: 'main now recommends rc11' }, /release line refused: switch-not-allowed: main now recommends rc11\. Nothing was changed/], [null, /release line check gave no answer/]]) {
+    const r = runMode('update', { lines });
+    assert.equal(r.status, 1);
+    assert.equal(r.step('forward').status, 'failed');
+    assert.match(r.job.log.join('\n'), why);
+    assert.equal(r.job.toRev, undefined, 'never fast-forwarded');
+  }
+  const n = runMode('update', { lines: { ok: true, notice: 'no manifest yet' } });
+  assert.equal(n.step('forward').status, 'done');
+  assert.match(n.job.log.join('\n'), /no manifest yet/);
 });
 
 // ── access-enforcement incident (2026-11-30): every compose file, and the gate ──

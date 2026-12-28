@@ -1,0 +1,169 @@
+// The new head of main (tools/release/main-head.mjs), and what it means for a Developer checkout: its update
+// (os/release/lines.mjs developer) and its switch to the Normal layout. Throwaway repositories and keys.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ROOT, SIGN, V, commitAll, git, makeRepo, throwawayKey, tmp, write } from './release-fixtures.mjs';
+import { LINES, TOOL, lineSource } from './release-lines-fixtures.mjs';
+import { developerLineCheck, toNormalSource } from '../dist/updater/SelfUpdater.js';
+
+const MH = await import(join(ROOT, 'tools/release/main-head.mjs'));
+const RC10 = '0.1.0-alpha.rc.10', REL = '0.1.0-alpha.release', RC11 = '0.2.0-alpha.rc.11';
+const code = (f) => { try { f(); } catch (e) { return e.code; } return null; };
+
+/** main at 0.0.1 without a manifest, rc10 published on its branch. */
+function source() {
+  const key = throwawayKey();
+  const s = lineSource(key);
+  s.publish('rc10', RC10);
+  s.line('rc10', { latest: RC10 });
+  return s;
+}
+function sign(s, bytes) {
+  const keys = tmp('aura-mh-keys-'); writeFileSync(join(keys, 'k.pub'), s.key.pem);
+  return TOOL.tag({ repo: s.dir, docBytes: bytes, sigBytes: SIGN.signLineBytes(bytes, s.key.privateKey), keys: [keys] });
+}
+const build = (s, version) => MH.buildMainHead({ repo: s.dir, version, keyId: s.key.keyId });
+/** Build, sign, check, and move the throwaway main (the owner's push). */
+function moveMain(s, version) {
+  const r = build(s, version);
+  sign(s, r.bytes);
+  MH.checkMainHead({ repo: s.dir, commit: r.commit });
+  git(s.dir, 'checkout', '-q', '--detach');
+  git(s.dir, 'update-ref', 'refs/heads/main', r.commit);
+  return r;
+}
+
+test('the new head: the version\'s tree but for release.yaml, old main then the version as parents, no ref and no hook; installations accept it', () => {
+  const s = source();
+  const old = git(s.dir, 'rev-parse', 'main');
+  mkdirSync(join(s.dir, '.git/hooks'), { recursive: true });
+  for (const h of ['pre-commit', 'commit-msg', 'post-commit']) writeFileSync(join(s.dir, '.git/hooks', h), '#!/bin/sh\ntouch "$(git rev-parse --git-dir)/hook-ran"; exit 1\n', { mode: 0o755 });
+  const r = build(s, RC10);
+  assert.equal(git(s.dir, 'rev-parse', 'main'), old, 'main did not move');
+  assert.throws(() => readFileSync(join(s.dir, '.git/hook-ran')));
+  assert.equal(git(s.dir, 'status', '--porcelain'), '');
+  rmSync(join(s.dir, '.git/hooks'), { recursive: true });
+  assert.deepEqual(git(s.dir, 'rev-list', '--parents', '-n1', r.commit).split(' ').slice(1), [old, git(s.dir, 'rev-parse', `v${RC10}^{commit}`)]);
+  assert.equal(git(s.dir, 'diff', '--name-only', `v${RC10}`, r.commit), 'release.yaml');
+  assert.equal(code(() => MH.checkMainHead({ repo: s.dir, commit: r.commit })), 'manifest-unsigned');
+  assert.equal(sign(s, r.bytes).tag, 'line/main/1');
+  assert.equal(MH.checkMainHead({ repo: s.dir, commit: r.commit }).version, RC10);
+  git(s.dir, 'checkout', '-q', '--detach'); git(s.dir, 'update-ref', 'refs/heads/main', r.commit);
+  assert.equal(s.row('main').error, null);
+  assert.deepEqual([s.row('main').latest.version, s.row('main').originLine], [RC10, 'rc10']);
+  // The next one: a rising serial on top of this one.
+  s.publish('rc10', '0.1.0-alpha.rc.10.1'); s.line('rc10', { latest: '0.1.0-alpha.rc.10.1' });
+  const n = moveMain(s, '0.1.0-alpha.rc.10.1');
+  assert.deepEqual([n.serial, n.old], [2, r.commit]);
+  assert.equal(s.row('main').error, null);
+  assert.equal(code(() => build(s, RC10)), 'downgrade');
+});
+
+test('refused: an extra changed file, a missing or swapped parent, another tree in the manifest, an older serial, an unsigned version, an untrusted key', () => {
+  const s = source();
+  const old = git(s.dir, 'rev-parse', 'main');
+  const p = git(s.dir, 'rev-parse', `v${RC10}^{commit}`);
+  const good = build(s, RC10);
+  const yaml = git(s.dir, 'show', `${good.commit}:release.yaml`);
+  const check = (commit) => code(() => MH.checkMainHead({ repo: s.dir, commit, old, signed: false }));
+  /** A commit made by hand: P's tree with the given files over it. */
+  const make = (files, parents) => {
+    const env = { ...process.env, GIT_INDEX_FILE: join(tmp('aura-mh-idx-'), 'i') };
+    const g = (args, input) => execFileSync('git', ['-C', s.dir, ...args], { env, input, stdio: ['pipe', 'pipe', 'pipe'] }).toString().trim();
+    g(['read-tree', p]);
+    for (const [f, text] of Object.entries(files)) g(['update-index', '--add', '--cacheinfo', `100644,${g(['hash-object', '-w', '--stdin'], text)},${f}`]);
+    return g(['commit-tree', g(['write-tree']), ...parents.flatMap((x) => ['-p', x]), '-m', 'x']);
+  };
+  assert.equal(check(make({ 'release.yaml': `${yaml}\n` }, [old, p])), null);
+  assert.equal(check(make({ 'release.yaml': `${yaml}\n`, CODE: 'other\n' }, [old, p])), 'main-tree');
+  assert.equal(check(make({ 'release.yaml': `${yaml}\n`, extra: 'x\n' }, [old, p])), 'main-tree');
+  for (const parents of [[old], [p], [p, old], [old, p, git(s.dir, 'rev-parse', 'release/rc10')]]) assert.equal(check(make({ 'release.yaml': `${yaml}\n` }, parents)), 'main-parents');
+  const tree = git(s.dir, 'rev-parse', `${p}^{tree}`);
+  assert.equal(check(make({ 'release.yaml': `${yaml.replace(`tree: ${tree}`, `tree: ${git(s.dir, 'rev-parse', `${old}^{tree}`)}`)}\n` }, [old, p])), 'latest-mismatch');
+  assert.ok(check(make({}, [old, p])));
+  // Serial 1 is used by the signed one; signing it again is refused too.
+  sign(s, good.bytes);
+  assert.equal(check(make({ 'release.yaml': `${yaml}\n` }, [old, p])), 'serial');
+  assert.ok(code(() => sign(s, good.bytes)));
+  git(s.dir, 'tag', 'v0.1.0-alpha.rc.10.5', p);
+  assert.ok(code(() => build(s, '0.1.0-alpha.rc.10.5')));
+  const other = throwawayKey();
+  s.publish('rc10', '0.1.0-alpha.rc.10.6', { key: other });
+  assert.ok(code(() => build(s, '0.1.0-alpha.rc.10.6')), 'a key the old main does not trust');
+});
+
+/** A Developer checkout of the source's main; `update` is the check the preflight and the updater script run. */
+function developer(s) {
+  const ws = join(tmp('aura-mh-ws-'), 'ws');
+  execFileSync('git', ['clone', '-q', '-b', 'main', s.dir, ws], { stdio: 'pipe' });
+  // The rules run from the checkout, as in the product.
+  const data = tmp('aura-mh-data-');
+  return () => {
+    const show = (f) => { try { return git(ws, 'show', `HEAD:${f}`); } catch { return ''; } };
+    git(ws, 'fetch', '-q', s.dir, 'main');
+    const to = git(ws, 'rev-parse', 'FETCH_HEAD');
+    let stdout;
+    try {
+      stdout = execFileSync(process.execPath, [join(ROOT, 'os/release/lines.mjs'), 'developer', '--data', data, '--workspace', ws, '--url', s.dir, '--to', to],
+        { env: { ...process.env, FROM_PKG: show('package.json'), FROM_MANIFEST: show('release.yaml') }, stdio: 'pipe' }).toString();
+    } catch (e) { stdout = String(e.stdout); }
+    const r = JSON.parse(stdout);
+    if (r.ok) git(ws, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+    return r;
+  };
+}
+
+test('Developer update: goes on within its line, stops when main recommends the next line or an older version; no manifest at all: as today, with a notice', () => {
+  const s = lineSource(throwawayKey());
+  git(s.dir, 'checkout', '-q', 'main');
+  write(s.dir, 'package.json', '{ "version": "0.1.0-alpha.1" }\n'); commitAll(s.dir, 'alpha.1');
+  const update = developer(s);
+  write(s.dir, 'x', '1\n'); commitAll(s.dir, 'development');
+  const before = update();
+  assert.deepEqual([before.ok, /no release line manifest/.test(before.notice)], [true, true]);
+  s.publish('rc10', RC10); s.line('rc10', { latest: RC10 });
+  assert.equal(update().code, 'no-manifest', 'a line has one, main does not: fail closed');
+  moveMain(s, RC10);
+  assert.deepEqual(update(), { ok: true, notice: null });
+  s.publish('rc10', REL); s.line('rc10', { latest: REL, state: 'maintenance', successor: 'rc11' });
+  moveMain(s, REL);
+  assert.equal(update().ok, true);
+  s.publish('rc11', RC11); s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  moveMain(s, RC11);
+  const next = update();
+  assert.equal(next.code, 'switch-not-allowed');
+  assert.match(next.message, /on release line rc10, and main now recommends 0\.2\.0-alpha\.rc\.11 of rc11/);
+});
+
+test('Developer update: main at a version older than the checkout is refused; a moved source too', () => {
+  const s = source();
+  moveMain(s, RC10);
+  git(s.dir, 'checkout', '-q', '--detach');
+  const to = git(s.dir, 'rev-parse', 'main');
+  const run = (o) => { try { return JSON.parse(execFileSync(process.execPath, [join(ROOT, 'os/release/lines.mjs'), 'developer', '--data', tmp(), '--workspace', s.dir, '--url', s.dir, '--to', o.to ?? to], { env: { ...process.env, FROM_PKG: JSON.stringify({ version: o.from }), FROM_MANIFEST: '' }, stdio: 'pipe' })); } catch (e) { return JSON.parse(String(e.stdout)); } };
+  assert.equal(run({ from: '0.1.0-alpha.1' }).ok, true);
+  assert.equal(run({ from: '0.1.0-alpha.rc.10.4' }).code, 'downgrade');
+  assert.equal(run({ from: '0.0.99' }).code, 'no-line');
+  assert.equal(run({ from: '0.1.0-alpha.1', to: 'a'.repeat(40) }).code, 'latest-mismatch');
+  assert.equal(developerLineCheck(tmp(), tmp(), { url: s.dir, to, fromPkg: '', fromManifest: '' }).ok, false, 'a checkout without the rules refuses');
+});
+
+test('Developer → Normal: older code than the running one is refused, by version and by data format; the same or newer goes on', () => {
+  const ws = makeRepo();
+  const put = (version, persistedFormat) => {
+    write(ws, 'package.json', JSON.stringify({ version }));
+    write(ws, 'os/release/persisted-format.json', JSON.stringify({ persistedFormat, migrations: [] }));
+    for (const f of ['os/release/floor.mjs', 'os/release-verify.mjs', 'os/main-module.mjs']) write(ws, f, readFileSync(join(ROOT, f), 'utf8'));
+    commitAll(ws, `${version} ${persistedFormat}`);
+  };
+  put(REL, 1);
+  const at = (version, persistedFormat = 1) => toNormalSource(ws, 15_000, { version, persistedFormat });
+  assert.equal(at(REL).ok, true);
+  assert.equal(at(RC10).ok, true, 'newer code than the running one');
+  assert.match(at(RC11).reason, /checkout is 0\.1\.0-alpha\.release, but AuraOS runs 0\.2\.0-alpha\.rc\.11 .*never started on newer data/);
+  assert.match(at(REL, 2).reason, /data format 1, but AuraOS runs with format 2/);
+  assert.equal(toNormalSource(ws, 15_000, { version: null, persistedFormat: null }).ok, true, 'nothing to compare with');
+});

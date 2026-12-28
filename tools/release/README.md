@@ -11,6 +11,7 @@ release runs**, with the one dependency-free verifier `os/release-verify.mjs`.
 | `tools/release/cut.mjs` | a clean checkout of `main` or `release/rc<N>` | sets `package.json` `version`, commits `release: vX.Y.Z`, writes `release-meta.json` for that exact commit and tree; later `cut.mjs tag` creates the tag |
 | `tools/release/sign.mjs` | **the maintainer's own machine, never inside AuraOS** | signs `release-meta.json` with the Ed25519 private key → `release-meta.sig` |
 | `tools/release/line.mjs` | a checkout | prepares and tags the signed `release.yaml` of a release line (below); never pushes |
+| `tools/release/main-head.mjs` | a checkout | builds and checks the head of `main` that recommends a published version (below); never pushes |
 | `tools/release/verify.mjs` | anywhere | the same verifier the installer runs (trusts this checkout's `os/release-keys/` unless `--keys`/`--key` is given) |
 
 ## The flow
@@ -100,6 +101,24 @@ node tools/release/sign.mjs --key ~/keys/auraos-release.pem --line line.json    
 node tools/release/line.mjs tag --doc line.json --sig line.sig
 git push --atomic origin release/rc10 refs/tags/line/rc10/1            # the owner's step
 ```
+
+### Moving main
+
+`main` recommends one published version. Its new head has exactly that version's tree with only `release.yaml` replaced, and
+the old `main` and the version's commit as parents, so a checkout of `main` fast-forwards. `main-head.mjs` builds that
+commit without a checkout, hooks or a ref, and refuses unless the version's tag verifies and equals the manifest, only
+`release.yaml` differs, both parents are right, and version and serial do not go back. It never pushes.
+
+```sh
+git fetch origin main                                                  # --old: the public main, not a stale local one
+node tools/release/main-head.mjs build --version 0.1.0-alpha.release --key-id 0123456789abcdef --old FETCH_HEAD
+node tools/release/sign.mjs --key ~/keys/auraos-release.pem --line line.json      # on the maintainer machine
+node tools/release/line.mjs tag --doc line.json --sig line.sig
+node tools/release/main-head.mjs check --commit <commit> --old FETCH_HEAD         # prints the owner's push
+```
+
+A Developer checkout then updates only while `main` recommends a version of its own line that is not older; crossing to the
+next line is a merge by hand. The channel `main` (unsigned) installs whatever this head is.
 
 ### A candidate becomes the release
 
