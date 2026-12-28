@@ -197,6 +197,15 @@ export const paneTarget = (sessionId: string): string => `=${tmuxName(sessionId)
  */
 export const tmuxArg = (value: string): string => value.replace(/;$/, '\\;');
 
+/**
+ * A start directory, for `new-session -c` ONLY and always there. tmux expands
+ * that value as a format: a directory named `#(command)` RUNS the command as
+ * the session user, `#S` starts the shell elsewhere. `##` is a plain `#`,
+ * except before a `[`, where tmux leaves every `#` as it is. Text, keys and
+ * `-e` values are not expanded and must not get this.
+ */
+export const tmuxDir = (dir: string): string => tmuxArg(dir.replace(/#+(?![#[])/g, (run) => run + run));
+
 /** Names of the tmux sessions on our private socket; empty when tmux is absent. */
 export function liveTmuxSessions(): Set<string> {
   if (!tmuxBin) return new Set();
@@ -505,7 +514,7 @@ export async function newSession(sessionId: string, cols: number, rows: number):
     '-f', TMUX_CONF, '-u',
     'new-session', '-d', '-s', tmuxName(sessionId),
     '-x', String(cols), '-y', String(rows),
-    '-c', tmuxArg(shellCwd()),
+    '-c', tmuxDir(shellCwd()),
     ...sessionEnvArgs(sessionId),
     ...shellArgv(shell),
   ], { env: sessionEnv() });
