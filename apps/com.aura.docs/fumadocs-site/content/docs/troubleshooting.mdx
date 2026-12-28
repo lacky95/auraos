@@ -24,7 +24,8 @@ docker ps -a --filter label=aura.kind=shell --format '{{.Names}}'
 ```
 
 `-a` lists stopped ones too. With more than one AuraOS on the host, add
-`--filter label=aura.system-id=<system id>`. The pages write it as
+`--filter label=aura.system-id=<system id>`. In a checkout, `.env` holds both
+values (`AURA_SCOPE`, `AURA_SYSTEM_ID`). The pages write the name as
 `aura-<scope>-shell`, for example
 `docker exec -it aura-<scope>-shell aura setup-code`. Installations from
 before this naming keep the name `aura-shell` until they are updated; after
@@ -38,9 +39,10 @@ docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura setup-code
 ```
 
 If this host has more than one AuraOS, running or stopped, use the name: this
-form finds running ones only, so it can reach the wrong one. `No such
-container: aura` means that no AuraOS with this label is running. If you run
-Docker with `sudo`, put `sudo` before both `docker` words.
+form finds running ones only, so it can reach the wrong one. With two running,
+it fails with `executable file not found`. `No such container: aura` means that
+no AuraOS with this label is running: start it first. If you run Docker with
+`sudo`, put `sudo` before both `docker` words.
 
 ## `localhost:3000` is already in use
 

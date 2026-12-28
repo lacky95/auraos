@@ -41,6 +41,16 @@ test('files that cannot import the source carry its exact text', () => {
   assert.ok(read('os/home-seed/AGENTS.md').includes(`\`${hostShellCommand('aura …')}\``), 'the primer in a user\'s home');
 });
 
+// The label form reaches one running AuraOS only: with none or several it fails or takes the wrong one (tried on a VM).
+test('pages that show the label form say how to name the container instead', () => {
+  const DOCS = 'apps/com.aura.docs/fumadocs-site/content/docs';
+  const pages = ['README.md', ...files(DOCS)].filter((p) => read(p).includes(hostShellCommand('aura setup-code')));
+  assert.ok(pages.includes('README.md') && pages.includes(join(DOCS, 'installation.mdx')), pages.join(', '));
+  for (const p of pages) assert.match(read(p), /troubleshooting\/?#find-the-auraos-container-on-the-host|^## Find the AuraOS container on the host$/m, p);
+  const text = read(join(DOCS, 'troubleshooting.mdx')).replace(/\s+/g, ' ');
+  for (const said of ['No such container: aura', 'executable file not found', 'docker ps -a --filter label=aura.kind=shell']) assert.ok(text.includes(said), said);
+});
+
 // A docker command whose container is `aura-shell` (not `aura-<scope>-shell`, not a URL such as http://aura-shell:3000).
 const OLD = /\bdocker(?:\s+compose)?\s+(?:exec|logs|restart)\b[^\n]*?(?<![\w/.-])aura-shell(?![\w:-])/;
 const TEXT = /\.(?:[cm]?[jt]sx?|astro|mdx?|html|json|ya?ml|sh)$/;
