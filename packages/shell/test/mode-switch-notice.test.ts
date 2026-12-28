@@ -93,9 +93,10 @@ test('the route: GET ?scope=1 carries the scope and the three notices; the appro
   assert.match(dev, /\.\.\.enableNotice\(await readRestartScope/);
   assert.match(src, /switchBackNotice\(await readRestartScope\(\(\) => core\.getAppManager\(\)\), true\);\s*return postConvert\(ctx, liveReleaseDeps\(\), tree, compositionOf\(process\.env\), notice\)/);
   const admin = readFileSync(new URL('../src/lib/release/releaseAdmin.ts', import.meta.url), 'utf8');
-  const conv = admin.slice(admin.indexOf('export async function postConvert('));
-  assert.match(conv.slice(0, 1500), /action: 'admin\.change', level: 'fresh'/, 'convert: fresh password, unchanged');
-  assert.match(conv.slice(0, 1500), /\.\.\.restartNotice,/);
+  // The whole function, up to its closing brace: not a number of characters, which it outgrows.
+  const conv = /export async function postConvert\([\s\S]*?\n}\n/.exec(admin)?.[0] ?? '';
+  assert.match(conv, /action: 'admin\.change', level: 'fresh'/, 'convert: fresh password, unchanged');
+  assert.match(conv, /\.\.\.restartNotice,/);
 });
 
 // ── Settings → System (UI) ─────────────────────────────────────────────────
