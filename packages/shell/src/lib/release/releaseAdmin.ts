@@ -579,7 +579,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   const res = await deps.plannedRestart({ mode: 'to-normal', composition, ...(infra ? { infra } : {}) });
   if (!res.ok && infra) rmSync(infra.dir, { recursive: true, force: true });
   // The first release is built while this shell runs: a build or check that fails never restarts it, so no boot would report it soon.
-  if (res.ok) followReleaseJob(deps, { maxPolls: 2880, ...deps.follow });
+  if (res.ok) followReleaseJob(deps, (res.job as { id?: string } | null)?.id, { maxPolls: 2880, ...deps.follow });
   await deps.audit(actor, 'system-mode.convert', { target: 'system', outcome: res.ok ? 'ok' : 'failed', detail: { head: tree.head, composition, ...(res.ok ? {} : { reason: res.error }) } });
   return res.ok ? json({ ok: true, job: res.job, head: tree.head, restartNotice }, 202) : json({ ok: false, error: 'convert-refused', message: res.error }, 409);
 }
@@ -597,7 +597,8 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?:
   // The release script finishes a job only AFTER the release it starts is healthy (an automatic rollback before
   // writes: `say rolled-back` follows wait_healthy), i.e. after this boot hook ran: such a job is still in flight
   // here, so it is reported once it settles (bounded poll, detached), not at the next boot.
-  if ((await reportFinishedJob(deps)) === 'in-flight') followReleaseJob(deps, opts);
+  const latest = deps.updater().readJob()?.id;
+  if ((await reportFinishedJob(deps, latest)) === 'in-flight') followReleaseJob(deps, latest, opts);
   const act = await deps.activation().catch(() => null);
   const held = heldState(deps, act ? act.readWritesHeld(deps.dataDir) : null);
   if (held?.abandoned) {
@@ -606,12 +607,12 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?:
   }
 }
 
-/** Reports the running release job once it settles (bounded poll, detached; it ends with this shell, and the next boot reports then). */
-function followReleaseJob(deps: ReleaseAdminDeps, { pollMs = 5000, maxPolls = 240 }: { pollMs?: number; maxPolls?: number } = {}): void {
+/** Reports this release job once it settles, also when another one started meanwhile (bounded poll, detached; it ends with this shell, and the next boot reports then). */
+function followReleaseJob(deps: ReleaseAdminDeps, id: string | undefined, { pollMs = 5000, maxPolls = 240 }: { pollMs?: number; maxPolls?: number } = {}): void {
   let n = 0;
   const tick = (): void => {
     const t = setTimeout(() => {
-      void reportFinishedJob(deps).then((r) => { if (r === 'in-flight' && ++n < maxPolls) tick(); }, () => {});
+      void reportFinishedJob(deps, id).then((r) => { if (r === 'in-flight' && ++n < maxPolls) tick(); }, () => {});
     }, pollMs);
     (t as { unref?: () => void }).unref?.();
   };
@@ -621,10 +622,10 @@ function followReleaseJob(deps: ReleaseAdminDeps, { pollMs = 5000, maxPolls = 24
 /** Jobs this process reports or has reported: the boot's follower and a switch's may see the same one. */
 const reporting = new Set<string>();
 
-/** Audits and announces the latest release job once it finished; `in-flight` while its release script still runs. */
-async function reportFinishedJob(deps: ReleaseAdminDeps): Promise<'reported' | 'in-flight' | 'none'> {
+/** Audits and announces a release job (without `id` the latest) once it finished; `in-flight` while its release script still runs. */
+async function reportFinishedJob(deps: ReleaseAdminDeps, id?: string): Promise<'reported' | 'in-flight' | 'none'> {
   const updater = deps.updater();
-  const job = updater.readJob();
+  const job = updater.readJob(id);
   const ours = job && (job.mode === 'release' || job.mode === 'rollback' || job.mode === 'to-normal');
   if (ours && !job.finishedAt && !['done', 'failed', 'rolled-back'].includes(job.phase)) return 'in-flight';
   if (ours && job.finishedAt && !job.reported) {
