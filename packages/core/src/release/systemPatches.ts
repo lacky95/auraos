@@ -24,7 +24,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync
 import { dirname, join } from 'node:path';
 import {
   applySeries, exportPatches, sha256Hex, gitEnv, gitError, loadSeries, patchBinding, readSeries, safeDirectoryArgs, saveSeries, seriesDigest,
-  validatePatch, type ApplyResult, type ExportedPatch, type PatchBinding, type Series,
+  validatePatch, withGitView, type ApplyResult, type ExportedPatch, type PatchBinding, type Series,
 } from '../patches/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
 
@@ -226,7 +226,9 @@ export function saveWorkspace(input: { dataDir: string; workspace: string; messa
     throw new SystemPatchError('in-progress', 'a patch is still being applied in the workspace: resolve it (git am --continue) or abort it first');
   }
   let patches: ExportedPatch[];
-  try { patches = exportPatches(input.workspace, m.baseCommit); } catch (err) { throw new SystemPatchError('export-failed', (err as Error).message); }
+  // The workspace is the Terminal's: never with its own git config (this runs in the root shell, before any approval).
+  try { patches = withGitView(input.workspace, (gitDir) => exportPatches(input.workspace, m.baseCommit, gitDir)); }
+  catch (err) { throw new SystemPatchError('export-failed', (err as Error).message); }
   const store = ensureStore(input.dataDir);
   const head = existsSync(join(store, '.git')) ? readSeries(store, 'HEAD') : null;
   if (head) {

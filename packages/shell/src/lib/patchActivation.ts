@@ -12,8 +12,8 @@
  *   new approval. The dialog lines and the exact diff come from the same data.
  * - `auditPatch`: the patch lifecycle rows in the admin audit (no contents).
  */
-import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as core from '@aura/core';
 import type { PatchBinding } from '@aura/core';
@@ -32,15 +32,25 @@ export interface PreparedSeries {
 
 export type SeriesError = { error: string; message: string; status: number };
 
-function git(cwd: string, args: string[], input?: string): string {
-  return execFileSync('git', [...core.safeDirectoryArgs(cwd), '-C', cwd, ...args], {
-    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
-    env: core.gitEnv(), ...(input !== undefined ? { input } : {}),
-  }).toString();
+/**
+ * Git on a repository a Terminal writes, before any approval: through a git
+ * view (core `withGitView`: none of its own config) and as the tree's owner.
+ */
+interface Repo { dir: string; view: string }
+
+function git({ dir, view }: Repo, args: string[], input?: string): string {
+  const as = core.authorGitOptions(dir);
+  const r = spawnSync('git', args, {
+    ...as, env: { ...as.env, LC_ALL: 'C', GIT_DIR: view, GIT_WORK_TREE: dir },
+    timeout: 60_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf-8', ...(input !== undefined ? { input } : {}),
+  });
+  // Git only warns about a directory it cannot read, and leaves it out.
+  if (r.status !== 0 || /could not open directory/.test(r.stderr)) throw new Error(`git ${args[0]} failed`);
+  return r.stdout;
 }
 
-function tryGit(cwd: string, args: string[], input?: string): string | null {
-  try { return git(cwd, args, input).trim(); } catch { return null; }
+function tryGit(repo: Repo, args: string[], input?: string): string | null {
+  try { return git(repo, args, input).trim(); } catch { return null; }
 }
 
 /** `+added -removed` of one patch's hunks. */
@@ -64,7 +74,19 @@ export function diffstat(content: string): { added: number; removed: number; fil
  */
 export function verifyPreparedTree(tree: string, series: core.Series, enabled: Array<{ content: string; file: string }>): string | null {
   if (!existsSync(join(tree, '.git'))) return 'the prepared tree is not a patch workspace';
-  const status = tryGit(tree, ['status', '--porcelain', '--ignored', '--untracked-files=all']);
+  try { return core.withGitView(tree, (view) => verifyTree({ dir: tree, view }, series, enabled)); }
+  catch { return 'the prepared tree could not be read'; }
+}
+
+function verifyTree(tree: Repo, series: core.Series, enabled: Array<{ content: string; file: string }>): string | null {
+  // The view's index is empty: every file is compared by content, whatever the workspace's own index says.
+  git(tree, ['read-tree', 'HEAD']);
+  // A submodule has a config of its own, so git must not look into one: it has to be empty, as a clone leaves it.
+  for (const l of git(tree, ['ls-files', '-s', '-z']).split('\0')) {
+    const sub = l.startsWith('160000 ') ? l.slice(l.indexOf('\t') + 1) : null;
+    if (sub && existsSync(join(tree.dir, sub)) && readdirSync(join(tree.dir, sub)).length) return `the prepared tree has files in the submodule ${sub}`;
+  }
+  const status = tryGit(tree, ['status', '--porcelain', '--ignored', '--untracked-files=all', '--ignore-submodules=all']);
   if (status === null) return 'the prepared tree could not be read';
   if (status) return `the prepared tree has changes that are not in the series: ${status.split('\n').slice(0, 3).join(', ')}`;
   const n = enabled.length;
@@ -95,11 +117,15 @@ export function preparedSeries(opts: {
   }
   const repo = join(opts.dataDir, core.patchRepoSubpath(opts.installationId));
   if (!existsSync(join(repo, '.git'))) return { error: 'no-patch-repo', message: `${opts.appId} has no patch repository`, status: 409 };
-  const rev = tryGit(repo, ['rev-parse', '-q', '--verify', `${opts.rev}^{commit}`]);
-  if (!rev) return { error: 'invalid-revision', message: `'${opts.rev}' is not a revision of the patch repository`, status: 404 };
-  let loaded: ReturnType<typeof core.loadSeries>;
-  try { loaded = core.loadSeries(repo, rev); }
-  catch (err) { return { error: 'invalid-series', message: (err as Error).message, status: 422 }; }
+  let at: { rev: string; loaded: ReturnType<typeof core.loadSeries> } | null;
+  try {
+    at = core.withGitView(repo, (view) => {
+      const rev = tryGit({ dir: repo, view }, ['rev-parse', '-q', '--verify', `${opts.rev as string}^{commit}`]);
+      return rev ? { rev, loaded: core.loadSeries(view, rev) } : null;
+    });
+  } catch (err) { return { error: 'invalid-series', message: (err as Error).message, status: 422 }; }
+  if (!at) return { error: 'invalid-revision', message: `'${opts.rev}' is not a revision of the patch repository`, status: 404 };
+  const { rev, loaded } = at;
   if (!loaded) return { error: 'invalid-series', message: `no series at ${rev.slice(0, 12)}`, status: 422 };
   const { series, patches, digest } = loaded;
   if (core.seriesAppId(series) !== opts.appId) {

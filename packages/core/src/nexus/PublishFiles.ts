@@ -26,7 +26,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuraErrorBody } from '../errors/contracts.js';
-import { gitEnv } from '../patches/index.js';
+import { authorGitOptions } from '../patches/index.js';
+
+export { authorGitOptions };
 
 export const DEFAULT_PUBLISH_IGNORE = ['node_modules', '.next', 'dist', '.astro', '.turbo', '.cache'];
 
@@ -160,26 +162,6 @@ function ignoredByManifest(rel: string, ignore: string[]): boolean {
     else if (parts.includes(i)) return true;
   }
   return false;
-}
-
-/**
- * How the shell runs read-only git in an author's tree. Since 5-main an author's app (user scope, `aura dev new`)
- * belongs to the author's uid, not root, and git refuses a repo another user owns ("dubious ownership"). Lifting
- * that check as root would let the tree's own `.git/config` (core.fsmonitor, filter drivers, ...) run commands as
- * root. So git runs as the tree's owner: it can only do what that user could do anyway. No system or global config
- * (root's home is not theirs to read, and its settings are not the author's). A root-owned tree, or a shell not
- * running as root, keeps plain git. Always with a small environment (gitEnv), never the shell's own.
- */
-export function authorGitOptions(dir: string): { cwd: string; uid?: number; gid?: number; env: NodeJS.ProcessEnv } {
-  const env = gitEnv();
-  let owner: { uid: number; gid: number };
-  try { owner = statSync(dir); } catch { return { cwd: dir, env }; }
-  if (process.getuid?.() !== 0 || owner.uid === 0) return { cwd: dir, env };
-  delete env['XDG_CONFIG_HOME'];
-  return {
-    cwd: dir, uid: owner.uid, gid: owner.gid,
-    env: { ...env, HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
-  };
 }
 
 /** Git's view of the dir, or null when it is not inside a work tree. */

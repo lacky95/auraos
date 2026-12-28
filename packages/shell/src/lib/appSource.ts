@@ -475,7 +475,7 @@ function savedSeries(dataDir: string, installationId: string, rev: unknown, appI
   { rev: string; seriesDigest: string; base: string; patches: number } | { error: string; message: string } {
   if (typeof rev !== 'string' || !/^[0-9a-f]{40,64}$/.test(rev)) return { error: 'invalid-revision', message: 'saved: a full revision hash' };
   try {
-    const loaded = core.loadSeries(join(dataDir, core.patchRepoSubpath(installationId)), rev);
+    const loaded = core.withGitView(join(dataDir, core.patchRepoSubpath(installationId)), (view) => core.loadSeries(view, rev));
     if (!loaded) return { error: 'invalid-revision', message: `no series at ${rev.slice(0, 12)}` };
     if (core.seriesAppId(loaded.series) !== appId) return { error: 'invalid-series', message: `the series patches ${core.seriesAppId(loaded.series) ?? 'the system'}` };
     core.assertPatchesValid({ kind: 'app', appId }, loaded.patches.filter((p) => p.enabled));

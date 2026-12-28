@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,8 +15,9 @@ import {
   applySeries, baseCommitIn, buildTree, checkoutBase, exportPatches, formatSeries, initRepo, parseSeries,
   readPatches, readSeries, safeDirectoryArgs, saveSeries, SERIES_FILE, SeriesError,
 } from '../dist/patches/series.js';
+import { withGitView } from '../dist/patches/gitEnv.js';
 import * as systemPatches from '../dist/release/systemPatches.js';
-import { envFaults, withGitShim } from './git-shim-helper.mjs';
+import { envFaults, plantPrograms, signHead, withGitShim } from './git-shim-helper.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
   { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -192,11 +193,41 @@ test('git in a workspace or patch repo gets a small environment; the caller\'s g
   assert.equal(git(repo, 'log', '-1', '--format=%an'), 'Someone');
 });
 
+test('withGitView reads a repository without its own config; a repository elsewhere, a fifo or an option as the base is refused', () => {
+  const u = upstream();
+  const { ws, baseCommit } = customize(u, { repository: u.repo, commit: u.base });
+  const evil = plantPrograms(ws);
+  git(ws, 'checkout', '-q', '-b', 'patches');
+  git(ws, 'pack-refs', '--all');
+  evil.reset();
+  const run = (view, ...args) => execFileSync('git', args, { env: { ...process.env, GIT_DIR: view, GIT_WORK_TREE: ws } }).toString().trim();
+  let kept;
+  withGitView(ws, (view) => {
+    kept = view;
+    assert.equal(run(view, 'log', '-1', '--format=%s'), 'Status shows busy', 'HEAD on a packed branch');
+    run(view, 'read-tree', 'HEAD');
+    assert.equal(run(view, 'status', '--porcelain'), '');
+    assert.match(run(view, 'show', 'HEAD'), /busy/);
+    assert.equal(exportPatches(ws, baseCommit, view).length, 1);
+  });
+  assert.equal(existsSync(kept), false, 'the view is gone');
+  assert.deepEqual(evil.ran(), [], 'no program of the repository ran');
+  assert.throws(() => exportPatches(ws, '--output=/tmp/x'), SeriesError);
+
+  const linked = mkdtempSync(join(tmpdir(), 'aura-linked-'));
+  writeFileSync(join(linked, '.git'), `gitdir: ${join(ws, '.git')}\n`);
+  assert.throws(() => withGitView(linked, () => 1), /not a git repository/);
+  rmSync(join(ws, '.git', 'HEAD'));
+  execFileSync('mkfifo', [join(ws, '.git', 'HEAD')]);
+  assert.throws(() => withGitView(ws, () => 1), /not a git repository/);
+});
+
 // Repos the shell creates (as root) and the Terminal opens, or the other way
 // round: git trusts the patch repos and workspaces, each by its own path, and
 // nothing else (safe.directory on the command line, never in a config file).
-test('git ownership: a patch repo or workspace another user owns works; any other repo keeps git\'s check', { skip: process.getuid?.() !== 0 && 'needs root to chown' }, () => {
+test('git ownership: root opens a repo another user owns as that user; root\'s own git keeps its check', { skip: process.getuid?.() !== 0 && 'needs root to chown' }, () => {
   const root = mkdtempSync(join(tmpdir(), 'aura-own-'));
+  chmodSync(root, 0o755);   // that user gets to its repo
   const before = process.env.AURA_PATCHES_DIR;
   process.env.AURA_PATCHES_DIR = join(root, 'patches');
   try {
@@ -217,10 +248,16 @@ test('git ownership: a patch repo or workspace another user owns works; any othe
     assert.deepEqual(safeDirectoryArgs(repo), ['-c', `safe.directory=${repo}`]);
     assert.equal(readSeries(repo, 'HEAD').patches.length, 1, 'the series library opens it');
 
-    // The same repo outside the trusted roots stays refused.
+    // Outside the trusted roots too: it is that user's git, so nothing of the repo runs as root.
     assert.deepEqual(safeDirectoryArgs(ws), []);
     chownAll(ws);
-    assert.throws(() => exportPatches(ws, u.base), /dubious ownership/);
+    const evil = plantPrograms(ws);
+    chownAll(ws);
+    signHead(ws);
+    evil.reset();
+    assert.equal(exportPatches(ws, u.base).length, 1);
+    withGitView(ws, (view) => assert.equal(exportPatches(ws, u.base, view).length, 1));
+    assert.deepEqual(evil.ran().filter((l) => l.endsWith(' 0')), []);
     assert.deepEqual(safeDirectoryArgs(join(root, 'patches')), [], 'the root itself is no repo');
     assert.deepEqual(safeDirectoryArgs(join(root, 'patches-evil', 'x')), [], 'a sibling with the same prefix');
   } finally {

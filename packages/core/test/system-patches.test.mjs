@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { plantPrograms, signHead } from './git-shim-helper.mjs';
 
 const data = mkdtempSync(join(tmpdir(), 'aura-sysp-'));
 process.env.AURA_DATA_DIR = data;
@@ -193,4 +194,22 @@ test('U hook: a signed security update under follow-signed disables the failing 
   assert.equal(S.seriesView(data, sec.rev).patches[p.index].enabled, false);
   assert.equal(sec.record.securityUpdate, true);
   assert.match(sec.notice.body, /ran without it/);
+});
+
+test('save: no program of the workspace\'s own git config runs in the shell, and its marker is no git option', () => {
+  const w = S.startWorkspace({ dataDir: data, userId: 'owner', root: join(data, 'aura/workspaces/owner/system'), mirror: up.mirror, base, fresh: true });
+  edit(w.path, 'packages/core/src/probe/probe.ts', 'export const PROBE = "planted";\n', 'planted');
+  const evil = plantPrograms(w.path);
+  // A signed-looking commit makes log.showSignature start gpg.program.
+  signHead(w.path);
+  evil.reset();
+  const saved = S.saveWorkspace({ dataDir: data, workspace: w.path, message: 'planted' });
+  assert.equal(saved.changed, true);
+  assert.match(S.seriesDiff(data, saved.rev), /planted/);
+  assert.deepEqual(evil.ran(), []);
+  const marker = join(w.path, '.git', 'aura-system-workspace.json');
+  const out = join(data, 'written');
+  writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, 'utf8')), baseCommit: `--output=${out}` }));
+  assert.throws(() => S.saveWorkspace({ dataDir: data, workspace: w.path, message: 'x' }), (e) => e.code === 'export-failed');
+  assert.equal(existsSync(`${out}..HEAD`), false, 'no file written');
 });

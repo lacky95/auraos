@@ -1,7 +1,7 @@
 // A `git` first on PATH that records the environment of every call and can be
 // told to fail for one subcommand, then runs the real git. For the tests of
 // what git gets (patches/gitEnv.ts) and of what happens when it fails.
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,10 @@ const DUMMY = {
 export async function withGitShim(fn, { fail = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'aura-gitshim-'));
   const log = join(dir, 'env.log');
+  // Root may run git as the owner of a tree.
+  chmodSync(dir, 0o755);
+  writeFileSync(log, '');
+  chmodSync(log, 0o666);
   const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
   writeFileSync(join(dir, 'git'), `#!/bin/sh
 { echo '== call'; env; } >> '${log}'
@@ -27,7 +31,7 @@ exec '${real}' "$@"
   Object.assign(process.env, set);
   try {
     const result = await fn();
-    const calls = (existsSync(log) ? readFileSync(log, 'utf-8') : '').split('== call\n').slice(1)
+    const calls = (readFileSync(log, 'utf-8')).split('== call\n').slice(1)
       .map((c) => Object.fromEntries(c.split('\n').filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])));
     return { result, calls };
   } finally {
@@ -43,4 +47,45 @@ export function envFaults(calls) {
     for (const k of ['PATH', 'HOME', 'HTTPS_PROXY', 'no_proxy', 'SSL_CERT_FILE', 'GIT_CONFIG_SYSTEM', 'GIT_TERMINAL_PROMPT']) if (!(k in c)) out.add(`${k} is missing`);
   }
   return [...out];
+}
+
+/**
+ * Name programs in a repository's own config for every way git starts one while reading: a clean filter, fsmonitor,
+ * textconv, an external diff, gpg.program, hooks and the transport of a partial clone (a missing object is fetched). Each writes its name and uid. `ran()`: which did, as `name uid`.
+ */
+export function plantPrograms(repo) {
+  const dir = mkdtempSync(join(tmpdir(), 'aura-planted-'));
+  const log = join(dir, 'ran');
+  const program = (name, body) => {
+    writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $(id -u)" >> '${log}'\n${body}\n`, { mode: 0o755 });
+    return join(dir, name);
+  };
+  const set = (k, v) => execFileSync('git', ['-C', repo, 'config', k, v]);
+  set('filter.p.clean', program('filter', 'cat'));
+  set('diff.p.textconv', program('textconv', 'cat "$1"'));
+  set('diff.external', program('external', ''));
+  set('core.fsmonitor', program('fsmonitor', ''));
+  set('gpg.program', program('gpg', 'exit 1'));
+  set('log.showSignature', 'true');
+  set('core.repositoryFormatVersion', '1');
+  set('extensions.partialClone', 'planted');
+  set('remote.planted.url', dir);
+  set('remote.planted.promisor', 'true');
+  set('remote.planted.uploadpack', program('transport', 'exit 1'));
+  set('core.hooksPath', dir);
+  program('post-index-change', '');
+  mkdirSync(join(repo, '.git', 'info'), { recursive: true });
+  appendFileSync(join(repo, '.git', 'info', 'attributes'), '* filter=p diff=p\n');
+  return {
+    reset: () => rmSync(log, { force: true }),
+    ran: () => [...new Set((existsSync(log) ? readFileSync(log, 'utf-8') : '').split('\n').filter(Boolean))].sort(),
+  };
+}
+
+/** Replace HEAD with the same commit carrying a (bogus) signature. */
+export function signHead(repo) {
+  const run = (args, input) => execFileSync('git', ['-C', repo, ...args], { input }).toString();
+  const [head, ...body] = run(['cat-file', 'commit', 'HEAD']).split('\n\n');
+  const signed = `${head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n bogus\n -----END PGP SIGNATURE-----\n\n${body.join('\n\n')}`;
+  run(['update-ref', 'HEAD', run(['hash-object', '-t', 'commit', '-w', '--stdin'], signed).trim()]);
 }

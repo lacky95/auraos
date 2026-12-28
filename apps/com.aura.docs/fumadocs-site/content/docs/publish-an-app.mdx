@@ -258,9 +258,11 @@ private repos need credentials there.
 From then on the app is a dev checkout. `aura nexus app update` replaces it only
 when it holds no work of yours: no changed or ignored files (apart from
 `node_modules`, build output and the app's own data), no unpushed commits, no
-stashes and no submodules. Otherwise the update is refused, `--all` skips the
-app, and the message names what it found. `--force` replaces it anyway. The old
-dir, `.git` included, always goes to `nexus/trash`.
+stashes, no submodules and no tags on commits that no branch has. Otherwise the
+update is refused, `--all` skips the app, and the message names what it found.
+Such a tag may already be on the remote: AuraOS does not ask it, so compare with
+`git ls-remote --tags origin`. `--force` replaces the app anyway. The old dir,
+`.git` included, always goes to `nexus/trash`.
 
 ## Alternative: publish to a git repo
 

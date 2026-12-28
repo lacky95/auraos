@@ -18,8 +18,8 @@ import { mountedSourcePath } from '../src/lib/appSource.ts';
 import {
   activatePrepared, appSourceStatus, startPreview, stopPreviews, cleanWorkspaces, mountAppVolume, setSourceMode, type AppSourceDeps, type ScopedApp,
 } from '../src/lib/appSource.ts';
-import { verifyPreparedTree } from '../src/lib/patchActivation.ts';
-import { envFaults, withGitShim } from '../../core/test/git-shim-helper.mjs';
+import { isSeriesError, preparedSeries, verifyPreparedTree } from '../src/lib/patchActivation.ts';
+import { envFaults, plantPrograms, signHead, withGitShim } from '../../core/test/git-shim-helper.mjs';
 import { exchangeHelper } from '../../core/test/rename-exchange-helper.mjs';
 
 class MemoryStore {
@@ -654,4 +654,78 @@ test('checking a prepared tree gives git no secret of the shell: the tree and it
   assert.equal(result, null);
   assert.deepEqual(envFaults(calls), []);
   rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: before the approval, no program of the workspace\'s or the patch repository\'s git config runs in the shell', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const repo = join(root, 'root', core.patchRepoSubpath('inst-global-io-shop-app'));
+  const planted = [plantPrograms(ws), plantPrograms(repo)];
+  signHead(ws);
+  // Touched: git has to compare the content, which is what runs a clean filter.
+  put(join(ws, 'src', 'index.astro'), 'patched\n');
+  planted.forEach((p) => p.reset());
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  assert.deepEqual(planted.map((p) => p.ran()), [[], []]);
+  assert.deepEqual([asked.status, asked.body.error], [202, 'needs-approval'], JSON.stringify(asked.body));
+  // A revision that is not there: git would fetch it in a partial clone.
+  const missing = 'a'.repeat(40);
+  assert.equal((await read(await activatePrepared(req('POST', { workspace: 1, rev: missing }), 'io.shop.app', deps()))).status, 404);
+  assert.deepEqual(planted[1]!.ran(), []);
+  for (const saved of [rev, missing]) {
+    const r = await appSourceStatus(req('POST', { app: 'io.shop.app', saved }), 'com.aura.terminal', deps(), true);
+    assert.equal(r.status, saved === rev ? 200 : 422);
+  }
+  assert.deepEqual(planted[1]!.ran(), [], 'nor when a save is recorded');
+});
+
+test('activate: a change the workspace\'s own git state hides is found', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const g = (...args: string[]) => execFileSync('git', ['-C', ws, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  g('update-index', '--assume-unchanged', 'src/index.astro');
+  put(join(ws, 'src', 'index.astro'), 'something else\n');
+  assert.equal(g('status', '--porcelain'), '', 'git status there shows nothing');
+  const r = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  assert.deepEqual([r.status, r.body.error], [422, 'tree-mismatch']);
+  assert.match(r.body.message, /src\/index\.astro/);
+});
+
+test('activate: a submodule is never looked into: empty is fine, files in it are refused', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'aura-sub-'));
+  const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  g(tree, 'init', '-q', '-b', 'main');
+  writeFileSync(join(tree, 'a.js'), '1\n');
+  g(tree, 'add', '-A');
+  const sub = join(tree, 'vendor');
+  mkdirSync(sub);
+  g(sub, 'init', '-q'); writeFileSync(join(sub, 'x'), 'x\n'); g(sub, 'add', '-A'); g(sub, 'commit', '-qm', 'x');
+  g(tree, 'update-index', '--add', '--cacheinfo', `160000,${g(sub, 'rev-parse', 'HEAD')},vendor`);
+  g(tree, 'commit', '-qm', 'base');
+  const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: g(tree, 'rev-parse', 'HEAD') }, patches: [] } as unknown as core.Series;
+  const evil = plantPrograms(sub);
+  writeFileSync(join(sub, 'x'), 'y\n');
+  evil.reset();
+  assert.match(verifyPreparedTree(tree, series, []) ?? '', /files in the submodule vendor/);
+  assert.deepEqual(evil.ran(), []);
+  rmSync(sub, { recursive: true });
+  mkdirSync(sub);
+  assert.equal(verifyPreparedTree(tree, series, []), null);
+  rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: a shell running as root starts every git call as the owner of the workspace and of the patch repository', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  // Not root here: the shell only believes it is. The switch to the trees' owner (this user) is then allowed.
+  // As real root: the trees get another owner.
+  if (process.getuid?.() === 0) execFileSync('sh', ['-c', 'chmod 755 "$1" && chown -R 4321:4321 "$1/root/aura"', 'sh', root]);
+  const { getuid } = process;
+  process.getuid = () => 0;
+  try {
+    const { result, calls } = await withGitShim(() => preparedSeries({
+      dataDir: join(root, 'root'), installationId: 'inst-global-io-shop-app', rev, appId: 'io.shop.app', scope: 'global', tree: ws,
+    }));
+    assert.ok(!isSeriesError(result), JSON.stringify(result));
+    assert.ok(calls.length > 8, String(calls.length));
+    // authorGitOptions sets these with the uid, and only then.
+    assert.deepEqual(calls.filter((c: Record<string, string>) => c.HOME !== '/nonexistent' || c.GIT_CONFIG_GLOBAL !== '/dev/null'), []);
+  } finally { process.getuid = getuid; }
 });

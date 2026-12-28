@@ -30,14 +30,14 @@
  * apply: that is a result (`applySeries` names the patch).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, WORK_DIR_NAME } from '../app-manager/contracts.js';
 import { amApply } from './apply.js';
 import { seriesDigest, sha256Hex } from './digest.js';
-import { gitEnv } from './gitEnv.js';
+import { authorGitOptions, gitEnv } from './gitEnv.js';
 import { formatSeriesText, LEGACY_SERIES_FILE, normalizeSeriesDoc, PATCHES_DIR, SERIES_FILE } from './seriesFile.js';
 
 export { LEGACY_SERIES_FILE, PATCHES_DIR, SERIES_FILE };
@@ -95,8 +95,12 @@ export function safeDirectoryArgs(dir: string): string[] {
 }
 
 function git(cwd: string, args: string[], opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): string {
+  const { uid, gid, env: asOwner } = authorGitOptions(cwd);
+  const env = opts.env ?? localEnv();
   return execFileSync('git', [...safeDirectoryArgs(cwd), '-C', cwd, ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 60_000, env: opts.env ?? localEnv(), maxBuffer: 64 * 1024 * 1024,
+    // The root shell in someone else's tree: as that user, never as root.
+    ...(uid !== undefined ? { uid, gid, env: { ...env, ...asOwner } } : { env }),
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 60_000, maxBuffer: 64 * 1024 * 1024,
   }).toString();
 }
 
@@ -266,12 +270,18 @@ export interface ExportedPatch { file: string; subject: string; content: string;
 /**
  * The commits `baseCommit..HEAD` of `workTree` as patch files, in order
  * (`git format-patch`, without the commit hash or version signature so the
- * same change gives the same file).
+ * same change gives the same file). `gitDir`: read them through this git dir
+ * (withGitView) instead of the tree's own.
  */
-export function exportPatches(workTree: string, baseCommit: string): ExportedPatch[] {
+export function exportPatches(workTree: string, baseCommit: string, gitDir?: string): ExportedPatch[] {
+  // From a file the author can write: never an option.
+  if (!/^[0-9a-f]{40,64}$/.test(baseCommit)) throw new SeriesError(`not a base commit: ${baseCommit}`);
   const out = mkdtempSync(join(tmpdir(), 'aura-patches-'));
   try {
-    git(workTree, ['format-patch', '-q', '--zero-commit', '--no-signature', '--no-numbered', '-o', out, `${baseCommit}..HEAD`]);
+    const { uid, gid } = authorGitOptions(workTree);
+    if (uid !== undefined) chownSync(out, uid, gid!);
+    git(workTree, ['format-patch', '-q', '--zero-commit', '--no-signature', '--no-numbered', '-o', out, `${baseCommit}..HEAD`],
+      gitDir ? { env: { ...localEnv(), GIT_DIR: gitDir, GIT_WORK_TREE: workTree } } : {});
     return readdirSync(out).filter((f) => f.endsWith('.patch')).sort().map((f) => {
       const content = readFileSync(join(out, f), 'utf-8');
       return { file: `${PATCHES_DIR}/${f}`, subject: subjectOf(content) ?? f, content };
