@@ -146,7 +146,7 @@ export function sessionEnv(
  */
 export function sessionEnvArgs(sessionId: string): string[] {
   return [
-    '-e', `AURA_TERM_LABEL=${HOST_LABEL}`,
+    '-e', tmuxArg(`AURA_TERM_LABEL=${HOST_LABEL}`),
     '-e', `AURA_TERM_SESSION=${sessionId}`,
     '-e', `${HOOK_TOKEN_ENV}=${hookToken(sessionId)}`,
   ];
@@ -190,6 +190,13 @@ export function tmuxName(sessionId: string): string {
 export const sessionTarget = (sessionId: string): string => `=${tmuxName(sessionId)}`;
 export const paneTarget = (sessionId: string): string => `=${tmuxName(sessionId)}:`;
 
+/**
+ * A value (text, key, directory) as a tmux argument. tmux takes a `;` at the
+ * end of an argument as its command separator and drops it; a backslash before
+ * it makes it a plain `;`, also when the value has backslashes there itself.
+ */
+export const tmuxArg = (value: string): string => value.replace(/;$/, '\\;');
+
 /** Names of the tmux sessions on our private socket; empty when tmux is absent. */
 export function liveTmuxSessions(): Set<string> {
   if (!tmuxBin) return new Set();
@@ -230,7 +237,9 @@ export type TmuxErrorCode =
   /** tmux ran and refused; message carries its stderr. */
   | 'tmux-failed'
   /** A key name `mapKey` could not translate. */
-  | 'bad-key';
+  | 'bad-key'
+  /** Text no argument can carry (a NUL character). */
+  | 'bad-text';
 
 export class TmuxError extends Error {
   readonly code: TmuxErrorCode;
@@ -496,7 +505,7 @@ export async function newSession(sessionId: string, cols: number, rows: number):
     '-f', TMUX_CONF, '-u',
     'new-session', '-d', '-s', tmuxName(sessionId),
     '-x', String(cols), '-y', String(rows),
-    '-c', shellCwd(),
+    '-c', tmuxArg(shellCwd()),
     ...sessionEnvArgs(sessionId),
     ...shellArgv(shell),
   ], { env: sessionEnv() });
@@ -536,10 +545,16 @@ export async function captureScrollback(sessionId: string, lines: number, histor
 /** argv entries are capped per string on Linux; chunk well under it. */
 const LITERAL_CHUNK = 4096;
 
+/** Refuse text with a NUL: Node would throw before tmux runs, with the text in its message. */
+export function checkText(text: string): void {
+  if (text.includes('\0')) throw new TmuxError('bad-text', 'text cannot contain a NUL character; nothing was sent');
+}
+
 /** Type `text` as-is — `-l` means no key-name lookup, `--` guards a leading `-`. */
 export async function sendLiteral(sessionId: string, text: string): Promise<void> {
+  checkText(text);
   for (let i = 0; i < text.length; i += LITERAL_CHUNK) {
-    await tmux(['send-keys', '-t', paneTarget(sessionId), '-l', '--', text.slice(i, i + LITERAL_CHUNK)]);
+    await tmux(['send-keys', '-t', paneTarget(sessionId), '-l', '--', tmuxArg(text.slice(i, i + LITERAL_CHUNK))]);
   }
 }
 
@@ -549,6 +564,7 @@ export async function sendLiteral(sessionId: string, text: string): Promise<void
  * editor inserts it without auto-indenting every line.
  */
 export async function pasteText(sessionId: string, text: string): Promise<void> {
+  checkText(text);
   const buf = `aura-mcp-${process.pid}-${Date.now()}`;
   await tmux(['load-buffer', '-b', buf, '-'], { input: text });
   await tmux(['paste-buffer', '-d', '-p', '-b', buf, '-t', paneTarget(sessionId)]);
@@ -557,7 +573,7 @@ export async function pasteText(sessionId: string, text: string): Promise<void> 
 /** Send already-mapped tmux key names (see `mapKey`), in order. */
 export async function sendKeys(sessionId: string, tmuxKeys: string[]): Promise<void> {
   if (tmuxKeys.length === 0) return;
-  await tmux(['send-keys', '-t', paneTarget(sessionId), ...tmuxKeys]);
+  await tmux(['send-keys', '-t', paneTarget(sessionId), ...tmuxKeys.map(tmuxArg)]);
 }
 
 // ── Key names ───────────────────────────────────────────────────────────────
@@ -600,6 +616,7 @@ const badKey = (msg: string) => new TmuxError('bad-key', msg);
  */
 export function mapKey(name: string): string {
   if (name === ' ') return 'Space';
+  if (name.includes('\0')) throw badKey('a key name cannot contain a NUL character');
   const raw = name.trim();
   if (!raw) throw badKey('empty key name');
   if ([...raw].length === 1) {
