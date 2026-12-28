@@ -54,7 +54,7 @@
 import { approvalBelongsToSender, isSettingsSender, onAuraChannel, replyTo, type AuraChannelEvent } from '../auraChannelShell.ts';
 import { setDialogKeyHandler } from '../keyboard/dialogKeys.ts';
 import { lockActive, onPresentationChange } from '../presentation/arbiter.ts';
-import { ARROW_STEP, createGuards, cycleFocus, decisiveKey, stepAnswer, swallowUntrusted, watchClose } from '../presentation/shellDialog.ts';
+import { ARROW_STEP, createGuards, cycleFocus, decisiveKey, guardNow, stepAnswer, swallowUntrusted, watchClose } from '../presentation/shellDialog.ts';
 import {
   APPROVAL_ID_RE, EXPIRY_LABELS, KEYBOARD_GUARD_MS, POINTER_GUARD_MS, approvalReply, approveLabel, choiceOf, decisionErrorText, operatorRequiredText, outcomeOf, parseApprovalView,
   passwordTransportNote, secretTransportNotice,
@@ -278,7 +278,7 @@ export function initOwnerDialog(): void {
   const keysGuarded = guards.keys;
   /** Nothing decides now, by any route: every deciding function asks this itself. */
   const guarded = (): boolean => guards.keys() || guards.pointer();
-  /** When the last pointer press and the last Space press began: one begun during the guards decides nothing when it ends. */
+  /** When the last pointer press and the last Space press began (`guardNow`, the guards' clock): one begun during the guards decides nothing when it ends. */
   let pressedAt = -Infinity;
   let spaceAt = -Infinity;
   /** Human initiation, as the shell sees it (never as a message claims it): the verified Settings window plus a live user gesture. */
@@ -479,9 +479,8 @@ export function initOwnerDialog(): void {
     cancel.textContent = 'DENY';
     submit.textContent = 'APPROVE';
     // The guards (5.10): nothing under a keystroke or a click can answer it. A new request starts them again.
-    const at = Date.now();
     const id = view.id;
-    armGuards(at);
+    armGuards();
     shown = {
       id, hostOnly,
       tick: setInterval(() => {
@@ -489,7 +488,7 @@ export function initOwnerDialog(): void {
         updateApprove();
         if (!guarded()) clearInterval(shown.tick);
       }, 250),
-      expiry: setTimeout(() => settle(id, 'expired'), Math.max(0, view.expiresAt - at)),
+      expiry: setTimeout(() => settle(id, 'expired'), Math.max(0, view.expiresAt - Date.now())),
     };
     updateApprove();
     dlg.showModal();
@@ -696,7 +695,7 @@ export function initOwnerDialog(): void {
       dlg.showModal();
       current?.focus();
     } else {
-      armGuards(Date.now());
+      armGuards();
       dlg.showModal();
       dlg.focus();
     }
@@ -758,7 +757,7 @@ export function initOwnerDialog(): void {
   function onKey(e: KeyboardEvent): void {
     if (!dlg?.open) return;
     const at = document.activeElement as HTMLElement | null;
-    if (e.isTrusted && !e.repeat && isSpace(e.key)) spaceAt = Date.now();
+    if (e.isTrusted && !e.repeat && isSpace(e.key)) spaceAt = guardNow();
     // The keyboard guard: a key that decides (Enter, Esc, Space on a button) does nothing,
     // nor does its repeat afterwards (a key held since before the guard's end).
     if ((keysGuarded() || e.repeat) && !e.isComposing && decisiveKey(e.key, at)) { e.preventDefault(); e.stopPropagation(); return; }
@@ -859,7 +858,7 @@ export function initOwnerDialog(): void {
   window.addEventListener('keypress', swallowKey, { capture: true });
   // A click on an answer button does nothing during the guards, nor after them when its press (a pointer
   // click: `detail` above 0) began before their end or was never seen. Not-primary touches make no click.
-  window.addEventListener('pointerdown', (e) => { if (e.isPrimary) pressedAt = Date.now(); }, { capture: true });
+  window.addEventListener('pointerdown', (e) => { if (e.isPrimary) pressedAt = guardNow(); }, { capture: true });
   dlg.addEventListener('click', (e) => {
     const button = (e.target as Element | null)?.closest?.('button');
     if (!button || !answerButtons.includes(button)) return;
