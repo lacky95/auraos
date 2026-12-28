@@ -24,7 +24,8 @@ the data volume before you try one.
 
 **What needs a published release:** `install.sh` and `aura update` work only with a source that has a signed release
 and signed release lines. `aura update --list` shows whether yours has: without them it lists only `main`, as
-`unknown`, and `aura update` answers `no-lines` and changes nothing. Without a signed release, install with
+`unknown`, and `aura update` answers `no-lines` and changes nothing. That is so when AuraOS runs from a release. When
+it runs from a checkout, both refuse: update in Settings → About instead. Without a signed release, install with
 [these steps](/docs/installation#run-auraos); `sh install.sh --check-only` works either way.
 
 ## See the current release
