@@ -83,7 +83,7 @@ import {
   COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, assertReleaseId, layout, newJobId,
 } from './layout.mjs';
 import { infraGitEnv, infraInputs, mtlsKeys } from './infra-git.mjs';
-import { fetchFailure, localUploadPack, plainText, readJson, removeTree, run } from './proc.mjs';
+import { fetchFailure, localUploadPack, plainText, readJson, removeTree, run, shownUrl } from './proc.mjs';
 import {
   EMPTY_SERIES_DIGEST, SeriesSlotError, applyToStaging, dependencyInputPaths, imageInputPaths, importStore, markInstalled, readSeriesInput, seriesForBuild, seriesIdentity, touchedComponents,
 } from './series-slot.mjs';
@@ -502,7 +502,7 @@ export async function build(o) {
     }
     const f = await run('git', ['-C', L.mirror, 'fetch', '--prune', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(o.fetchFrom), '--', o.fetchFrom,
       ...SOURCE_REFSPECS], { env: gitEnv, timeoutMs: 15 * 60_000 });
-    if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${fetchFailure(f.out)}`);
+    if (f.code) throw new BuildError('fetch', `fetching ${shownUrl(o.fetchFrom)} failed: ${fetchFailure(f.out)}`);
     done('source', `mirror ${L.mirror}`);
 
     // 3. verify (D71): before anything from the candidate runs or is even extracted

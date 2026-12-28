@@ -778,21 +778,24 @@ export class SelfUpdater {
       // check works the same whether or not this machine tracks the branch,
       // and it leaves the local refs untouched.
       git('fetch', '--quiet', remote.fetchUrl, branch);
-      out.latestRev = git('rev-parse', 'FETCH_HEAD');
-      const counts = git('rev-list', '--left-right', '--count', 'HEAD...FETCH_HEAD').split(/\s+/);
+      // Read once: FETCH_HEAD is one file for every fetch of this checkout (a running updater's too), so everything
+      // below is about this commit.
+      const to = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+      out.latestRev = to;
+      const counts = git('rev-list', '--left-right', '--count', `HEAD...${to}`).split(/\s+/);
       out.ahead  = Number(counts[0] ?? 0);
       out.behind = Number(counts[1] ?? 0);
       out.updateAvailable = out.behind > 0;
-      if (out.behind > 0) out.latestSubject = git('log', '-1', '--format=%s', 'FETCH_HEAD');
+      if (out.behind > 0) out.latestSubject = git('log', '-1', '--format=%s', to);
       // Developer Mode updates fast-forward only (D36: no rebase of local commits, owner question i).
       if (out.ahead > 0) out.blockers.push(developerAheadMessage(out.ahead, branch));
       // The supported upgrade floor of the fetched revision (owner D9 D #2): the one check in os/release/floor.mjs.
       if (out.behind > 0) {
         const show = (spec: string): string => { try { return git('show', spec); } catch { return ''; } };
-        const floor = upgradeFloorCheck(ws, { FROM_PKG: show('HEAD:package.json'), TO_PKG: show('FETCH_HEAD:package.json'), TO_FLOOR: show(`FETCH_HEAD:${UPGRADE_FLOOR_FILE}`) });
+        const floor = upgradeFloorCheck(ws, { FROM_PKG: show('HEAD:package.json'), TO_PKG: show(`${to}:package.json`), TO_FLOOR: show(`${to}:${UPGRADE_FLOOR_FILE}`) });
         if (floor) { out.floor = floor; out.blockers.push(floor.message); }
         if (branch === 'main') {
-          const line = developerLineCheck(ws, this.dataDir, { url: remote.fetchUrl, to: out.latestRev, fromPkg: show('HEAD:package.json'), fromManifest: show('HEAD:release.yaml') });
+          const line = developerLineCheck(ws, this.dataDir, { url: remote.fetchUrl, to, fromPkg: show('HEAD:package.json'), fromManifest: show('HEAD:release.yaml') });
           if (!line.ok) { out.line = { code: line.code, message: line.message }; out.blockers.push(line.message); }
           else if (line.notice) out.notice = line.notice;
         }
@@ -1504,13 +1507,16 @@ fi
 step fetch running
 say pulling "fetching $BRANCH from $FETCH_URL"
 g fetch "$FETCH_URL" "$BRANCH" 2>&1 | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
-step fetch done
+# Read once: every fetch in this checkout writes the same FETCH_HEAD, and Settings (preflight) fetches while this runs.
+# From here on only this commit is counted, checked, merged and recorded.
+FETCHED=$(g rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null) || fail "the fetched revision cannot be read. Nothing was changed."
+step fetch done "\${FETCHED:0:12}"
 step forward running
 # Fast-forward only (D36, owner question i): local commits are the owner's
 # (Developer Mode: the owner manages git), so they are never replayed or reset
 # over. A local commit or a non-fast-forward upstream refuses and leaves the
 # checkout exactly as it was.
-LOCAL_AHEAD=$(g rev-list --count FETCH_HEAD..HEAD 2>/dev/null || echo 0)
+LOCAL_AHEAD=$(g rev-list --count "$FETCHED"..HEAD 2>/dev/null || echo 0)
 if [ "$LOCAL_AHEAD" != "0" ]; then
   step forward failed "$LOCAL_AHEAD local commit(s)"
   fail "Developer Mode: $LOCAL_AHEAD local commit(s) are not on $BRANCH; the owner manages git (push or move them, then update). Nothing was changed."
@@ -1518,9 +1524,9 @@ fi
 # The supported upgrade floor of the fetched revision (owner D9 D #2, D105 code min-from): the shared check
 # (os/release/floor.mjs, the same as the Normal activation and the D121 switch), on what was actually fetched.
 # A refusal, or a check that does not run, leaves the checkout exactly as it was. No bypass.
-if [ "$(g rev-parse HEAD)" != "$(g rev-parse FETCH_HEAD)" ]; then
-  FLOOR_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" TO_PKG="$(g show FETCH_HEAD:package.json 2>/dev/null)" \\
-    TO_FLOOR="$(g show FETCH_HEAD:${UPGRADE_FLOOR_FILE} 2>/dev/null)" node "$WS/${UPGRADE_FLOOR_SCRIPT}" check-env 2>/dev/null)
+if [ "$(g rev-parse HEAD)" != "$FETCHED" ]; then
+  FLOOR_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" TO_PKG="$(g show "$FETCHED":package.json 2>/dev/null)" \\
+    TO_FLOOR="$(g show "$FETCHED":${UPGRADE_FLOOR_FILE} 2>/dev/null)" node "$WS/${UPGRADE_FLOOR_SCRIPT}" check-env 2>/dev/null)
   if [ $? -ne 0 ]; then
     FLOOR_MSG=$(printf '%s' "$FLOOR_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{m=JSON.parse(s.trim().split("\\n").pop()).message||""}catch{}process.stdout.write(m||"The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.")})')
     step forward failed "min-from"
@@ -1530,7 +1536,7 @@ if [ "$(g rev-parse HEAD)" != "$(g rev-parse FETCH_HEAD)" ]; then
   # older version by now. A refusal, or a check that does not run, leaves the checkout exactly as it was.
   if [ "$BRANCH" = main ]; then
     LINE_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" FROM_MANIFEST="$(g show HEAD:release.yaml 2>/dev/null)" \\
-      node "$WS/${RELEASE_LINES_SCRIPT}" developer --data /data --workspace "$WS" --url "$FETCH_URL" --to "$(g rev-parse FETCH_HEAD)" 2>/dev/null)
+      node "$WS/${RELEASE_LINES_SCRIPT}" developer --data /data --workspace "$WS" --url "$FETCH_URL" --to "$FETCHED" 2>/dev/null)
     LINE_RC=$?
     LINE_MSG=$(printf '%s' "$LINE_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{const r=JSON.parse(s);m=r.ok?(r.notice||""):(r.code+": "+r.message)}catch{m="the release line check gave no answer"}process.stdout.write(m)})')
     if [ $LINE_RC -ne 0 ]; then
@@ -1540,11 +1546,15 @@ if [ "$(g rev-parse HEAD)" != "$(g rev-parse FETCH_HEAD)" ]; then
     [ -n "$LINE_MSG" ] && say pulling "$LINE_MSG"
   fi
 fi
-if ! g merge --ff-only FETCH_HEAD 2>&1 | tee -a "$LOGFILE" | tail -4; then
+if ! g merge --ff-only "$FETCHED" 2>&1 | tee -a "$LOGFILE" | tail -4; then
   chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
   fail "$BRANCH cannot be fast-forwarded to the fetched revision; nothing was changed. Resolve it in git."
 fi
-TO_REV=$(g rev-parse HEAD)
+TO_REV=$FETCHED
+if [ "$(g rev-parse HEAD)" != "$TO_REV" ]; then
+  chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
+  fail "the checkout is not at the checked revision \${TO_REV:0:12}: something else moved it during the update. Nothing was built."
+fi
 setrev toRev "$TO_REV"
 step forward done "\${FROM_REV:0:12} → \${TO_REV:0:12}"
 # git ran as root in here; hand the objects back to whoever owns the checkout

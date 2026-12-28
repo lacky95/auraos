@@ -2,8 +2,9 @@
 // (os/release/lines.mjs developer) and its switch to the Normal layout. Throwaway repositories and keys.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, SIGN, V, commitAll, git, makeRepo, throwawayKey, tmp, write } from './release-fixtures.mjs';
 import { LINES, TOOL, lineSource } from './release-lines-fixtures.mjs';
@@ -111,7 +112,7 @@ function developer(s) {
         { env: { ...process.env, FROM_PKG: show('package.json'), FROM_MANIFEST: show('release.yaml') }, stdio: 'pipe' }).toString();
     } catch (e) { stdout = String(e.stdout); }
     const r = JSON.parse(stdout);
-    if (r.ok) git(ws, 'merge', '-q', '--ff-only', 'FETCH_HEAD');
+    if (r.ok) git(ws, 'merge', '-q', '--ff-only', to);
     return r;
   };
 }
@@ -207,4 +208,76 @@ test('main-head.mjs check: a head with every other condition right, but signed f
   const twin = git(s.dir, 'commit-tree', `${r.commit}^{tree}`, '-p', old, '-p', p, '-m', 'the same tree and parents');
   assert.equal(code(() => MH.checkMainHead({ repo: s.dir, commit: twin })), 'manifest-mismatch');
   assert.equal(code(() => MH.checkMainHead({ repo: s.dir, commit: r.commit })), null);
+});
+
+/** `lines.mjs developer` from a checkout, with the address its fetch used. Async: a test's own server may answer it. */
+const developerCli = (ws, url, to, env = {}) => new Promise((res) => {
+  const c = spawn(process.execPath, [join(ROOT, 'os/release/lines.mjs'), 'developer', '--data', tmp(), '--workspace', ws, '--url', url, '--to', to],
+    { env: { ...process.env, FROM_PKG: git(ws, 'show', 'HEAD:package.json'), FROM_MANIFEST: '', ...env } });
+  let out = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
+  c.on('close', () => res({ out, ...JSON.parse(out) }));
+});
+/** The source at rc10 with a signed main, and a checkout (made by `clone`) one version behind that has fetched it. */
+function behind(clone = []) {
+  const s = lineSource(throwawayKey());
+  git(s.dir, 'checkout', '-q', 'main');
+  write(s.dir, 'package.json', '{ "version": "0.1.0-alpha.1" }\n'); commitAll(s.dir, 'alpha.1');
+  const ws = join(tmp('aura-mh-own-'), 'ws');
+  execFileSync('git', ['clone', '-q', '-b', 'main', ...clone, clone.length ? `file://${s.dir}` : s.dir, ws], { stdio: 'pipe' });
+  s.publish('rc10', RC10); s.line('rc10', { latest: RC10 });
+  const { commit: to } = moveMain(s, RC10);
+  git(ws, 'fetch', '-q', s.dir, 'main');
+  return { s, ws, to };
+}
+
+test('Developer update: judged is the commit the checkout fetched, whatever main is by now; the checkout stays as it is', async () => {
+  const { s, ws, to } = behind();
+  const seen = () => [readFileSync(join(ws, '.git/FETCH_HEAD'), 'utf8'), git(ws, 'for-each-ref'), git(ws, 'config', '--list')];
+  const before = seen();
+  const onTop = git(s.dir, 'commit-tree', `${to}^{tree}`, '-p', to, '-m', 'unsigned');
+  git(s.dir, 'update-ref', 'refs/heads/main', onTop);
+  assert.equal((await developerCli(ws, s.dir, to)).ok, true, 'main moved to an unsigned commit after the fetch');
+  assert.deepEqual(seen(), before);
+  assert.equal((await developerCli(ws, s.dir, onTop)).code, 'latest-mismatch', 'a commit the checkout never fetched');
+  git(ws, 'fetch', '-q', s.dir, 'main');
+  assert.equal((await developerCli(ws, s.dir, onTop)).code, 'manifest-unsigned');
+  git(s.dir, 'update-ref', 'refs/heads/main', to);
+  s.publish('rc10', '0.1.0-alpha.rc.10.1'); s.line('rc10', { latest: '0.1.0-alpha.rc.10.1' });
+  moveMain(s, '0.1.0-alpha.rc.10.1');
+  assert.equal((await developerCli(ws, s.dir, to)).code, 'manifest-replayed', 'a newer signed main exists: check again');
+  const shallow = behind(['--depth', '1']);
+  assert.ok(existsSync(join(shallow.ws, '.git/shallow')));
+  assert.equal((await developerCli(shallow.ws, shallow.s.dir, shallow.to)).ok, true, 'a shallow checkout');
+});
+
+test('Developer update: the lines are read with the checkout\'s own git config (insteadOf, headers, credential helper, proxy), over http too; nothing of it is shown', async () => {
+  const { s, ws, to } = behind();
+  const url = 'http://source.example/aura.git';
+  git(ws, 'config', `url.${s.dir}.insteadOf`, url);
+  assert.deepEqual([(await developerCli(ws, url, to)).ok, (await developerCli(ws, 'https://elsewhere.example.invalid/x', to)).code], [true, 'source-unreachable']);
+  git(ws, 'config', '--unset', `url.${s.dir}.insteadOf`);
+
+  const seen = [];
+  const server = createServer((q, r) => { seen.push(q); r.writeHead(q.headers.authorization ? 403 : 401, { 'www-authenticate': 'Basic realm="x"' }); r.end(); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const at = `127.0.0.1:${server.address().port}`;
+    const global = join(tmp('aura-mh-global-'), 'gitconfig');
+    writeFileSync(global, '[http]\n\textraHeader = X-Global: G-CANARY\n');
+    git(ws, 'config', 'http.extraHeader', 'X-Own: H-CANARY');
+    git(ws, 'config', 'credential.helper', '!f() { echo username=u; echo password=P-CANARY; }; f');
+    const noProxy = { GIT_CONFIG_GLOBAL: global, http_proxy: '', HTTP_PROXY: '', all_proxy: '', no_proxy: '', NO_PROXY: '' };
+    const r = await developerCli(ws, `http://${at}/aura.git`, to, noProxy);
+    assert.equal(r.code, 'source-unreachable');
+    assert.ok(seen.some((q) => q.headers.authorization === `Basic ${Buffer.from('u:P-CANARY').toString('base64')}`), 'the credential helper');
+    for (const h of ['X-Own: H-CANARY', 'X-Global: G-CANARY']) {
+      const [k, v] = h.split(': ');
+      assert.ok(seen.length && seen.every((q) => q.rawHeaders.filter((x, i) => i % 2 === 0 && x === k).length === 1 && q.headers[k.toLowerCase()] === v), `${h}: once in every request`);
+    }
+    git(ws, 'config', 'http.proxy', `http://${at}/`);
+    seen.length = 0;
+    const p = await developerCli(ws, url, to, noProxy);
+    assert.ok(seen.some((q) => q.url.startsWith(url)), 'through the proxy of the checkout');
+    assert.doesNotMatch(r.out + p.out, /CANARY/);
+  } finally { server.close(); }
 });

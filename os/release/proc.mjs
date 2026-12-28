@@ -83,8 +83,8 @@ export function plainText(s) {
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '');
 }
 
-/** An address without the user name and password it may carry. */
-export const shownUrl = (u) => String(u).replace(/:\/\/[^/@\s]*@/g, '://');
+/** An address (or a text with some) without what may be secret in it: user name, password (also with an `@`) and query. */
+export const shownUrl = (u) => String(u).replace(/:\/\/[^/\s]*@/g, '://').replace(/(:\/\/[^\s'"?]*)\?[^\s'"]*/g, '$1');
 
 /** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice), as plain text. */
 export function fetchFailure(out) {

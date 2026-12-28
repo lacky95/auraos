@@ -34,9 +34,10 @@
 //   node lines.mjs check --data D --trusted T --to R --line L          right before a switch: may this installation take release R in L?
 //
 // Not copied into the host recovery image (it needs os/infra/config.mjs), so activate.mjs never imports it.
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseYaml } from '../infra/config.mjs';
 import { isMainModule } from '../main-module.mjs';
 import {
@@ -306,15 +307,16 @@ export function installedLine(res, { savedLine = null, version = null, signed = 
 
 /**
  * The line an update or a switch leaves, for `switchFrom`: null only for an installation that was never on a line
- * (0.0.x, an unsigned build). A signed version of a line whose manifest is missing or does not count is refused: its
- * line exists and cannot be asked, and taking it for "no line" would open every other line to it.
+ * (0.0.x, an unsigned build). Any other signed version whose line cannot be told, because its manifest is missing or
+ * does not count, is refused: its line exists and cannot be asked, and taking it for "no line" would open every other
+ * line to it.
  */
 export function lineLeft(res, installed) {
   const from = installedLine(res, installed);
   const { version, signed } = installed;
   if (from !== null || !signed || !version) return from;
   const { qualification, rc } = identityOf(version);
-  if (!qualification) return null;
+  if (!qualification && seriesOf(version) === '0.0') return null;
   return refuse('no-line', `AuraOS runs ${version}, a version of ${rc === null ? 'a release line' : `release line rc${rc}`}, but the source has no valid manifest of that line now: nothing is updated or switched until it has one (aura update --list shows what is wrong)`);
 }
 
@@ -432,19 +434,50 @@ function gitEnv(infraFile) {
   } catch { return refuse('infra-inputs', 'the infrastructure inputs of the fetch cannot be read'); }
 }
 
+/** Settings that describe the checkout itself, not how it reaches a source. */
+const NOT_FOR_A_FETCH = /^(?:core\.(?:bare|worktree|repositoryformatversion|hookspath)|extensions\..*|include(?:if)?\..*|remotes?\..*|branch\..*)$/;
+
+/**
+ * How git works in a Developer checkout: `{ env, objects }`. `env` carries the checkout's whole effective config
+ * (its own file too: credential helper, insteadOf, extra headers, proxy) to a fetch in another repository, in the
+ * environment, so nothing of it reaches argv; the global and system files are in it and not read a second time.
+ */
+function checkoutGit(workspace) {
+  const g = (...args) => {
+    try { return execFileSync('git', ['-C', workspace, '-c', `safe.directory=${workspace}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }); }
+    catch { return refuse('source-unreachable', 'the git configuration of the checkout cannot be read'); }
+  };
+  const config = g('config', '--list', '-z').split('\0').filter(Boolean).map((e) => {
+    const i = e.indexOf('\n');
+    return i < 0 ? [e, 'true'] : [e.slice(0, i), e.slice(i + 1)];
+  }).filter(([k]) => !NOT_FOR_A_FETCH.test(k));
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: String(config.length) };
+  delete env.GIT_CONFIG_PARAMETERS;
+  config.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
+  return { env, objects: resolve(workspace, g('rev-parse', '--git-path', 'objects').trim()) };
+}
+
 /**
  * The source as it is NOW, in a throwaway bare repository (removed after `fn`): the mirror and its refs are not
- * touched, its objects are borrowed. `infraFile`: the D94 inputs, used as the builder does (infra-git.mjs). A failed fetch throws `source-unreachable`; stored data never stands in.
+ * touched, its objects are borrowed. A failed fetch throws `source-unreachable`; stored data never stands in.
+ * `infraFile`: the D94 inputs, used as the builder does (infra-git.mjs).
+ * `checkout: { workspace, to }` (Developer Mode): `main` is the commit `to` that the checkout fetched already, not asked
+ * for again; the lines and tags come from the address that fetch used, whatever its scheme, with the checkout's own git config.
  */
-export async function withSource({ url, mirror = null, infraFile = null, timeoutMs = 120_000 }, fn) {
-  if (!/^(https:\/\/|\/)\S+$/.test(String(url))) refuse('source-unreachable', 'the release source must be an https URL or a local path');
+export async function withSource({ url, mirror = null, infraFile = null, checkout = null, timeoutMs = 120_000 }, fn) {
+  if (!checkout && !/^(https:\/\/|\/)\S+$/.test(String(url))) refuse('source-unreachable', 'the release source must be an https URL or a local path');
   const dir = mkdtempSync(join(tmpdir(), 'aura-lines-'));
   try {
-    const env = { ...gitEnv(infraFile), GIT_TERMINAL_PROMPT: '0' };
+    const own = checkout ? checkoutGit(checkout.workspace) : null;
+    const env = { ...(own?.env ?? gitEnv(infraFile)), GIT_TERMINAL_PROMPT: '0' };
     const init = await run('git', ['init', '-q', '--bare', dir], { env });
     if (init.code) refuse('source-unreachable', `git init failed: ${init.out.trim()}`);
     if (mirror && existsSync(join(mirror, 'objects'))) writeFileSync(join(dir, 'objects/info/alternates'), `${join(mirror, 'objects')}\n`);
-    const f = await run('git', ['-C', dir, 'fetch', '-q', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(url), '--', url, ...SOURCE_REFSPECS], { env, timeoutMs });
+    if (own) {
+      writeFileSync(join(dir, 'objects/info/alternates'), `${own.objects}\n`);
+      if ((await run('git', ['-C', dir, 'update-ref', `refs/heads/${DEFAULT_LINE}`, checkout.to], { env })).code) refuse('latest-mismatch', `the checkout does not have the fetched commit ${checkout.to}: check again`);
+    }
+    const f = await run('git', ['--git-dir', dir, 'fetch', '-q', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(url), '--', url, ...SOURCE_REFSPECS.slice(checkout ? 1 : 0)], { env, timeoutMs, cwd: checkout?.workspace });
     if (f.code) refuse('source-unreachable', `the release source ${shownUrl(url)} could not be read: ${fetchFailure(f.out)}`);
     return await fn(dir);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -490,13 +523,12 @@ export async function query({ dataRoot, trusted, url, choice, infraFile = null }
  * fetched commit. Null when it may go on, `{ notice }` while the source has no manifest at all; throws the refusal.
  */
 export async function developerCheck({ dataRoot, workspace, url, to, fromPkg, fromManifest }) {
-  return withSource({ url, mirror: join(workspace, '.git') }, (repo) => {
+  return withSource({ url, checkout: { workspace, to } }, (repo) => {
     const res = resolveLines(repo, { trust: currentTrust(dataRoot, workspace) });
     if (!res.anyManifest) return { notice: 'The source has no release line manifest yet: the head of main is taken as it is.' };
     const main = res.rows.find((r) => r.line === DEFAULT_LINE) ?? refuse('no-manifest', 'the source has no branch main');
     if (main.error) refuse(main.error.code, main.error.message);
     if (!main.latest) refuse('no-release', 'main recommends no version');
-    if (resolveCommit(repo, `refs/heads/${DEFAULT_LINE}`).commit !== to) refuse('latest-mismatch', 'main moved while the update was checked: check again');
     // Only the signed commit was checked: one on top of it may carry any tree under the same release.yaml.
     if (main.commit !== to) refuse('manifest-unsigned', `the head of main ${to.slice(0, 12)} is not signed: its manifest was signed for ${main.commit.slice(0, 12)}, and only that commit can be installed`);
     let from = packageVersion(fromPkg);

@@ -81,7 +81,7 @@ if (a[0] === 'run') {
     exit(0);
   }
   if (stepName === 'build') {
-    if (env('FAKE_FAIL_BUILD')) { console.error('error TS2304: compile error'); exit(1); }
+    if (env('FAKE_FAIL_BUILD')) { console.error('error TS2304: compile error' + env('FAKE_FAIL_BUILD').slice(1)); exit(1); }
     fs.mkdirSync(path.join(ws, 'packages/shell/dist-prod/server'), { recursive: true });
     fs.writeFileSync(path.join(ws, 'packages/shell/dist-prod/server/entry.mjs'), 'export const handler = () => {};\\n');
     console.log('[release] building packages');

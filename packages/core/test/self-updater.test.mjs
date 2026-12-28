@@ -141,7 +141,7 @@ test('upgrade floor (Developer mode): the updater script checks what it fetched,
   const src = readFileSync(new URL('../dist/updater/SelfUpdater.js', import.meta.url), 'utf8');
   const fetch = src.indexOf('g fetch "$FETCH_URL" "$BRANCH"');
   const check = src.indexOf('check-env 2>/dev/null)');
-  const merge = src.indexOf('g merge --ff-only FETCH_HEAD');
+  const merge = src.indexOf('g merge --ff-only "$FETCHED"');
   assert.ok(fetch > 0 && check > fetch && merge > check, 'fetch → floor check → merge');
   assert.match(src.slice(check, merge), /fail "min-from: \$FLOOR_MSG"/);
   assert.ok(/if \(pre\.floor\)\s*return \{\s*ok: false,\s*reason: pre\.floor\.message,\s*code: pre\.floor\.code\s*\}/.test(src), 'start() refuses with the floor code');

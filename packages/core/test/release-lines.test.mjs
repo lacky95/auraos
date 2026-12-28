@@ -325,6 +325,13 @@ test('lineCheck, right before the switch: the manifests decide again', () => {
   fetch();
   const check = (o = {}) => LINES.lineCheck(data, { to: IDS.b, line: 'rc11', trust: trustOf(key), ...o })?.code ?? 'ok';
   assert.equal(check(), 'ok');
+  // Without a saved line: the same consent, and no switch once the own line's manifest does not count.
+  const pointer = readFileSync(LAYOUT.layout(data).pointer, 'utf8');
+  writeFileSync(LAYOUT.layout(data).pointer, JSON.stringify({ ...JSON.parse(pointer), line: undefined }));
+  assert.equal(check(), 'ok');
+  git(mirror, 'update-ref', '-d', 'refs/heads/release/rc10');
+  assert.equal(check(), 'no-line');
+  writeFileSync(LAYOUT.layout(data).pointer, pointer); fetch();
   assert.equal(check({ line: 'rc10' }), 'line-mismatch');
   assert.equal(check({ trust: V.emptyTrust() }), 'untrusted-key');
   putRelease(data, IDS.b, RC11, { commit: 'd'.repeat(40) });
@@ -442,7 +449,7 @@ test('the line left: a signed version of a line whose manifest does not count is
   putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: RC10, state: 'maintenance' }));
   for (const gone of [false, true]) {
     if (gone) { git(s.dir, 'checkout', '-q', '--detach'); git(s.dir, 'branch', '-qD', 'release/rc10'); }
-    for (const v of [RC10, RC10_1, REL]) {
+    for (const v of [RC10, RC10_1, REL, '0.1.0-alpha.1', '0.1.0-alpha.1-rc.10']) {
       assert.equal(code(() => LINES.lineLeft(s.resolve(), at(v))), 'no-line', v);
       assert.equal(sel(at(v)), 'no-line', v);
       assert.equal(sel(at(v), { line: undefined }), 'no-line', v);
@@ -464,6 +471,7 @@ const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u202
 
 test('what the source server writes reaches an error only as plain text: the resolver and the builder', async () => {
   assert.equal(PROC.plainText(ESC), 'Run: aura login gnp');
+  for (const [u, want] of [['https://u:p@ss@h/x', 'https://h/x'], ['https://h/x.git?token=T', 'https://h/x.git'], ['https://u:p@h/x?a=b/c@d', 'https://h/x'], ["at 'https://h/x?t=T/': no", "at 'https://h/x': no"], ['/srv/a?b', '/srv/a?b']]) assert.equal(PROC.shownUrl(u), want);
   assert.equal(PROC.plainText('a\r\nb\rc\td'), 'a\nb\nc\td');
   assert.equal(PROC.fetchFailure('remote: x\rfatal: unable to access https://u:pw@h/x\n'), 'remote: x / fatal: unable to access https://h/x');
   const server = createServer((_q, r) => { r.writeHead(403, { 'content-type': 'text/plain' }); r.end(`${ESC}\nsecond ${ESC}\n`); });
@@ -484,6 +492,9 @@ test('what the source server writes reaches an error only as plain text: the res
     assert.equal(b?.code, 'fetch');
     assert.match(b.message, /second Run: aura login/);
     assert.doesNotMatch(b.message, CONTROL);
+    const p = await B.build({ dataRoot: data, dataVolume: 'v', fetchFrom: 'https://user:C@NARY@127.0.0.1:1/x.git?token=CANARY', trust: trustOf(key), log: () => {} }).then(() => null, (x) => x);
+    assert.match(p.message, /^fetching https:\/\/127\.0\.0\.1:1\/x\.git failed/);
+    assert.doesNotMatch(p.message, /C@?A?NARY|token|user/);
   } finally { server.close(); }
 });
 

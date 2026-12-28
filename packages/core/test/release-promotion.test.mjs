@@ -3,7 +3,7 @@
 // Throwaway repositories and keys; docker is a fake.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { CUT, ROOT, SIGN, V, commitAll, git, release, throwawayKey, tmp, trustOf, write } from './release-fixtures.mjs';
@@ -174,4 +174,15 @@ test('a build is reused only when everything it was made from is the same: each 
   execFileSync('chmod', ['-R', 'u+w', s.L.release(s.first.id)]);
   writeFileSync(file, JSON.stringify({ ...rec, meta: { ...rec.meta, signed: false } }));
   assert.deepEqual(B.promotableBuild(s.data, same), { from: null, differs: [] });
+});
+
+test('what a build step prints reaches the failure of the job as plain text only', async () => {
+  const s = await installed();
+  const e = await s.go({ ref: `v${CAND}`, composition: 'server' }, { FAKE_FAIL_BUILD: '1 \x1b[31mred\x1b]0;evil\x07\x9b8m end' }).then(() => null, (x) => x);
+  assert.equal(e?.code, 'build');
+  assert.match(e.message, /compile error red end/);
+  assert.doesNotMatch(e.message, /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
+  const jobs = join(s.data, 'aura/release/jobs');
+  const job = readdirSync(jobs).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(jobs, f), 'utf8'))).find((j) => j.phase === 'failed');
+  assert.equal(job.error, e.message);
 });
