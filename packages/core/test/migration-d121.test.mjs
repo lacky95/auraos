@@ -485,6 +485,129 @@ test('D121 O11 kernel acceptance: the runtime checks the job\'s report (digest, 
   rmSync(dir, { recursive: true, force: true }); rmSync(data, { recursive: true, force: true });
 });
 
+// ── app containers as 0.0.70 and 0.0.72 create them ───────────────────────────────────────────────────────
+
+/**
+ * An app container as the legacy kernel starts it: ContainerRunner.buildDockerArgs at a9fd1bc5 (0.0.70) and 2582e160
+ * (0.0.72), the same code in both. NO `aura.app` label: the app is only in env APP_ID and APP_INSTANCE_ID. `aura.owner`
+ * only when the start had an owner (never on a warm-pool member). Name `aura-<instanceId>`, always `--rm`.
+ */
+function legacyApp(f, id, appId, instanceId, { owner = 'default', labels = {}, env, running } = {}) {
+  const terminal = appId === 'com.aura.terminal';
+  f.c(id, `aura-${instanceId}`, {
+    rm: true, running,
+    labels: { 'aura.token.nonce': 'n0', ...(owner ? { 'aura.owner': owner } : {}), ...(terminal ? { 'aura.session-identity': '1000:1000' } : {}), ...labels },
+    env: env ?? [
+      'AURA_INSTANCE_TOKEN=x', `APP_ID=${appId}`, `APP_INSTANCE_ID=${instanceId}`, 'APP_PORT=4001', 'OS_API_BASE=http://aura-shell:3000', 'AURA_LAYER_TAG=[ctnr]',
+      'AURA_SERVE=prod', `AURA_HOSTNAME=${appId}`, 'AURA_SHELL_HOSTNAME=aura-shell', 'AURA_APP_DATA_VOLUME=aura_aura-app-data',
+      `AURA_APP_DATA_SUBPATH=scopes/users/default/apps/${appId}`, 'HOME=/home/aura', 'TERM=xterm-256color', 'AURA_TOOLS_MODE=hardlink', 'AURA_MOUNT_ROOT=/mnt/aura',
+      ...(terminal ? ['AURA_SESSION_USER=default', 'AURA_SESSION_UID=1000', 'AURA_SESSION_HOST=1'] : ['AURA_LIFECYCLE_TOKEN=x']),
+    ],
+  });
+  return { ref: `container:${id}`, name: `aura-${instanceId}`, kind: 'instance', current: { class: 'ambiguous', reason: 'unlabelled' },
+    evidence: ['mounts-own-data-volume:aura_aura-app-data', `runtime-dir:${instanceId}`], dependencies: [], change: 'recreate' };
+}
+
+/** The legacy fixture's shell and volumes with these app containers instead of its labelled ones. */
+function legacyWith(add) {
+  const f = legacy();
+  for (const id of ['inst1', 'inst2', 'side1', 'pool1']) f.st.containers.delete(id);
+  const inv = inventory();
+  inv.claim.items = inv.claim.items.filter((i) => i.kind === 'shell' || i.kind === 'volume');
+  inv.claim.items.push(...add(f));
+  return { f, inv };
+}
+const respawned = (f) => JSON.parse(f.st.volumes.get(`aura-${SCOPE}-app-data`).files.get('aura/runtime-respawn.json')).entries;
+const ownership = (rep) => rep.checks.find((c) => c.id === 'ownership');
+
+for (const version of ['0.0.70', '0.0.72']) {
+  test(`D121 legacy app containers of ${version}: the app comes from env APP_ID; each one that ran is respawned, awaited and named in the report`, async () => {
+    const { f, inv } = legacyWith((d) => {
+      const pool = legacyApp(d, 'term3', 'com.aura.terminal', 'com.aura.terminal-3', { owner: null });
+      pool.evidence.push('warm-pool:com.aura.terminal-3');
+      d.c('box', 'aura-com.e2e.upgradebox--box', { labels: { 'aura.parent': 'com.e2e.upgradebox', 'aura.app': 'com.e2e.upgradebox', 'aura.service': 'box', 'aura.managed': 'os' } });
+      // Not claimed (no evidence): its env alone never makes it this installation's.
+      const alien = legacyApp(d, 'alien', 'com.other.app', 'com.other.app');
+      return [
+        legacyApp(d, 'registry', 'com.aura.registry', 'com.aura.registry'), legacyApp(d, 'ubox', 'com.e2e.upgradebox', 'com.e2e.upgradebox'),
+        legacyApp(d, 'term1', 'com.aura.terminal', 'com.aura.terminal-1'), legacyApp(d, 'term2', 'com.aura.terminal', 'com.aura.terminal-2', { owner: 'u-2' }),
+        legacyApp(d, 'off', 'com.aura.notepad', 'com.aura.notepad', { running: false }), pool,
+        { ref: 'container:box', name: 'aura-com.e2e.upgradebox--box', kind: 'sidecar', current: { class: 'ambiguous', reason: 'unlabelled' }, evidence: ['parent-instance:com.e2e.upgradebox'], dependencies: [], change: 'recreate' },
+        { ...alien, evidence: [], refusal: { code: 'no-evidence', message: 'x' } },
+      ];
+    });
+    const { dir, made } = setup(f, inv);
+    assert.deepEqual(Object.fromEntries(made.plan.workloads.map((w) => [w.id, w.app])), {
+      box: 'com.e2e.upgradebox', off: 'com.aura.notepad', registry: 'com.aura.registry', term1: 'com.aura.terminal', term2: 'com.aura.terminal', term3: 'com.aura.terminal', ubox: 'com.e2e.upgradebox',
+    });
+    assert.ok(made.plan.workloads.every((w) => !w.appUnknown));
+    const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    assert.deepEqual(respawned(f).map((e) => [e.formerInstanceId, e.appId, e.owner]).sort(), [
+      ['com.aura.registry', 'com.aura.registry', 'default'], ['com.aura.terminal-1', 'com.aura.terminal', 'default'],
+      ['com.aura.terminal-2', 'com.aura.terminal', 'u-2'], ['com.e2e.upgradebox', 'com.e2e.upgradebox', 'default'],
+    ], 'every one that ran; not the stopped one, the pool member or the unclaimed one');
+    const recreated = j.steps.find((s) => s.id === 'recreate').post.recreated;
+    assert.deepEqual(Object.fromEntries(Object.entries(recreated).map(([k, v]) => [k, v.length])), {
+      'com.aura.registry|default': 1, 'com.aura.terminal|default': 1, 'com.aura.terminal|u-2': 1, 'com.e2e.upgradebox|default': 1,
+    });
+    const rep = await report(dir, { id: made.id, ops: f.ops });
+    assert.equal(rep.ok, true);
+    for (const a of ['com.aura.registry|default ×1', 'com.e2e.upgradebox|default ×1', 'com.aura.terminal|u-2 ×1']) assert.ok(ownership(rep).detail.includes(a), a);
+    assert.doesNotMatch(ownership(rep).detail, /none ran|NOT recreated/);
+    assert.deepEqual(rep.notRecreated, []);
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
+test('D121 legacy app containers: an unknown or contradictory app id is never guessed; plan and report name the instance, the others move', async () => {
+  const cases = {
+    label: [{ labels: { 'aura.app': 'io.x.other' } }, /contradictory app ids: label aura\.app="io\.x\.other", env APP_ID="io\.x\.label"/],
+    twice: [{ env: ['APP_ID=io.x.twice', 'APP_ID=io.x.evil', 'APP_INSTANCE_ID=io.x.twice-1'] }, /contradictory app ids/],
+    foreign: [{ env: ['APP_ID=io.x.evil', 'APP_INSTANCE_ID=io.x.foreign-1'] }, /env APP_ID="io\.x\.evil" does not fit the claimed instance io\.x\.foreign-1/],
+    instance: [{ env: ['APP_ID=io.x.instance', 'APP_INSTANCE_ID=io.x.instance-7'] }, /env APP_INSTANCE_ID="io\.x\.instance-7" is not the claimed instance io\.x\.instance-1/],
+    none: [{ env: ['HOME=/home/aura'] }, /neither the label aura\.app nor env APP_ID/],
+  };
+  const { f, inv } = legacyWith((d) => [
+    legacyApp(d, 'good', 'io.x.good', 'io.x.good'),
+    ...Object.entries(cases).map(([k, [o]]) => legacyApp(d, k, `io.x.${k}`, `io.x.${k}-1`, o)),
+    legacyApp(d, 'stopped', 'io.x.stopped', 'io.x.stopped', { env: [], running: false }),
+  ]);
+  const { dir, made } = setup(f, inv);
+  for (const [k, [, why]] of Object.entries(cases)) {
+    const w = made.plan.workloads.find((x) => x.id === k);
+    assert.equal(w.app, undefined, k);
+    assert.match(w.appUnknown, why);
+  }
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.deepEqual(respawned(f).map((e) => e.appId), ['io.x.good'], 'nothing is started on a guess');
+  const rep = await report(dir, { id: made.id, ops: f.ops });
+  assert.deepEqual(rep.notRecreated.map((w) => w.name).sort(), Object.keys(cases).map((k) => `aura-io.x.${k}-1`).sort(), 'those that ran, not the stopped one');
+  for (const k of Object.keys(cases)) assert.ok(ownership(rep).detail.includes(`aura-io.x.${k}-1 (app unknown: `), k);
+  assert.match(ownership(rep).detail, /io\.x\.good\|default ×1; ran before and NOT recreated/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 report: "none ran" only when no workload ran; a preview is not brought back as the installed app', async () => {
+  const detail = async (add) => {
+    const { f, inv } = legacyWith(add);
+    const { dir, made } = setup(f, inv);
+    await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    const rep = await report(dir, { id: made.id, ops: f.ops });
+    const entries = respawned(f);
+    rmSync(dir, { recursive: true, force: true });
+    return { text: ownership(rep).detail, left: rep.notRecreated, entries };
+  };
+  const unknown = await detail((d) => [legacyApp(d, 'a', 'io.x.a', 'io.x.a', { env: [] })]);
+  assert.match(unknown.text, /no instance \(ran before: instance ×1\).*NOT recreated.*aura-io\.x\.a \(/);
+  const pool = await detail((d) => { const i = legacyApp(d, 'p', 'com.aura.terminal', 'com.aura.terminal-1', { owner: null }); i.evidence.push('warm-pool:com.aura.terminal-1'); return [i]; });
+  assert.match(pool.text, /no instance \(ran before: idle warm-pool instance ×1\); legacy stopped/);
+  const preview = await detail((d) => [legacyApp(d, 'v', 'io.x.a', 'io.x.a-1', { labels: { 'aura.preview': 'work/io.x.a' } })]);
+  assert.deepEqual([preview.entries, preview.left.map((w) => w.name)], [[], ['aura-io.x.a-1']]);
+  assert.match(preview.text, /aura-io\.x\.a-1 \(a preview/);
+  const off = await detail((d) => [legacyApp(d, 'a', 'io.x.a', 'io.x.a', { running: false })]);
+  assert.match(off.text, /: none ran; legacy stopped$/);
+});
+
 // ── the Developer layout (live's path: Developer Mode, owner answer d) ─────────────────────────────────────
 
 /** A legacy Developer installation: the shell runs from a host checkout (compose labels + binds), no compose.env. */
