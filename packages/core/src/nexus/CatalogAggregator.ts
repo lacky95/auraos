@@ -17,6 +17,7 @@
  * Merge rule: sources are visited in ascending `priority`; the FIRST source to
  * provide a given app id wins (lower priority number = higher precedence).
  */
+import { GIT_PROTOCOLS } from '../patches/index.js';
 import { readInfraPolicy, refusePublic } from '../infra/index.js';
 import { renderDigest } from '../infra/index.js';
 import { execFileSync } from 'node:child_process';
@@ -708,9 +709,9 @@ function cloneAndReadIndex(url: string, ref?: string): string {
   const tmp = join('/tmp', `aura-gitindex-${Date.now()}-${Math.floor(process.hrtime()[1] % 1e6)}`);
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
-  args.push(url, tmp);
+  args.push('--', url, tmp);
   try {
-    execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, env: { ...process.env, ...GIT_PROTOCOLS } });
     const p = join(tmp, 'index.yaml');
     if (!existsSync(p)) throw new Error(`no index.yaml at repo root of ${url}`);
     return readFileSync(p, 'utf-8');

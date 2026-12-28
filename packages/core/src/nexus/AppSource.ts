@@ -26,8 +26,8 @@
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
-  appendFileSync, constants, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync,
-  realpathSync, renameSync, rmSync, writeFileSync,
+  appendFileSync, closeSync, constants, createReadStream, createWriteStream, existsSync, fstatSync, ftruncateSync, mkdtempSync, openSync, readdirSync, readFileSync,
+  realpathSync, renameSync, rmSync, writeSync,
 } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join } from 'node:path';
@@ -337,6 +337,8 @@ export function shellFetchPlace(): FetchPlace {
 /** The scratch repository a fetch inside the app's sandbox uses, in the app dir, and the bundle it leaves there. */
 const APP_FETCH_DIR = '.aura-checkout.git';
 const APP_FETCH_BUNDLE = 'checkout.bundle';
+/** The app writes it and the shell copies it, so it has an end. */
+const MAX_BUNDLE = 2 ** 31;
 
 /**
  * Fetch `url` where the app runs. What the app's git leaves is the app's: the shell takes no repository from it
@@ -352,8 +354,9 @@ async function fetchElsewhere(place: FetchPlace, appDir: string, gitDir: string,
     await place.run(['-C', APP_FETCH_DIR, 'bundle', 'create', APP_FETCH_BUNDLE, '--remotes', '--tags'], gitDir);
     // A link would name a file elsewhere, a fifo would hang.
     const fd = openSync(join(dir, APP_FETCH_BUNDLE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const from = createReadStream('', { fd });
-    if (!fstatSync(fd).isFile()) { from.destroy(); throw new Error('the fetch left no bundle'); }
+    const from = createReadStream('', { fd, end: MAX_BUNDLE });
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_BUNDLE) { from.destroy(); throw new Error(st.isFile() ? 'the repository is larger than 2 GiB' : 'the fetch left no bundle'); }
     await pipeline(from, createWriteStream(bundle));
     await shellFetchPlace().run(['fetch', '-q', '--no-tags', '--', bundle, '+refs/remotes/origin/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*'], gitDir);
   } finally {
@@ -393,16 +396,20 @@ function unstampManifest(appDir: string, as: GitOptions): void {
     } catch { return null; }
   };
   let committed: string;
-  let onDisk: string;
+  let fd: number;
   try {
     committed = gitRaw(as, ['cat-file', 'blob', 'HEAD:app.manifest.json']);
-    // A link would have the shell write elsewhere.
-    if (!lstatSync(join(appDir, 'app.manifest.json')).isFile()) return;
-    onDisk = readFileSync(join(appDir, 'app.manifest.json'), 'utf-8');
+    // Through one descriptor, never a link: the app can write here too.
+    fd = openSync(join(appDir, 'app.manifest.json'), constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch { return; }
-  if (onDisk === committed) return;
-  const a = strip(committed);
-  if (a !== null && a === strip(onDisk)) writeFileSync(join(appDir, 'app.manifest.json'), committed);
+  try {
+    const onDisk = readFileSync(fd, 'utf-8');
+    if (onDisk === committed) return;
+    const a = strip(committed);
+    if (a === null || a !== strip(onDisk)) return;
+    ftruncateSync(fd, 0);
+    writeSync(fd, committed, 0);
+  } finally { closeSync(fd); }
 }
 
 /** Which repo an installed app says it is developed in, and why. */

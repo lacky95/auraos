@@ -8,15 +8,15 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { validateStagedDir, type GitAppMeta } from '@aura/core';
+import { GIT_PROTOCOLS, validateStagedDir, type GitAppMeta } from '@aura/core';
 
 export function probeGitApp(url: string, ref?: string): GitAppMeta {
   const tmp = join('/tmp', `aura-gitapp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
-  args.push(url, tmp);
+  args.push('--', url, tmp);
   try {
-    execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    execFileSync('git', args, { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, env: { ...process.env, ...GIT_PROTOCOLS } });
     if (!existsSync(join(tmp, 'app.manifest.json'))) {
       throw new Error('no app.manifest.json at repo root — is this a single-app repo?');
     }

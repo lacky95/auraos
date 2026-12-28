@@ -677,15 +677,16 @@ test('a new checkout: what the app leaves while it fetches starts no program in 
     assert.equal(existsSync(join(dir, '.aura-checkout.git')), false);
   }
 
-  // A link in place of the bundle is not followed.
-  const dir = install(f.author, join(f.root, 'link'));
-  const place = inside(dir, (args) => {
-    if (!args.includes('bundle')) return;
-    const b = join(dir, '.aura-checkout.git', 'checkout.bundle');
-    renameSync(b, join(dir, 'elsewhere')); symlinkSync(join(dir, 'elsewhere'), b);
-  });
-  await assert.rejects(() => checkoutApp(dir, m, { fetchVia: [place] }), /could not fetch/);
-  assert.equal(existsSync(join(dir, '.git')), false);
+  // What the app leaves is input: a link in place of the bundle is not followed, one without end is not copied.
+  for (const [name, tamper, why] of [
+    ['link', (b, dir) => { renameSync(b, join(dir, 'elsewhere')); symlinkSync(join(dir, 'elsewhere'), b); }, /could not fetch/],
+    ['huge', (b) => fs.truncateSync(b, 2 ** 31 + 1), /larger than 2 GiB/],
+  ]) {
+    const dir = install(f.author, join(f.root, name));
+    const place = inside(dir, (args) => { if (args.includes('bundle')) tamper(join(dir, '.aura-checkout.git', 'checkout.bundle'), dir); });
+    await assert.rejects(() => checkoutApp(dir, m, { fetchVia: [place] }), why);
+    assert.equal(existsSync(join(dir, '.git')), false);
+  }
 });
 
 test('a new checkout of an author\'s app is the author\'s: its .git has their uid and their git works in it', async () => {
