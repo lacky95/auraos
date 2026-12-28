@@ -19,6 +19,9 @@ import { OWNERSHIP_KEYS, SYSTEM_ID_PATTERN } from '../ownership.js';
 import { RuntimeOwnershipError } from '../types.js';
 import { createContainerResolver, dockerOwnershipEngine, type EngineResource, type OwnershipDockerCli, type OwnershipEngine } from './ownership.js';
 
+// The commands people type on the host to reach the master, for the CLI's texts (it loads no package root for them).
+export { hostShellCommand, hostShellLogs } from './names.js';
+
 export interface MasterTarget {
   /** The exact engine id (64 hex). Every later docker call uses it, never a name. */
   containerId: string;

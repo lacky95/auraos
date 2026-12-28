@@ -12,9 +12,10 @@ export { baseImageDaemonOps, type BaseImageDaemonOps } from './container/baseIma
 export { envFileLines, withEnvFile, withEnvFileSync } from './container/envFile.js';
 export { DEFAULT_BUILD_LIMITS, limitArgs } from './container/limits.js';
 export {
-  OWNERSHIP_PS_COLUMNS, containerName, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName,
+  OWNERSHIP_PS_COLUMNS, containerName, hostShellCommand, instanceAlias, ownedFilterArgs, sessionBrokerName, sharedNetworkName,
   shellContainerName, sidecarAlias, sidecarContainerName,
 } from './container/names.js';
+export { deriveScope } from './container/ownership.js';
 export { InstanceNetworks, TERM_NETWORK_CONTAINER_LABEL, TermNetworks, type TermNetwork } from './container/networks.js';
 export {
   migrateLegacyRuntimes, migrationReport, processLegacyEnv, type MigrationApp, type MigrationReport,
