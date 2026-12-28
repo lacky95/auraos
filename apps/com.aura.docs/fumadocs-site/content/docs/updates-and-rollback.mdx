@@ -59,6 +59,11 @@ a Terminal it waits for your approval in the desktop.
 An older release than the current one is a rollback for the security rules: past a critical security fix it is
 refused; past another security fix only with `--confirm-insecure <advisories>`, naming them.
 
+**Old releases** are removed after a switch: the current and the previous one stay. Apps and Terminal sessions
+keep running through a switch on the release they were started from, so a release that one of them still uses
+stays too; the update log names it and the app. It is removed with the next build or switch after you restarted
+these apps.
+
 **Host recovery**, for a shell that no longer starts: the release images carry `/os/release-ctl.sh`, which runs
 with only the data volume and the Docker socket (`status`, `rollback`, `use <id>`, `up`). It never restores
 data. On a copy of an installation, after `aura system reidentify`, `env --redeclare --confirm redeclare` (with

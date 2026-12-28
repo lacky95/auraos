@@ -95,7 +95,7 @@ if [ "$1" = up ] && [ -n "\${STUB_CTL_FAIL:-}" ]; then echo "release-ctl: $STUB_
   // os/release/builder.mjs (run with node): gc --held-by / build --held-by are logged; build "builds" FIRST_ID.
   writeFileSync(join(dir, 'builder'), `const fs = require('fs'); const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(dir, 'builder.log'))}, a.join(' ') + '\\n');
-if (a[0] === 'gc') console.log(JSON.stringify({ ok: true, removed: [] }));
+if (a[0] === 'gc') console.log(JSON.stringify({ ok: true, removed: ['old-1'], summary: 'removed old-1; kept old-2: still used by aura-x' }));
 if (a[0] === 'build') console.log(JSON.stringify(process.env.FIRST_ID ? { ok: true, id: process.env.FIRST_ID } : { ok: false, error: 'compile error' }));
 process.exitCode = a[0] === 'build' && !process.env.FIRST_ID ? 1 : 0;
 `);
@@ -161,6 +161,7 @@ test('release: lock, verify, stop, snapshot, switch (held), start, health, accep
   assert.ok(!r.job.steps.some((s) => s.status === 'running'));
   assert.equal(r.ctl.trim(), `env ${BID}`, 'compose.env through release-ctl.sh; same image: a plain start, no up');
   assert.match(r.builderLog, new RegExp(`^gc --data-root ${data} --data-volume p_aura-app-data --held-by ${JOB}$`, 'm'), 'gc under this job\'s lock after the switch');
+  assert.ok(r.job.log.includes('gc: removed old-1; kept old-2: still used by aura-x'), 'the job log says what stays and why');
 });
 
 test('boot-fails-before-writes: automatic rollback, release AND data (the marker key is gone)', () => {
