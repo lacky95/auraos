@@ -90,6 +90,7 @@ test('the diff of an approval: a message is no diff and cannot push the change a
   assert.ok(one.diff.length < 10_000);
   assert.match(one.diff, /^# \(the message is cut here: \d+ characters in all\)$/m);
   assert.deepEqual(one.diff.split('\n').filter((l) => l.includes('fake') && !l.startsWith('# ')), []);
+  assert.match(approvalDiff([{ file: 'patches/a\n+harmless.patch', content: long }], '').diff, /^# Patch 1 of 1: patches\/a\\n\+harmless\.patch$/m, 'the name is one line');
   // The change that is really made stands in for the one the file claims.
   assert.match(approvalDiff([{ file: 'p', content: long, change: change('checked', 'x') }], '').diff, /checked/);
   assert.doesNotMatch(approvalDiff([{ file: 'p', content: long, change: change('checked', 'x') }], '').diff, /real/);

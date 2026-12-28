@@ -926,6 +926,25 @@ test('activate: characters that hide or reorder a line are shown in the dialog, 
   assert.equal(readFileSync(join(r.dir, 'src', 'index.astro'), 'utf-8'), text);
 });
 
+test('activate: a patch file whose name has a line break is refused, by its name', async () => {
+  const { rev } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const repo = join(root, 'root', core.patchRepoSubpath('inst-global-io-shop-app'));
+  const file = join(repo, 'aura-patches.json');
+  const doc = JSON.parse(readFileSync(file, 'utf-8')) as { patches: Array<{ file: string }> };
+  const evil = 'patches/a\n+harmless.patch';
+  renameSync(join(repo, doc.patches[0]!.file), join(repo, evil));
+  doc.patches[0]!.file = evil;
+  put(file, `${JSON.stringify(doc, null, 2)}\n`);
+  execFileSync('git', ['-C', repo, 'add', '-A']);
+  amend(repo);
+  const named = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  assert.notEqual(named, rev);
+  const r = await read(await activatePrepared(req('POST', { workspace: 1, rev: named }), 'io.shop.app', deps()));
+  assert.equal(r.status, 422, JSON.stringify(r.body));
+  assert.match(r.body.message, /patches\.0\.file: a control character or line break in the name "patches\/a\\n\+harmless\.patch"/);
+  assert.equal(store.records.size, 0, 'nothing is asked');
+});
+
 test('activate: the dialog says when the base is not the installed version, and what the diff does not show', async () => {
   const { rev } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
   const base = execFileSync('git', ['-C', join(root, 'upstream'), 'rev-parse', 'HEAD']).toString().trim();
