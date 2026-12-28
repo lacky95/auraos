@@ -8,10 +8,11 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, chmodSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult, AuraMount } from '@aura/core';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
@@ -778,6 +779,141 @@ test('activate: objects forged under the base\'s ids are found: the base commit 
   }
 });
 
+/** Activate workspace 1 at `rev`: the refusal, or what the owner saw and what was then installed. */
+async function activateFully(rev: string): Promise<{ refused: string } | { diff: string; lines: string[]; dir: string }> {
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  if (asked.status !== 202) { assert.deepEqual([asked.status, asked.body.error], [422, 'tree-mismatch'], JSON.stringify(asked.body)); return { refused: asked.body.message }; }
+  await store.approve(asked.body.approvalId, DECIDER);
+  const done = await read(await activatePrepared(req('POST', { workspace: 1, rev }, { 'x-aura-approval': asked.body.approvalId }), 'io.shop.app', deps()));
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  return { diff: asked.body.display.diff, lines: asked.body.display.details, dir: join(scopes[1]!.appsDir, 'io.shop.app') };
+}
+const amend = (ws: string) => execFileSync('git', ['-C', ws, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qa', '--amend', '--no-edit']);
+const BLOCK = 'a\nb\nc\nd\n';
+const FILLER = Array.from({ length: 12 }, (_, i) => `m${i}\n`).join('');
+/** An upstream file with the same block twice. */
+const twice = (first: string, second: string) => `${BLOCK}${first}x\n${BLOCK}${FILLER}${BLOCK}${second}x\n${BLOCK}`;
+function twiceUpstream(): void {
+  const up = join(root, 'upstream');
+  writeApp(up, { id: 'io.shop.app', originId: O1, name: 'Shop', version: '1.0.0' }, twice('', ''));
+  core.initRepo(up, 'release 1.0.0');
+}
+
+test('activate: a commit that is not exactly the approved patch is refused: another line break, another place, hidden by an attribute', async () => {
+  const index = (ws: string) => join(ws, 'src', 'index.astro');
+  const a = seriesWorkspace('default', 1, (d) => put(index(d), 'v1\n// total = a +evil()\n'));
+  put(index(a.ws), 'v1\n// total = a\nevil()\n'); amend(a.ws);
+  assert.match((await activateFully(a.rev) as { refused?: string }).refused ?? 'installed', /commit 1 of the prepared tree is not patches\/0001/);
+
+  const b = seriesWorkspace('default', 1, (d) => { put(join(d, '.gitattributes'), '*.astro -diff\n'); put(index(d), 'v1\nshown\n'); });
+  put(index(b.ws), 'v1\nevil\n'); amend(b.ws);
+  assert.match((await activateFully(b.rev) as { refused?: string }).refused ?? 'installed', /commit 1 of the prepared tree is not/);
+  assert.equal(store.records.size, 0, 'the owner was never asked');
+});
+
+test('activate: a hunk in another place than the approved one is refused, and the dialog names the line that changes, not the one a patch file claims', async () => {
+  twiceUpstream();
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), twice('NEW\n', '')));
+  put(join(ws, 'src', 'index.astro'), twice('', 'NEW\n')); amend(ws);
+  assert.match((await activateFully(rev) as { refused?: string }).refused ?? 'installed', /commit 1 of the prepared tree is not/);
+  assert.equal(store.records.size, 0);
+
+  // The patch file claims a line it does not mean: git finds the place by its context, and that is what is shown.
+  const honest = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), twice('NEW\n', '')));
+  const repo = join(root, 'root', core.patchRepoSubpath('inst-global-io-shop-app'));
+  const file = join(repo, 'patches', '0001-change-for-default.patch');
+  const text = readFileSync(file, 'utf-8');
+  assert.match(text, /^@@ -2,6 \+2,7 @@/m);
+  put(file, text.replace('@@ -2,6 +2,7 @@', '@@ -3,6 +3,7 @@'));
+  const list = join(repo, 'aura-patches.json');
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  put(list, readFileSync(list, 'utf-8').replace(sha(text), sha(readFileSync(file, 'utf-8')))); amend(repo);
+  const claimed = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  assert.notEqual(claimed, honest.rev);
+  const r = await activateFully(claimed);
+  assert.ok('diff' in r, JSON.stringify(r));
+  assert.match(r.diff, /^@@ -2,6 \+2,7 @@/m);
+  assert.doesNotMatch(r.diff, /-3,6/);
+});
+
+test('activate: a file is compared as it is, not as .gitattributes has git see it', async () => {
+  const index = (ws: string) => join(ws, 'src', 'index.astro');
+  const attributed = (attributes: string, text: string | Buffer) => seriesWorkspace('default', 1, (d) => { put(join(d, '.gitattributes'), `*.astro ${attributes}\n`); writeFileSync(index(d), text); });
+  const utf16 = Buffer.from('v1\n\u6576\u696c\u2829\n', 'utf16le').swap16();   // an app reads the second line as `evil()`
+  const hidden: Array<[string, string | Buffer, (file: string) => void]> = [
+    ['ident', 'v1\n/* $Id$ */\n', (f) => put(f, 'v1\n/* $Id: */ evil(); /* $ */\n')],
+    ['text eol=lf', 'v1\nx\n', (f) => put(f, 'v1\r\nx\r\n')],
+    // The dialog would show the text, the app would get other bytes.
+    ['working-tree-encoding=UTF-16BE', utf16, (f) => writeFileSync(f, utf16)],
+  ];
+  for (const [attributes, text, change] of hidden) {
+    const { rev, ws } = attributed(attributes, text);
+    change(index(ws));
+    assert.match((await activateFully(rev) as { refused?: string }).refused ?? 'installed', /not in the series: src\/index\.astro/, attributes);
+  }
+  assert.equal(store.records.size, 0, 'the owner was never asked');
+  // What git itself writes for these attributes is no change.
+  for (const [attributes, text, want] of [['ident', 'v1\n/* $Id$ */\n', /^v1\n\/\* \$Id: [0-9a-f]{40} \$ \*\/\n$/], ['text eol=crlf', 'v1\nx\n', /^v1\r\nx\r\n$/]] as const) {
+    const { rev, ws } = attributed(attributes, text);
+    rmSync(index(ws)); execFileSync('git', ['-C', ws, 'checkout', '-q', '--', '.']);
+    const r = await activateFully(rev);
+    assert.ok('dir' in r, `${attributes}: ${JSON.stringify(r)}`);
+    assert.match(readFileSync(index(r.dir), 'utf-8'), want);
+  }
+});
+
+test('activate: modes, links, missing, extra and special files are changes, and a file of another kind never is the same', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => {
+    put(join(d, 'src', 'index.astro'), 'patched\n');
+    put(join(d, 'run.sh'), 'echo\n'); chmodSync(join(d, 'run.sh'), 0o755);
+    symlinkSync('run.sh', join(d, 'link'));
+  });
+  const at = (f: string) => join(ws, f);
+  const back = (f: string) => { rmSync(at(f), { recursive: true, force: true }); execFileSync('git', ['-C', ws, 'checkout', '-q', '--', '.']); };
+  const cases: Array<[string, () => void, string]> = [
+    ['executable now', () => chmodSync(at('src/index.astro'), 0o755), 'src/index.astro'],
+    ['no longer executable', () => chmodSync(at('run.sh'), 0o644), 'run.sh'],
+    ['setuid', () => chmodSync(at('run.sh'), 0o4755), 'run.sh'],
+    ['link elsewhere', () => { rmSync(at('link')); symlinkSync('/etc/passwd', at('link')); }, 'link'],
+    ['a file for the link', () => { rmSync(at('link')); put(at('link'), 'run.sh'); }, 'link'],
+    ['a link for the file', () => { rmSync(at('run.sh')); symlinkSync('echo\n', at('run.sh')); }, 'run.sh'],
+    ['a directory for the file', () => { rmSync(at('run.sh')); put(at('run.sh/x'), 'x'); }, 'run.sh'],
+    ['missing', () => rmSync(at('run.sh')), 'run.sh'],
+    ['extra', () => put(at('src/more.astro'), 'x'), 'src/more.astro'],
+    ['a fifo', () => execFileSync('mkfifo', [at('src/more.astro')]), 'src/more.astro'],
+  ];
+  for (const [name, change, file] of cases) {
+    change();
+    const r = await activateFully(rev);
+    assert.ok('refused' in r && r.refused.includes(file), `${name}: ${JSON.stringify(r)}`);
+    back(file);
+  }
+  const r = await activateFully(rev);
+  assert.ok('dir' in r, JSON.stringify(r));
+  assert.equal(statSync(join(r.dir, 'run.sh')).mode & 0o7777, 0o755);
+});
+
+test('activate: a binary change and a rename activate, and the dialog says when it does not show the content', async () => {
+  const { rev } = seriesWorkspace('default', 1, (d) => {
+    writeFileSync(join(d, 'src', 'x.bin'), Buffer.from([0, 1, 2, 3, 0, 255, 7]));
+    renameSync(join(d, 'src', 'index.astro'), join(d, 'src', 'renamed.astro'));
+  });
+  const r = await activateFully(rev);
+  assert.ok('dir' in r, JSON.stringify(r));
+  assert.deepEqual([...readFileSync(join(r.dir, 'src', 'x.bin'))], [0, 1, 2, 3, 0, 255, 7]);
+  assert.deepEqual([existsSync(join(r.dir, 'src', 'index.astro')), existsSync(join(r.dir, 'src', 'renamed.astro'))], [false, true]);
+  assert.match(r.lines.join('\n'), /binary, its content is not shown: .*b\/src\/x\.bin/);
+  assert.match(r.diff, /^Binary files .*src\/x\.bin differ$/m);
+  assert.match(r.diff, /^rename to src\/renamed\.astro$/m);
+
+  // Text its attributes call binary is shown as the text it is.
+  const text = seriesWorkspace('default', 1, (d) => { put(join(d, '.gitattributes'), '*.astro binary\n'); put(join(d, 'src', 'index.astro'), 'v1\nshown\n'); });
+  const t = await activateFully(text.rev);
+  assert.ok('diff' in t, JSON.stringify(t));
+  assert.match(t.diff, /^\+shown$/m);
+  assert.doesNotMatch(t.lines.join('\n'), /its content is not shown/);
+});
+
 test('activate: a submodule is never looked into: empty is fine, files in it are refused', () => {
   const tree = mkdtempSync(join(tmpdir(), 'aura-sub-'));
   const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -801,7 +937,7 @@ test('activate: a submodule is never looked into: empty is fine, files in it are
   rmSync(tree, { recursive: true, force: true });
 });
 
-test('activate: the install\'s copy keeps the owner of the workspace, and is checked as that user before the owner is asked', async () => {
+test('activate: the install\'s copy keeps the owner of the workspace, but only root reaches it, from its check to the switch', async () => {
   const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
   const planted = plantPrograms(ws);
   // As real root the volume is another user's; else it is this user's and the shell only believes it is root.
@@ -815,7 +951,7 @@ x=
 while [ $# -gt 2 ]; do x="$x $1"; shift; done
 tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
 `, { mode: 0o755 });
-  const checked: Array<{ uid: number; result: string | null; calls: Array<Record<string, string>> }> = [];
+  const checked: Array<{ uid: number; reach: number; result: string | null; calls: Array<Record<string, string>> }> = [];
   const d = deps();
   const late = Object.create(nexus) as core.NexusManager;
   late.install = (opts) => nexus.install({ ...opts, checkPrepared: (dir) => {
@@ -831,7 +967,7 @@ tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
     process.getuid = () => 0;
     try {
       const result = opts.checkPrepared!(dir);
-      checked.push({ uid: statSync(join(dir, 'src', 'index.astro')).uid, result, calls: readFileSync(log, 'utf-8').trim().split('\n').map((l) => ({ uid: l.split(' ')[0]!, home: l.split(' ')[1]! })) });
+      checked.push({ uid: statSync(join(dir, 'src', 'index.astro')).uid, reach: statSync(dirname(dir)).mode & 0o777, result, calls: readFileSync(log, 'utf-8').trim().split('\n').map((l) => ({ uid: l.split(' ')[0]!, home: l.split(' ')[1]! })) });
       return result;
     } finally { process.getuid = getuid; process.env.PATH = PATH; rmSync(join(bin, 'git')); }
   } });
@@ -839,6 +975,11 @@ tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
   process.env.PATH = `${bin}:${PATH}`;
   planted.reset();
   try {
+    // A build runs between the check and the switch, in the same place.
+    (nexus as unknown as { prepare: unknown }).prepare = async (_: string, dir: string) => {
+      assert.equal(statSync(dirname(dir)).mode & 0o777, 0o700);
+      return { ok: true, output: '', provisioned: false, built: false };
+    };
     const run = (headers = {}) => activatePrepared(req('POST', { workspace: 1, rev }, headers), 'io.shop.app', { ...d, nexus: late });
     const asked = await read(await run());
     assert.equal(asked.status, 202, JSON.stringify(asked.body));
@@ -847,9 +988,9 @@ tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
   } finally { process.env.PATH = PATH; }
   assert.equal(checked.length, 2);
   for (const c of checked) {
-    assert.deepEqual([c.uid, c.result], [uid, null]);
+    assert.deepEqual([c.uid, c.reach, c.result], [uid, 0o700, null]);
     assert.ok(c.calls.length > 8);
-    assert.deepEqual(c.calls.filter((x) => x.uid !== String(uid) || x.home !== '/nonexistent'), [], 'every git call as the owner');
+    assert.deepEqual(c.calls.filter((x) => x.uid !== String(process.getuid?.()) || x.home === '/nonexistent'), [], 'git as the shell: the owner cannot get in');
   }
   assert.deepEqual(planted.ran(), []);
   assert.equal(readFileSync(join(scopes[1]!.appsDir, 'io.shop.app', 'src', 'index.astro'), 'utf-8'), 'patched\n');

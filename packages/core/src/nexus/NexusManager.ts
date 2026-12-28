@@ -12,9 +12,9 @@
  */
 import type { InstanceUpdater } from '../app-manager/maintenance.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { layout as releaseLayout } from '../release/paths.js';
-import { join, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { OsEventBus as OsEventBusSingleton } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
@@ -519,6 +519,9 @@ export class NexusManager {
     let targetScope: 'global' | 'user' = opts.scope ?? 'global';
     const stagingDir  = join(this.rootDataDir, 'nexus', 'staging', `pending-${Date.now()}`);
     mkdirSync(stagingDir, { recursive: true });
+    // What is checked and approved here is what gets installed, and the copy keeps its owner's uid: only root gets in.
+    // (A build runs in its own container, which has the one tree mounted.)
+    chmodSync(dirname(stagingDir), 0o700);
 
     // Track this install so the UI can show/persist an "installing…" state.
     // Keyed by both the raw ref and (once known) the app id so a browse card
