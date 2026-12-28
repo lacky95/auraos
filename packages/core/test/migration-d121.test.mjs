@@ -6,14 +6,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readRespawnRecord } from '../dist/runtimes/respawn.js';
 import {
   DEV_STEPS, MANIFEST_VERSION, MIGRATION_DIR, STEPS, VOLATILE, checkoutFacts, composeFilesOf, developerSource, dotenvText, finalize, planFrom, readPlan, report, rollback, run, savePlan,
   scopedVolumeName, helperName,
-  holderContainerGone, removeContainer, RM_GONE_POLLS,
+  holderContainerGone, removeContainer, RM_GONE_POLLS, dockerOps, writeToVolume,
 } from '../../../os/release/migrate-d121.mjs';
 
 const SID = '6f1c2b9e-4d3a-4e5f-8a7b-1c2d3e4f5a6b';
@@ -45,6 +46,30 @@ function fakeDocker() {
     return { digest: hex(lines.join('\n')), entries: lines.length, xattrBlocks: 0 };
   };
   let seq = 0;
+  st.shells = new Map();
+  // The new shell's start. Normal: release-entry.sh holds without a readable pointer, and tries again. The kernel then
+  // respawns what its record names, read by the kernel's own reader (anything it cannot read is no entry).
+  const boot = (id) => {
+    const sh = st.shells.get(id);
+    if (!sh || sh.booted) return sh?.booted ?? true;
+    const files = st.volumes.get(sh.volume).files;
+    if (sh.normal) { try { if (!JSON.parse(files.get('aura/release/pointer.json')).current) return false; } catch { return false; } }
+    sh.booted = true;
+    const at = mkdtempSync(join(tmpdir(), 'd121-kernel-'));
+    if (files.has('aura/runtime-respawn.json')) { mkdirSync(join(at, 'aura')); writeFileSync(join(at, 'aura/runtime-respawn.json'), files.get('aura/runtime-respawn.json')); }
+    const rec = readRespawnRecord(at);
+    rmSync(at, { recursive: true, force: true });
+    const own = (app, logical) => ({ 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'instance', 'aura.app': app, 'aura.logical': logical });
+    // As the kernel does: a disabled or blocked app is skipped; every spawn is labelled with its owner (no owner named:
+    // the owner's id), a warm-pool member handed out for a start is not.
+    for (const e of rec.entries) {
+      if (st.skips?.has(e.appId)) continue;
+      if (st.proot?.has(e.appId)) { (st.prootLive ??= []).push({ installationId: null, appId: e.appId, formerInstanceId: `${e.appId}-${++seq}`, state: 'resumed', owner: e.owner ?? 'default' }); continue; }
+      c(`ni${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-x${seq}`, { mounts: sh.mounts, labels: { ...own(e.appId, `${e.appId}-${seq}`), ...(st.fromPool?.has(e.appId) ? {} : { 'aura.owner': e.owner ?? 'default' }) } });
+    }
+    for (const app of st.pools ?? []) c(`np${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-p${seq}`, { mounts: sh.mounts, labels: own(app, `${app}-idle`) });
+    return true;
+  };
   const docker = (args, { input } = {}) => {
     st.calls++;
     if (st.calls === st.crashAt) throw new Crash(`crash at docker call ${st.calls}`);
@@ -72,7 +97,7 @@ function fakeDocker() {
       if (!st.volumes.has(args.at(-1))) vol(args.at(-1), {}, labels);
       return ok();
     }
-    if (a0 === 'volume' && a1 === 'rm') { st.volumes.delete(args[2]); return ok(); }
+    if (a0 === 'volume' && a1 === 'rm') { if ([...st.containers.values()].some((x) => x.mounts.some((m) => m.Name === args[2]))) return no('volume is in use'); st.volumes.delete(args[2]); return ok(); }
     // Docker 29 (containerd image store), as probed on vm6: a plain tag moves and the old image stays dangling; rmi of the
     // last tag deletes the image; `image prune` deletes every untagged image.
     if (a0 === 'tag') { const src = [...st.images.keys()].find((id) => id === args[1] || st.images.get(id).has(args[1])); if (!src) return no('No such image'); for (const t of st.images.values()) t.delete(args[2]); st.images.get(src).add(args[2]); return ok(); }
@@ -105,18 +130,14 @@ function fakeDocker() {
       }
       if (!st.networks.has(`aura-${env.AURA_SCOPE}-net`)) return no('network not found');
       if (byRef(`aura-${env.AURA_SCOPE}-shell`)) return no('container name is already in use');
+      const normal = !args.includes('--project-directory');
+      // docker-compose.release.yml: `${AURA_BIND:?...}`, `${AURA_PROOT_HOST:?...}`.
+      if (normal) for (const k of ['AURA_BIND', 'AURA_PROOT_HOST']) if (!env[k]) return no(`required variable ${k} is missing a value`);
       const id = `new${String(++seq).padStart(61, '0')}`;
-      c(id, `aura-${env.AURA_SCOPE}-shell`, { labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'aura-os' } });
-      // The new kernel: owned survivors aside, it respawns the record's entries with its labels.
-      const rec = JSON.parse(st.volumes.get(env.AURA_APP_DATA_VOLUME).files.get('aura/runtime-respawn.json') ?? '{"entries":[]}');
-      // As the kernel does: a disabled or blocked app is skipped; every spawn is labelled with its owner (no owner named:
-      // the owner's id), a warm-pool member handed out for a start is not.
-      for (const e of rec.entries) {
-        if (st.skips?.has(e.appId)) continue;
-        if (st.proot?.has(e.appId)) { (st.prootLive ??= []).push({ installationId: null, appId: e.appId, formerInstanceId: `${e.appId}-${++seq}`, state: 'resumed', owner: e.owner ?? 'default' }); continue; }
-        c(`ni${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-x${seq}`, { labels: { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'instance', 'aura.app': e.appId, 'aura.logical': `${e.appId}-${seq}`, ...(st.fromPool?.has(e.appId) ? {} : { 'aura.owner': e.owner ?? 'default' }) } });
-      }
-      for (const app of st.pools ?? []) c(`np${String(++seq).padStart(62, '0')}`, `aura-${SCOPE}-p${seq}`, { labels: { 'aura.system-id': SID, 'aura.managed-by': 'auraos', 'aura.kind': 'instance', 'aura.app': app, 'aura.logical': `${app}-idle` } });
+      const mounts = [{ Type: 'volume', Name: env.AURA_APP_DATA_VOLUME, Destination: '/data' }];
+      c(id, `aura-${env.AURA_SCOPE}-shell`, { mounts, labels: { 'com.docker.compose.project': project, 'com.docker.compose.service': 'aura-os', 'aura.system-id': env.AURA_SYSTEM_ID, 'aura.managed-by': 'auraos', 'aura.kind': 'shell', 'aura.logical': 'shell' } });
+      st.shells.set(id, { normal, volume: env.AURA_APP_DATA_VOLUME, mounts, booted: false });
+      boot(id);
       return ok();
     }
     // The new kernel's boot status (aura/boot/status.json), read with cat: a boot after the switch, ready, no services waiting.
@@ -132,7 +153,7 @@ function fakeDocker() {
     }
     if (a0 === 'exec' && args[2] === 'sh') return st.autoStart?.has(args.at(-1)) ? ok('{"autoStart":true}') : no();
     if (a0 === 'logs') return ok(st.logs ?? '');
-    if (a0 === 'exec') { const x = byRef(args[1]); return x?.running && args[2] === 'cat' ? ok(JSON.stringify({ startedAt: '2100-01-01T00:00:00.000Z', kernelReadyAt: '2100-01-01T00:00:01.000Z', services: st.services ?? {}, systemId: SID })) : no(); }
+    if (a0 === 'exec') { const x = byRef(args[1]); return x?.running && args[2] === 'cat' && boot(x.id) ? ok(JSON.stringify({ startedAt: '2100-01-01T00:00:00.000Z', kernelReadyAt: '2100-01-01T00:00:01.000Z', services: st.services ?? {}, systemId: SID })) : no(); }
     if (a0 === 'run') {
       const mounts = {}; for (let i = 0; i < args.length; i++) if (args[i] === '--mount') { const m = Object.fromEntries(args[i + 1].split(',').map((p) => p.split('='))); mounts[m.target] = m.source; }
       const script = args.at(-1);
@@ -144,7 +165,19 @@ function fakeDocker() {
         return ok();
       }
       if (script.includes('getfattr')) return ok(JSON.stringify(manifest(st.volumes.get(mounts['/v']))));
-      if (script.includes('cat > "$f.tmp"')) { const rel = /f=\/v\/(\S+);/.exec(script)[1]; st.volumes.get(mounts['/v']).files.set(rel, input); return ok(); }
+      if (script.includes('cat > "$f.tmp"')) {
+        // The script itself runs. As Docker does it: without -i the container's stdin is empty, whatever the client was given.
+        const rel = /f=\/v\/(\S+);/.exec(script)[1];
+        const files = st.volumes.get(mounts['/v']).files;
+        const v = mkdtempSync(join(tmpdir(), 'd121-v-'));
+        if (files.has(rel)) { mkdirSync(join(v, rel, '..'), { recursive: true }); writeFileSync(join(v, rel), files.get(rel)); }
+        const stdin = args.includes('-i') ? (st.garble?.(rel, input) ?? input ?? '') : '';
+        const r = spawnSync('sh', ['-c', script.replaceAll('/v/', `${v}/`).replace(/; sync$/, '')], { input: stdin, encoding: 'utf8' });
+        if (existsSync(join(v, rel))) files.set(rel, readFileSync(join(v, rel), 'utf8'));
+        if (existsSync(join(v, `${rel}.tmp`))) files.set(`${rel}.tmp`, 'left');
+        rmSync(v, { recursive: true, force: true });
+        return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+      }
       if (script.startsWith('cat /v/')) { const rel = /^cat \/v\/(\S+)/.exec(script)[1]; return ok(st.volumes.get(mounts['/v'])?.files.get(rel) ?? ''); }
     }
     throw new Error(`fake docker: unhandled ${args.join(' ')}`);
@@ -816,6 +849,140 @@ test('D121 A6: an owned instance is never an idle member, whatever the pool reco
   });
 });
 
+// ── what the job writes arrives (vm2 run 20261228-182114: every file was empty) ────────────────────────────
+
+test('D121 writes: a helper with input runs with -i, one without does not; other users of the argv get no -i', async () => {
+  const { throwawayArgs } = await import('../../../os/release/container.mjs');
+  const f = legacy();
+  const { dir, made } = setup(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  await report(dir, { id: made.id, ops: f.ops });
+  const helpers = f.st.log.filter((l) => l.startsWith('run '));
+  assert.ok(helpers.some((l) => l.includes('-migrate-write ')) && helpers.some((l) => l.includes('-migrate-manifest ')) && helpers.some((l) => l.includes('-migrate-copy ')));
+  for (const l of helpers) assert.equal(l.startsWith('run --rm -i --name '), l.includes('-migrate-write '), l.slice(0, 80));
+  const { RELEASE_BUILD_LIMITS } = await import('../../../os/release/limits.mjs');
+  const o = { name: 'n', image: 'i', network: 'none', limits: RELEASE_BUILD_LIMITS, workdir: '/', entrypoint: 'sh' };
+  assert.ok(!throwawayArgs(o).includes('-i'));
+  assert.deepEqual(throwawayArgs({ ...o, stdin: true }).filter((a) => a !== '-i'), throwawayArgs(o));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: every file the new installation reads has its content (Normal: the pointer, compose.env, respawn record, claim, journal, report)', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  await report(dir, { id: made.id, ops: f.ops });
+  const files = f.st.volumes.get(`aura-${SCOPE}-app-data`).files;
+  const json = (p) => JSON.parse(files.get(p));
+  assert.deepEqual([json('aura/release/pointer.json').v, json('aura/release/pointer.json').current, json('aura/release/pointer.json').previous], [1, 'r2', 'r1']);
+  // An installation without the two recorded decisions keeps what it ran with; the release's compose file needs them.
+  assert.match(files.get('aura/release/compose.env'), /^AURA_BIND=0\.0\.0\.0\nAURA_PROOT_HOST=true\nAURA_PORT=3000\n/);
+  assert.equal(json('aura/runtime-respawn.json').entries.length, 2);
+  assert.deepEqual([json(`${MIGRATION_DIR}/${made.id}.claim.json`).journalId, json(`${MIGRATION_DIR}/${made.id}.json`).state, json(`${MIGRATION_DIR}/${made.id}.report.json`).ok], [made.id, 'applied', true]);
+  assert.ok(![...files.keys()].some((k) => k.endsWith('.tmp')));
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: exit 0 is no proof; content that did not arrive whole fails, the old file stays, no temporary one is left; empty on purpose is fine', async () => {
+  const f = legacy();
+  const plan = { scope: SCOPE, systemId: SID, target: { imageId: IMG } };
+  const put = (text) => writeToVolume(f.ops, plan, 'v', 'aura/x.json', text);
+  f.vol('v', { 'aura/x.json': 'old' });
+  const files = f.st.volumes.get('v').files;
+  for (const [garble, why] of [[() => '', /0 of 7 bytes arrived/], [() => 'new', /3 of 7 bytes arrived/], [() => 'NEW\u00e4xx', /7 of 7 bytes arrived, or other content/]]) {
+    f.st.garble = garble;
+    await assert.rejects(put('new\u00e4yz'), (e) => why.test(e.message) && /writing aura\/x\.json to v failed/.test(e.message) && /not replaced/.test(e.message));
+    assert.deepEqual([...files], [['aura/x.json', 'old']]);
+  }
+  f.st.garble = null;
+  await put('new\u00e4yz');
+  assert.equal(files.get('aura/x.json'), 'new\u00e4yz');
+  await put('');
+  assert.equal(files.get('aura/x.json'), '');
+  // A helper that says nothing is a failure too.
+  const mute = { ...f.ops, docker: (a, o) => (a[0] === 'run' ? { status: 0, stdout: '', stderr: '' } : f.ops.docker(a, o)) };
+  await assert.rejects(writeToVolume(mute, plan, 'v', 'aura/x.json', 'x'), /did not say what it received/);
+});
+
+test('D121 writes: a failed write stops the switch before the new shell starts, and a resume finishes it', async () => {
+  const f = legacy();
+  const { dir, made } = setup(f);
+  f.st.garble = (rel, text) => (rel === 'aura/runtime-respawn.json' ? '' : text);
+  await assert.rejects(run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts }), /step project failed: writing aura\/runtime-respawn\.json .* 0 of \d+ bytes arrived/);
+  assert.ok(!f.st.log.some((l) => l.startsWith('compose')));
+  f.st.garble = null;
+  const j = await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.deepEqual([j.state, j.steps.find((s) => s.id === 'recreate').post.notRunning], ['applied', []]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: the real docker runner hands the input over, and survives a client that ends before it read it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'd121-cli-'));
+  const v = join(dir, 'v'); mkdirSync(v);
+  const cli = join(dir, 'docker');
+  // A docker client: `run` runs the script on the fake volume, with stdin only when -i is given.
+  writeFileSync(cli, `#!/bin/sh
+[ "$1" = run ] || { echo "Error: No such object" >&2; exit 1; }
+[ ! -f ${dir}/early ] || exit 125
+i=; for a; do [ "$a" != -i ] || i=1; s=$a; done
+s=$(printf %s "$s" | sed 's#/v/#${v}/#g; s#; sync$##')
+if [ -n "$i" ]; then exec sh -c "$s"; else exec sh -c "$s" < /dev/null; fi
+`);
+  chmodSync(cli, 0o755);
+  const ops = dockerOps({ docker: cli });
+  const plan = { scope: SCOPE, systemId: SID, target: { imageId: IMG } };
+  const big = JSON.stringify({ x: 'y'.repeat(300_000) });
+  await writeToVolume(ops, plan, 'vol', 'aura/boot/x', big);
+  assert.equal(readFileSync(join(v, 'aura/boot/x'), 'utf8'), big);
+  writeFileSync(join(dir, 'early'), '');
+  await assert.rejects(writeToVolume(ops, plan, 'vol', 'aura/boot/x', 'z'.repeat(300_000)), /writing aura\/boot\/x to vol/);
+  assert.equal(readFileSync(join(v, 'aura/boot/x'), 'utf8'), big);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('D121 writes: a job that an earlier build left with empty files is healed before the first boot; a file with content is never replaced', async () => {
+  for (const [record, missing] of [['', []], ['{"v":1,"entries":[]}', [['io.x.a', 0, 1, 0], ['io.x.b', 0, 1, 0]]]]) {
+    const f = legacy();
+    const { dir, made } = setup(f);
+    const go = () => run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+    const real = f.ops.docker;
+    f.ops.docker = (a, o) => { if (a[0] === 'compose') throw new Crash('stopped before the first boot'); return real(a, o); };
+    await assert.rejects(go());
+    f.ops.docker = real;
+    const files = f.st.volumes.get(`aura-${SCOPE}-app-data`).files;
+    for (const p of ['aura/release/compose.env', 'aura/release/pointer.json', `${MIGRATION_DIR}/${made.id}.claim.json`]) files.set(p, '');
+    files.set('aura/runtime-respawn.json', record); // empty: nobody read it yet; else the new kernel wrote it in the meantime
+    const file = join(dir, MIGRATION_DIR, `${made.id}.json`);
+    const jf = JSON.parse(readFileSync(file, 'utf8'));
+    delete jf.steps.find((s) => s.id === 'project').post.verified;
+    writeFileSync(file, JSON.stringify(jf));
+    const j = await go();
+    assert.equal(j.state, 'applied');
+    assert.equal(JSON.parse(files.get('aura/release/pointer.json')).current, 'r2');
+    assert.match(files.get('aura/release/compose.env'), /AURA_RELEASE=r2/);
+    if (record) assert.equal(files.get('aura/runtime-respawn.json'), record);
+    assert.deepEqual(byApp(j.steps.find((s) => s.id === 'recreate').post.notRunning), missing, 'named, not started twice');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('D121 Normal layout: the recorded bind address and PRoot decision are kept, with the compose files release-ctl.sh takes', async () => {
+  const f = legacy();
+  const dir = mkdtempSync(join(tmpdir(), 'd121-mig-'));
+  const rel = join(dir, 'releases/r2'); mkdirSync(rel, { recursive: true }); mkdirSync(join(dir, 'aura/release'), { recursive: true });
+  for (const p of [join(rel, 'docker-compose.no-proot.yml'), join(dir, 'aura/release/compose.infra.yml')]) writeFileSync(p, 'services: {}\n');
+  const made = planFrom(inventory(), {
+    release: 'r2', releaseRecord: { images: { shell: 'aura-shell:r2', base: 'aura-base:r2' } }, legacyCurrent: 'r1', composeFile: COMPOSE, imageId: IMG,
+    composeEnv: { COMPOSE_PROJECT_NAME: 'aura', AURA_APP_DATA_VOLUME: 'aura_aura-app-data', AURA_BIND: '127.0.0.1', AURA_PROOT_HOST: 'false' },
+    inspect: (id) => JSON.parse(f.ops.docker(['container', 'inspect', id]).stdout || '[{}]')[0],
+  });
+  savePlan(dir, made);
+  await run(dir, { id: made.id, planDigest: made.planDigest, ops: f.ops, ...opts });
+  assert.match(f.st.volumes.get(`aura-${SCOPE}-app-data`).files.get('aura/release/compose.env'), /^AURA_BIND=127\.0\.0\.1\nAURA_PROOT_HOST=false\n/);
+  assert.match(f.st.log.find((l) => l.startsWith('compose ')), /-f \S+release\.yml -f \S+no-proot\.yml -f \S+compose\.infra\.yml up /);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 // ── the Developer layout (live's path: Developer Mode, owner answer d) ─────────────────────────────────────
 
 /** A legacy Developer installation: the shell runs from a host checkout (compose labels + binds), no compose.env. */
@@ -952,6 +1119,7 @@ test('D121 O11 Developer layout R-a from every step: legacy shell on the old che
     const moved = k > DEV_STEPS.indexOf('checkout');
     const legacyFiles = [...f.st.volumes.get('auraos-test_aura-app-data').files.keys()];
     assert.equal(legacyFiles.includes('aura/boot/build-requested'), moved, `R-a after ${DEV_STEPS[k - 1]}: the legacy boot rebuilds the shared checkout's packages iff the checkout had moved`);
+    if (moved) assert.match(f.st.volumes.get('auraos-test_aura-app-data').files.get('aura/boot/build-requested'), /^d121-migration-rollback d121-[0-9a-f]{12} \S+\n$/);
     const noReq = (vs) => vs.map((v) => { const i = v.indexOf(':'); return `${v.slice(0, i)}:${v.slice(i + 1).split(',').filter((x) => x !== 'aura/boot/build-requested').join(',')}`; });
     assert.deepEqual(noReq(got.vs), noReq(start.vs), `R-a after ${DEV_STEPS[k - 1]}: volumes`);
     assert.deepEqual(got.ns, start.ns, `R-a after ${DEV_STEPS[k - 1]}: network`);

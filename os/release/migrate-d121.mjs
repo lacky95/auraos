@@ -341,7 +341,7 @@ export function planFrom(inventory, ctx) {
       // Before O3 the release compose names the shell `aura-shell` like the legacy one: the stopped legacy shell steps aside.
       containerName, renameLegacyShell: containerName !== null && containerName === shell.name,
       // Developer: the checkout's .env keeps its other keys (D117.6/7 AURA_BIND, …); only the identity is written.
-      env: dev ? {} : Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
+      env: dev ? {} : Object.fromEntries(Object.entries(env).filter(([k]) => /^AURA_PORT$|^AURA_BIND$|^AURA_PROOT_HOST$|^AURA_[A-Z_]*PROXY|^AURA_DNS/.test(k))),
       ...(dev ? { commit: ctx.releaseRecord.commit } : {}),
     },
     volumes, workloads,
@@ -363,7 +363,7 @@ export function dockerOps({ docker = 'docker' } = {}) {
     docker: async (args, { input, timeoutMs = 600_000, idleTimeoutMs = 0, name, env } = {}) => {
       // cwd '/': release-ctl.sh replaces the ctl container's /workspace (its WORKDIR) with the release link, and
       // `docker compose` fails `getwd: no such file or directory` in a removed cwd (vm2 run 20261202-032946-vm2).
-      const r = await runProc(docker, args, { timeoutMs, idleTimeoutMs, name, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => stdin.end(input) } : {}) });
+      const r = await runProc(docker, args, { timeoutMs, idleTimeoutMs, name, cwd: '/', ...(env ? { env: { ...process.env, ...env } } : {}), ...(input !== undefined ? { input: (stdin) => { stdin.on('error', () => { /* the client ended first: its exit code and the caller's check tell */ }); stdin.end(input); } } : {}) });
       return { status: r.code, stdout: r.out, stderr: r.code === 0 ? '' : r.out };
     },
     // git on the Developer checkout, as the checkout's owner (a root job never leaves root-owned files there).
@@ -450,7 +450,7 @@ async function helper(ops, plan, step, mounts, script, { input, capAdd = [], lon
   }
   const args = throwawayArgs({
     name, image: plan.target.imageId, network: 'none',
-    limits: RELEASE_BUILD_LIMITS, workdir: '/', user: '0:0', capAdd, mounts,
+    limits: RELEASE_BUILD_LIMITS, workdir: '/', user: '0:0', capAdd, mounts, stdin: input !== undefined,
     labels: ownershipLabels(plan.systemId, 'helper', `migration-d121-${step}`), entrypoint: 'sh',
   });
   liveHelpers.add(name);
@@ -616,11 +616,20 @@ export async function manifestOf(ops, plan, volume, step) {
   return m;
 }
 
-async function writeToVolume(ops, plan, volume, rel, content, mode = '600') {
+/**
+ * Writes a file on a volume. An exit code 0 is no proof that the content arrived (every file was empty while the helper
+ * ran without `-i`): the helper measures what it received before it replaces the target, and the job compares again.
+ * A mismatch throws; the target stays as it was and no temporary file is left.
+ */
+export async function writeToVolume(ops, plan, volume, rel, content, mode = '600') {
   if (rel.split('/').includes('..')) throw new Error(`not a relative path: ${rel}`);
+  const want = `${Buffer.byteLength(content)} ${createHash('sha256').update(content).digest('hex')}`;
   const r = await helper(ops, plan, 'write', [{ type: 'volume', source: volume, target: '/v' }],
-    `set -e; f=/v/${rel}; mkdir -p "$(dirname "$f")"; cat > "$f.tmp"; chmod ${mode} "$f.tmp"; mv -f "$f.tmp" "$f"; sync`, { input: content });
+    `set -e; f=/v/${rel}; mkdir -p "$(dirname "$f")"; trap 'rm -f "$f.tmp"' EXIT; cat > "$f.tmp"; n=$(wc -c < "$f.tmp"); s=$(sha256sum < "$f.tmp"); got="$((n)) \${s%% *}"; echo "d121-received $got"; [ "$got" = "${want}" ] || exit 65; chmod ${mode} "$f.tmp"; mv -f "$f.tmp" "$f"; sync`, { input: content });
+  const got = /^d121-received (\d+ [0-9a-f]{64})$/m.exec(r.stdout ?? '')?.[1] ?? /^d121-received (\d+ [0-9a-f]{64})$/m.exec(r.stderr ?? '')?.[1];
+  if (got && got !== want) throw new Error(`writing ${rel} to ${volume} failed: ${got.split(' ')[0]} of ${want.split(' ')[0]} bytes arrived, or other content; the file was not replaced`);
   must(r, `writing ${rel} to ${volume}`);
+  if (!got) throw new Error(`writing ${rel} to ${volume} failed: the helper did not say what it received`);
 }
 
 async function readFromVolume(ops, plan, volume, rel) {
@@ -679,11 +688,12 @@ async function isAutoStart(ops, shell, app) {
 async function outlivedHealthWait(ops, id, ins) {
   const since = Date.parse(ins.State?.StartedAt ?? '');
   if (!(ops.now() - since >= AUTOSTART_SETTLE_MS)) return false;
-  // Only the start of its log: an install ends within its ceiling.
-  const r = await ops.docker(['logs', '--timestamps', '--until', new Date(since + PROVISION_CEILING_MS + AUTOSTART_SETTLE_MS).toISOString(), id], { timeoutMs: 60_000 });
+  if (ops.now() - since >= PROVISION_CEILING_MS + AUTOSTART_SETTLE_MS) return true;
+  const r = await ops.docker(['logs', '--timestamps', id], { timeoutMs: 60_000 });
   if (r.status !== 0) return false;
   const lines = `${r.stdout}\n${r.stderr ?? ''}`.split('\n');
-  if (!lines.some((l) => l.includes(PROVISION_BEGIN))) return true;
+  // The runner keeps the last 64,000 characters: a longer log may have lost the markers.
+  if (!lines.some((l) => l.includes(PROVISION_BEGIN) || l.includes(PROVISION_END))) return r.stdout.length < 60_000;
   const end = lines.findLast((l) => l.includes(PROVISION_END));
   return ops.now() - (end ? Date.parse(end.split(' ')[0]) : since + PROVISION_CEILING_MS) >= AUTOSTART_SETTLE_MS;
 }
@@ -775,6 +785,28 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
   };
 
   const dev = plan.layout === 'developer';
+  // What the new installation reads at its first boot, written onto its volume by `project`: [path, content, mode].
+  const handover = () => {
+    // The claimed instances that ran come back through the kernel's respawn record (normal resolve; services
+    // and autoStart apps the kernel starts anyway are skipped there, a disabled or reinstalled app is not respawned).
+    // The PRoot instances the legacy kernel recorded stay in it and come back the same way. No owner named: the start is
+    // the installation owner's, and so is a Terminal claimed from the legacy pool (its members were warmed for the owner
+    // and handed to nobody else; every other user's instance carries aura.owner).
+    const rec = { v: 1, entries: legacyRespawn(dataDir) ?? [] };
+    const have = new Set(rec.entries.map((e) => e.formerInstanceId));
+    const ran = new Set((pre('quiesce')?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
+    for (const w of plan.workloads) {
+      if (!comesBack(w) || !ran.has(w.id) || have.has(w.instanceId)) continue;
+      rec.entries.push({ installationId: null, appId: w.app, formerInstanceId: w.instanceId, state: 'started', ...(w.owner ? { owner: w.owner } : {}) });
+    }
+    const ptr = { v: 1, current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
+    const claim = { v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks };
+    return { respawn: rec.entries.length, files: [
+      ...(dev ? [] : [['aura/release/compose.env', composeEnvText(plan), '644'], ['aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644']]),
+      [RESPAWN_RECORD, JSON.stringify(rec), '644'],
+      [`${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify(claim, null, 1)}\n`, '600'],
+    ] };
+  };
   // The compose invocation of the target: the release's compose file with the job's env file (Normal), or the
   // checkout's own compose project with its .env (Developer; AURA_HOST_WORKSPACE as install.sh passes it).
   const compose = () => {
@@ -786,7 +818,12 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
     }
     const envFile = join(process.env.TMPDIR ?? '/tmp', `aura-d121-${journal().id}.env`);
     writeFileSync(envFile, composeEnvText(plan), { mode: 0o600 });
-    return { args: ['compose', '-p', plan.target.project, '--env-file', envFile, '-f', join(layout(dataDir).release(plan.release), 'docker-compose.release.yml')] };
+    // The files release-ctl.sh up takes (composeUp): without the overlay a host with PRoot off would get its privileges back.
+    const rel = layout(dataDir).release(plan.release);
+    const noProot = join(rel, 'docker-compose.no-proot.yml');
+    const infra = join(dataDir, 'aura/release/compose.infra.yml');
+    const files = [join(rel, 'docker-compose.release.yml'), ...(plan.target.env.AURA_PROOT_HOST === 'false' && existsSync(noProot) ? [noProot] : []), ...(existsSync(infra) ? [infra] : [])];
+    return { args: ['compose', '-p', plan.target.project, '--env-file', envFile, ...files.flatMap((f) => ['-f', f])] };
   };
   const git = async (args, owner) => ops.git(plan.legacy.checkout, args, owner);
   const gitOut = async (args, owner) => must(await git(args, owner), `git ${args[0]}`).trim();
@@ -962,7 +999,6 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
       // Developer: the checkout's .env as it was (restored by R-a); Normal: nothing outside the new volume.
       capture: async () => (dev ? { dotenv: readDotenv(plan) } : {}),
       apply: async () => {
-        const q = pre('quiesce');
         const vol = plan.target.dataVolume;
         if (dev) {
           writeDotenv(ops, plan, dotenvText(plan, readDotenv(plan)?.text ?? ''));
@@ -983,24 +1019,9 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
             if (typeof process.getuid === 'function' && process.getuid() === 0) chownSync(dotenvPath(plan), o.uid, o.gid);
           }
         }
-        else {
-          await writeToVolume(ops, plan, vol, 'aura/release/compose.env', composeEnvText(plan), '644');
-          const ptr = { current: plan.release, previous: plan.legacy.current, jobId: `migration-${plan.inventoryId.slice(0, 12)}`, switchedAt: new Date(ops.now()).toISOString() };
-          await writeToVolume(ops, plan, vol, 'aura/release/pointer.json', `${JSON.stringify(ptr, null, 2)}\n`, '644');
-        }
-        // The claimed instances that ran come back through the kernel's respawn record (normal resolve; services
-        // and autoStart apps the kernel starts anyway are skipped there, a disabled or reinstalled app is not respawned).
-        // The PRoot instances the legacy kernel recorded stay in it and come back the same way.
-        const rec = { v: 1, entries: legacyRespawn(dataDir) ?? [] };
-        const have = new Set(rec.entries.map((e) => e.formerInstanceId));
-        const ran = new Set((q?.workloads ?? []).filter((w) => w.running).map((w) => w.id));
-        for (const w of plan.workloads) {
-          if (!comesBack(w) || !ran.has(w.id) || have.has(w.instanceId)) continue;
-          rec.entries.push({ installationId: null, appId: w.app, formerInstanceId: w.instanceId, state: 'started', ...(w.owner ? { owner: w.owner } : {}) });
-        }
-        await writeToVolume(ops, plan, vol, RESPAWN_RECORD, JSON.stringify(rec), '644');
-        await writeToVolume(ops, plan, vol, `${MIGRATION_DIR}/${journal().id}.claim.json`, `${JSON.stringify({ v: 1, journalId: journal().id, systemId: plan.systemId, scope: plan.scope, volumes: plan.volumes, workloads: plan.workloads.map(({ evidence: _e, ...w }) => w), networks: plan.networks }, null, 1)}\n`);
-        return { respawn: rec.entries.length };
+        const { respawn, files } = handover();
+        for (const [rel, text, mode] of files) await writeToVolume(ops, plan, vol, rel, text, mode);
+        return { respawn, verified: true };
       },
       revert: async (p) => {
         // Everything it wrote on the new volume goes with copy-volumes' revert; the Developer .env comes back exactly.
@@ -1022,6 +1043,11 @@ export function steps(plan, ops, { journal, dataDir, bootTimeoutMs = 15 * 60_000
         ownedNetworks: must(await ops.docker(['network', 'ls', '--filter', `label=aura.system-id=${plan.systemId}`, '--format', '{{.Name}}']), 'listing the installation\'s networks').trim().split('\n').filter(Boolean),
       }),
       apply: async (p) => {
+        // `project` applied by a build that did not verify its writes left every file empty, and a resume does not run it
+        // again. A file with content stays: the new kernel may have written it since.
+        if (!journal().steps.find((x) => x.id === 'project')?.post?.verified) {
+          for (const [rel, text, mode] of handover().files) if (await readFromVolume(ops, plan, plan.target.dataVolume, rel) === null) await writeToVolume(ops, plan, plan.target.dataVolume, rel, text, mode);
+        }
         const legacyAside = `${plan.legacy.shell.name}-d121-legacy`;
         if (plan.target.renameLegacyShell && ((await inspect(ops, 'container', plan.legacy.shell.id))?.Name ?? '').replace(/^\//, '') === plan.target.containerName) {
           must(await ops.docker(['rename', plan.legacy.shell.id, legacyAside]), 'moving the legacy shell aside');
@@ -1134,6 +1160,9 @@ function writeDotenv(ops, plan, text, mode = 0o644) {
 
 export function composeEnvText(plan) {
   const env = {
+    // The release's compose file refuses to start without these two. An installation that never recorded them runs with
+    // all interfaces and PRoot on (release-ctl.sh deploymentDecisions): the same, now recorded.
+    AURA_BIND: '0.0.0.0', AURA_PROOT_HOST: 'true',
     ...plan.target.env, COMPOSE_PROJECT_NAME: plan.target.project, AURA_APP_DATA_VOLUME: plan.target.dataVolume,
     AURA_SHELL_IMAGE: plan.target.shellImage, ...(plan.target.baseImage ? { AURA_BASE_IMAGE: plan.target.baseImage } : {}),
     AURA_RELEASE: plan.release, AURA_SYSTEM_ID: plan.systemId, AURA_SCOPE: plan.scope,
