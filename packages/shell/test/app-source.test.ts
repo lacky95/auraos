@@ -8,7 +8,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ import {
   activatePrepared, appSourceStatus, startPreview, stopPreviews, cleanWorkspaces, mountAppVolume, setSourceMode, type AppSourceDeps, type ScopedApp,
 } from '../src/lib/appSource.ts';
 import { isSeriesError, preparedSeries, verifyPreparedTree } from '../src/lib/patchActivation.ts';
+// @ts-expect-error TS7016: a plain .mjs helper
 import { envFaults, plantPrograms, signHead, withGitShim } from '../../core/test/git-shim-helper.mjs';
 import { exchangeHelper } from '../../core/test/rename-exchange-helper.mjs';
 
@@ -798,6 +799,60 @@ test('activate: a submodule is never looked into: empty is fine, files in it are
   mkdirSync(sub);
   assert.equal(verifyPreparedTree(tree, series, []), null);
   rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: the install\'s copy keeps the owner of the workspace, and is checked as that user before the owner is asked', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const planted = plantPrograms(ws);
+  // As real root the volume is another user's; else it is this user's and the shell only believes it is root.
+  if (process.getuid?.() === 0) execFileSync('sh', ['-c', 'chmod 755 "$1" && chown -R 4321:4321 "$1/root/aura"', 'sh', root]);
+  const { uid } = statSync(ws);
+  // What `rsync -a` does with the install's arguments: tar keeps owner and modes as well.
+  const bin = mkdtempSync(join(tmpdir(), 'aura-rsync-'));
+  writeFileSync(join(bin, 'rsync'), `#!/bin/sh
+shift
+x=
+while [ $# -gt 2 ]; do x="$x $1"; shift; done
+tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
+`, { mode: 0o755 });
+  const checked: Array<{ uid: number; result: string | null; calls: Array<Record<string, string>> }> = [];
+  const d = deps();
+  const late = Object.create(nexus) as core.NexusManager;
+  late.install = (opts) => nexus.install({ ...opts, checkPrepared: (dir) => {
+    const { getuid } = process;
+    const { PATH } = process.env;
+    const log = join(bin, 'calls');
+    writeFileSync(log, '', { mode: 0o666 });
+    execFileSync('chmod', ['755', bin]);
+    execFileSync('chmod', ['666', log]);
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$(id -u) $HOME" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${PATH}`;
+    process.getuid = () => 0;
+    try {
+      const result = opts.checkPrepared!(dir);
+      checked.push({ uid: statSync(join(dir, 'src', 'index.astro')).uid, result, calls: readFileSync(log, 'utf-8').trim().split('\n').map((l) => ({ uid: l.split(' ')[0]!, home: l.split(' ')[1]! })) });
+      return result;
+    } finally { process.getuid = getuid; process.env.PATH = PATH; rmSync(join(bin, 'git')); }
+  } });
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  planted.reset();
+  try {
+    const run = (headers = {}) => activatePrepared(req('POST', { workspace: 1, rev }, headers), 'io.shop.app', { ...d, nexus: late });
+    const asked = await read(await run());
+    assert.equal(asked.status, 202, JSON.stringify(asked.body));
+    await store.approve(asked.body.approvalId, DECIDER);
+    assert.equal((await run({ 'x-aura-approval': asked.body.approvalId })).status, 200);
+  } finally { process.env.PATH = PATH; }
+  assert.equal(checked.length, 2);
+  for (const c of checked) {
+    assert.deepEqual([c.uid, c.result], [uid, null]);
+    assert.ok(c.calls.length > 8);
+    assert.deepEqual(c.calls.filter((x) => x.uid !== String(uid) || x.home !== '/nonexistent'), [], 'every git call as the owner');
+  }
+  assert.deepEqual(planted.ran(), []);
+  assert.equal(readFileSync(join(scopes[1]!.appsDir, 'io.shop.app', 'src', 'index.astro'), 'utf-8'), 'patched\n');
 });
 
 test('activate: a shell running as root starts every git call as the owner of the workspace and of the patch repository', async () => {

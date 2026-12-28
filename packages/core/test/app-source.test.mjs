@@ -24,7 +24,7 @@ import { buildStoreAnnotations, parseStoreAnnotations } from '../dist/nexus/ociM
 import { authorGitOptions, publishFileList, trackedRuntimeData } from '../dist/nexus/PublishFiles.js';
 import { publishGit } from '../dist/nexus/Publisher.js';
 import { treeDigest } from '../dist/nexus/NexusManager.js';
-import { envFaults, plantPrograms, withGitShim } from './git-shim-helper.mjs';
+import { envFaults, plantPrograms, toAuthor, withGitShim } from './git-shim-helper.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
   { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -389,17 +389,20 @@ test('checkoutSafety: a root shell runs no git on a root-owned tree, and says wh
 test('git in an app\'s tree gets a small environment: no key or token of the shell, but the proxy, CA and mirror settings', async () => {
   const f = fixture();
   // A clean filter in the tree's own config, run when a changed file is compared.
-  const seen = join(f.root, 'filter-env');
+  const out = mkdtempSync(join(tmpdir(), 'aura-seen-'));
+  chmodSync(out, 0o777);
+  const seen = join(out, 'filter-env');
   const filter = join(f.root, 'clean.sh');
   writeFileSync(filter, `#!/bin/sh\nenv > ${seen}\ncat\n`, { mode: 0o755 });
   git(f.author, 'config', 'filter.p.clean', filter);
   writeFileSync(join(f.author, '.git', 'info', 'attributes'), '*.js filter=p\n');
   const m = manifestOf({ repository: { url: f.url } });
   const steps = {
-    checkoutSafety: () => checkoutSafety(f.author),
+    checkoutSafety: () => rawCheckoutSafety(f.author),
     readAppSource: () => readAppSource(f.author, m),
     checkoutStatus: () => checkoutApp(f.author, m),
   };
+  toAuthor(f.root, f.author);
   let n = 2;
   for (const [name, step] of Object.entries(steps)) {
     rmSync(seen, { force: true });
@@ -408,6 +411,11 @@ test('git in an app\'s tree gets a small environment: no key or token of the she
     const { calls } = await withGitShim(step);
     assert.deepEqual(envFaults(calls), [], name);
     assert.doesNotMatch(readFileSync(seen, 'utf-8'), /dummy-/, `${name}: the filter ran and saw no secret`);
+    // The same tree, root's: the filter does not run at all.
+    rmSync(seen);
+    writeFileSync(join(f.author, 'index.js'), `console.log(${n++})\n`);
+    await asRootOwned(f.author, step);
+    assert.equal(existsSync(seen), false, `${name}: no filter as root`);
   }
   for (const [name, step] of Object.entries({
     publishFileList: () => publishFileList(f.author, { appId: 'io.test.app' }),
@@ -429,8 +437,10 @@ async function asRootOwned(dir, fn) {
 /** App trees whose published file list depends on git, each with what git ships of it. */
 function publishTrees() {
   const put = (dir, files) => { for (const [f, text] of Object.entries(files)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), text); } };
+  const tops = [];
   const tree = (files, tracked = true) => {
     const dir = mkdtempSync(join(tmpdir(), 'aura-list-'));
+    tops.push(dir);
     git(dir, 'init', '-q', '-b', 'main');
     put(dir, files);
     if (tracked) { git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'one'); }
@@ -463,6 +473,7 @@ function publishTrees() {
   const main = tree({ '.gitignore': '*.log\n', 'a.js': '1' });
   writeFileSync(join(main, '.git', 'info', 'exclude'), 'private.txt\n');
   const linked = `${main}-linked`;
+  tops.push(linked);
   git(main, 'worktree', 'add', '-q', '-b', 'topic#1', linked);
   put(linked, { 'x.log': '1', 'private.txt': '1', 'topic.js': '1' });
   git(linked, 'add', 'topic.js');
@@ -478,49 +489,63 @@ function publishTrees() {
   git(packed, 'gc', '-q');
   out['packed refs and objects'] = [packed, ['a.js']];
   const plain = mkdtempSync(join(tmpdir(), 'aura-list-'));
+  tops.push(plain);
   put(plain, { 'a.js': '1', 'x.log': '1', '.gitignore': '*.log\n' });
   out['no repository'] = [plain, ['.gitignore', 'a.js', 'x.log']];
-  return out;
+  return { trees: Object.entries(out), tops };
 }
 
 test('publish: a root-owned tree ships the same files, with the same source, as git itself says', async () => {
-  for (const [name, [dir, want]] of Object.entries(publishTrees())) {
-    const read = () => ({
-      list: publishFileList(dir, { appId: 'io.test.app' }), tracked: trackedRuntimeData(dir, 'io.test.app'), source: readAppSource(dir, manifestOf()),
-    });
-    const plain = read();
+  const { trees, tops } = publishTrees();
+  const read = (dir) => ({
+    list: publishFileList(dir, { appId: 'io.test.app' }), tracked: trackedRuntimeData(dir, 'io.test.app'), source: readAppSource(dir, manifestOf()),
+  });
+  const viewed = new Map();
+  for (const [name, [dir]] of trees) viewed.set(name, await asRootOwned(dir, () => read(dir)));
+  // The other side is plain git: as root it needs trees that are not root's.
+  toAuthor(tmpdir(), ...tops);
+  for (const [name, [dir, want]] of trees) {
+    const { result: plain, calls } = await withGitShim(() => read(dir));
+    assert.ok(calls.every((c) => !c.GIT_DIR), `${name}: plain git`);
     assert.deepEqual(plain.list.files, [...want].sort(), name);
-    assert.deepEqual(await asRootOwned(dir, read), plain, name);
+    assert.deepEqual(viewed.get(name), plain, name);
   }
 });
 
 test('publish: what is changed reads the same on a root-owned tree, but for a clean filter of the tree\'s own config', async () => {
   const later = (file) => utimesSync(file, new Date(), new Date(Date.now() + 5000));
-  const dirty = (dir) => !!readAppSource(dir, manifestOf()).dirty;
+  /** `make` twice, once the author's own and once root's: whether each is dirty now, and after `change`. */
+  const both = async (make, ...changes) => {
+    const [theirs, roots] = [fixture(), fixture()];
+    for (const f of [theirs, roots]) make(f.author);
+    toAuthor(theirs.root, theirs.author);
+    const dirty = (dir) => !!readAppSource(dir, manifestOf()).dirty;
+    const out = [];
+    for (const change of [() => {}, ...changes]) {
+      change(theirs.author); change(roots.author);
+      out.push([dirty(theirs.author), await asRootOwned(roots.author, () => dirty(roots.author))]);
+    }
+    const files = (dir) => publishFileList(dir, { appId: 'io.test.app' }).files;
+    assert.deepEqual(await asRootOwned(roots.author, () => files(roots.author)), files(theirs.author), 'the files that ship are the same');
+    return out;
+  };
   // autocrlf and fileMode are values: they count on both sides.
-  const crlf = fixture().author;
-  git(crlf, 'config', 'core.autocrlf', 'true');
-  git(crlf, 'config', 'core.fileMode', 'false');
-  writeFileSync(join(crlf, 'index.js'), 'console.log(1)\r\n');
-  git(crlf, 'add', 'index.js');
-  chmodSync(join(crlf, 'index.js'), 0o755);
-  later(join(crlf, 'index.js'));
-  assert.deepEqual([dirty(crlf), await asRootOwned(crlf, () => dirty(crlf))], [false, false]);
-  writeFileSync(join(crlf, 'index.js'), 'console.log(2)\r\n');
-  assert.deepEqual([dirty(crlf), await asRootOwned(crlf, () => dirty(crlf))], [true, true]);
+  assert.deepEqual(await both((dir) => {
+    git(dir, 'config', 'core.autocrlf', 'true');
+    git(dir, 'config', 'core.fileMode', 'false');
+    writeFileSync(join(dir, 'index.js'), 'console.log(1)\r\n');
+    git(dir, 'add', 'index.js');
+  }, (dir) => { chmodSync(join(dir, 'index.js'), 0o755); later(join(dir, 'index.js')); }, (dir) => writeFileSync(join(dir, 'index.js'), 'console.log(2)\r\n')),
+  [[false, false], [false, false], [true, true]]);
 
   // A clean filter is a program (Git LFS is one): root does not run it, so a file it changes counts as changed once git compares it.
-  const lfs = fixture().author;
-  git(lfs, 'config', 'filter.up.clean', 'tr a-z A-Z');
-  writeFileSync(join(lfs, '.gitattributes'), 'big.txt filter=up\n');
-  writeFileSync(join(lfs, 'big.txt'), 'big\n');
-  utimesSync(join(lfs, 'big.txt'), 1e9, 1e9);
-  git(lfs, 'add', '-A'); git(lfs, 'commit', '-qm', 'filtered');
-  assert.deepEqual([dirty(lfs), await asRootOwned(lfs, () => dirty(lfs))], [false, false], 'untouched since git wrote its index');
-  later(join(lfs, 'big.txt'));
-  assert.deepEqual([dirty(lfs), await asRootOwned(lfs, () => dirty(lfs))], [false, true], 'the one difference');
-  const files = () => publishFileList(lfs, { appId: 'io.test.app' }).files;
-  assert.deepEqual(await asRootOwned(lfs, files), files(), 'the files that ship are the same');
+  assert.deepEqual(await both((dir) => {
+    git(dir, 'config', 'filter.up.clean', 'tr a-z A-Z');
+    writeFileSync(join(dir, '.gitattributes'), 'big.txt filter=up\n');
+    writeFileSync(join(dir, 'big.txt'), 'big\n');
+    utimesSync(join(dir, 'big.txt'), 1e9, 1e9);
+    git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'filtered');
+  }, (dir) => later(join(dir, 'big.txt'))), [[false, false], [false, true]], 'the one difference: a touched file with a filter');
 });
 
 test('a root shell starts no program of a root-owned tree: publish, its checks and the state of a checkout', async () => {
@@ -557,9 +582,40 @@ test('a root shell starts no program of a root-owned tree: publish, its checks a
       assert.deepEqual(planted.map((p) => p.ran()), [[], []], `${name} in ${dir}`);
       assert.deepEqual(envFaults(calls), [], name);
       if (name === 'readAppSource') assert.deepEqual([result.repository, result.dirty, result.branch], [f.remote, true, dir === linked ? 'topic' : 'main']);
+      // The programs are there to run: plain git starts them.
+      git(dir, 'status');
+      assert.ok(planted[0].ran().length, `${name}: planted`);
       if (name.startsWith('the state')) assert.deepEqual([result.created, result.repository, result.branch, result.changes], [false, f.remote, 'main', [' M index.js']]);
     }
   }
+});
+
+test('a whole publish from a root-owned tree: the release holds the listed files and their source, and nothing of the tree ran', async () => {
+  const f = fixture();
+  const manifest = { id: 'io.test.app', name: 'App', version: '1.2.0', originId: '00000000-0000-4000-8000-000000000001' };
+  writeFileSync(join(f.author, 'app.manifest.json'), JSON.stringify(manifest));
+  git(f.author, 'commit', '-qam', 'origin id');
+  const head = git(f.author, 'rev-parse', 'HEAD');
+  mkdirSync(join(f.author, 'node_modules')); writeFileSync(join(f.author, 'node_modules', 'x.js'), '1');
+  git(f.author, 'config', 'remote.origin.url', 'https://git.test/o/release.git');
+  // The author's origin is an https address; the shell's own git config takes it to a local repository here.
+  const released = join(f.root, 'release.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', released]);
+  const config = join(f.root, 'gitconfig');
+  writeFileSync(config, `[url "file://${released}"]\n\tinsteadOf = https://git.test/o/release.git\n[user]\n\tname = t\n\temail = t@t\n`);
+  const planted = plantPrograms(f.author);
+  writeFileSync(join(f.author, 'index.js'), 'console.log(8)\n');
+  planted.reset();
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  process.env.GIT_CONFIG_GLOBAL = config;
+  try {
+    const r = await asRootOwned(f.author, () => publishGit({ appPath: f.author, dataDir: join(f.root, 'data') }));
+    assert.equal(r.repoUrl, 'https://git.test/o/release.git');
+  } finally { if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = before; }
+  assert.deepEqual(planted.ran(), []);
+  assert.deepEqual(git(released, 'ls-tree', '-r', '--name-only', 'v1.2.0').split('\n'), ['.gitignore', PUBLISH_MARKER, 'app.manifest.json', 'index.js']);
+  assert.equal(git(released, 'show', 'v1.2.0:index.js'), 'console.log(8)');
+  assert.deepEqual(JSON.parse(git(released, 'show', `v1.2.0:${PUBLISH_MARKER}`)).source, { repository: 'https://git.test/o/release.git', branch: 'main', commit: head, dirty: true });
 });
 
 test('a root-owned tree whose repository cannot be read is refused, never taken as clean', async () => {
@@ -646,6 +702,26 @@ test('a new checkout: what the app leaves while it fetches starts no program in 
   });
   await assert.rejects(() => checkoutApp(dir, m, { fetchVia: [place] }), /could not fetch/);
   assert.equal(existsSync(join(dir, '.git')), false);
+});
+
+test('a new checkout of an author\'s app is the author\'s: its .git has their uid and their git works in it', async () => {
+  const f = fixture();
+  const m = manifestOf({ repository: { url: f.url } });
+  const dir = install(f.author, f.root);
+  toAuthor(f.root, dir);
+  chmodSync(join(dir, '..'), 0o755);
+  writeFileSync(join(dir, 'index.js'), 'console.log(8)\n');
+  const r = await checkoutApp(dir, m);
+  assert.deepEqual([r.created, r.changes], [true, [' M index.js']]);
+  const { uid } = fs.statSync(dir);
+  assert.equal(uid, process.getuid() || 4321);
+  for (const p of ['.git', '.git/config', '.git/HEAD', '.git/index', '.git/refs/heads/main']) assert.equal(fs.statSync(join(dir, p)).uid, uid, p);
+  const own = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { ...authorGitOptions(dir), stdio: 'pipe' }).toString();
+  assert.equal(own('status', '--porcelain'), ' M index.js\n');
+  own('commit', '-qam', 'mine');
+  // Reported on again, as the author: nothing of it is refused as another user's.
+  const again = await checkoutApp(dir, m);
+  assert.deepEqual([again.created, again.repository, again.branch, again.changes], [false, f.url, 'main', []]);
 });
 
 test('a new checkout does not look into a repository the app has where the source has a submodule', async () => {

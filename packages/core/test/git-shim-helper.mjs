@@ -1,7 +1,7 @@
 // A `git` first on PATH that records the environment of every call and can be
 // told to fail for one subcommand, then runs the real git. For the tests of
 // what git gets (patches/gitEnv.ts) and of what happens when it fails.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -55,6 +55,8 @@ export function envFaults(calls) {
  */
 export function plantPrograms(repo) {
   const dir = mkdtempSync(join(tmpdir(), 'aura-planted-'));
+  // Another user than the test's may run them, and must be able to leave its name.
+  chmodSync(dir, 0o777);
   const log = join(dir, 'ran');
   const program = (name, body) => {
     writeFileSync(join(dir, name), `#!/bin/sh\necho "${name} $(id -u)" >> '${log}'\n${body}\n`, { mode: 0o755 });
@@ -80,6 +82,19 @@ export function plantPrograms(repo) {
     reset: () => rmSync(log, { force: true }),
     ran: () => [...new Set((existsSync(log) ? readFileSync(log, 'utf-8') : '').split('\n').filter(Boolean))].sort(),
   };
+}
+
+/**
+ * Make `trees` an author's own. The tests run as an ordinary user, whose trees they are already, and as root: then
+ * they go to uid 4321, `top` lets that user reach them, and git's index is brought up to date as that user.
+ */
+export function toAuthor(top, ...trees) {
+  if (process.getuid?.() !== 0) return;
+  chmodSync(top, (statSync(top).mode & 0o7777) | 0o055);
+  for (const tree of trees) {
+    execFileSync('chown', ['-hR', '4321:4321', tree]);
+    if (existsSync(join(tree, '.git'))) execFileSync('git', ['-C', tree, 'status'], { uid: 4321, gid: 4321, stdio: 'ignore', env: { PATH: process.env.PATH, HOME: '/nonexistent' } });
+  }
 }
 
 /** Replace HEAD with the same commit carrying a (bogus) signature. */

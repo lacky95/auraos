@@ -15,7 +15,7 @@ import {
   applySeries, baseCommitIn, buildTree, checkoutBase, exportPatches, formatSeries, initRepo, parseSeries,
   readPatches, readSeries, safeDirectoryArgs, saveSeries, SERIES_FILE, SeriesError,
 } from '../dist/patches/series.js';
-import { withGitView } from '../dist/patches/gitEnv.js';
+import { authorGitOptions, withGitView } from '../dist/patches/gitEnv.js';
 import * as systemPatches from '../dist/release/systemPatches.js';
 import { envFaults, plantPrograms, signHead, withGitShim } from './git-shim-helper.mjs';
 
@@ -250,14 +250,19 @@ test('git ownership: root opens a repo another user owns as that user; root\'s o
 
     // Outside the trusted roots too: it is that user's git, so nothing of the repo runs as root.
     assert.deepEqual(safeDirectoryArgs(ws), []);
-    chownAll(ws);
     const evil = plantPrograms(ws);
-    chownAll(ws);
     signHead(ws);
+    chownAll(ws);
     evil.reset();
-    assert.equal(exportPatches(ws, u.base).length, 1);
     withGitView(ws, (view) => assert.equal(exportPatches(ws, u.base, view).length, 1));
-    assert.deepEqual(evil.ran().filter((l) => l.endsWith(' 0')), []);
+    assert.deepEqual(evil.ran(), [], 'through a view nothing runs');
+    assert.equal(exportPatches(ws, u.base).length, 1);
+    assert.deepEqual(evil.ran().filter((l) => !l.endsWith(' 4321')), []);
+    // They can run, and git started for that tree runs them as its owner.
+    writeFileSync(join(ws, 'status.js'), readFileSync(join(ws, 'status.js'), 'utf-8').replace('"busy"', '"idle"'));
+    execFileSync('git', ['status'], { ...authorGitOptions(ws), stdio: 'pipe' });
+    assert.deepEqual(evil.ran().filter((l) => !l.endsWith(' 4321')), []);
+    assert.ok(evil.ran().includes('filter 4321'), evil.ran().join(', '));
     assert.deepEqual(safeDirectoryArgs(join(root, 'patches')), [], 'the root itself is no repo');
     assert.deepEqual(safeDirectoryArgs(join(root, 'patches-evil', 'x')), [], 'a sibling with the same prefix');
   } finally {
