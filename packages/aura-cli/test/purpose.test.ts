@@ -129,7 +129,7 @@ test('aura root ls --purpose: the note rides on the call that asks and on the re
   assert.deepEqual(calls.map((c) => c.purpose), [note, note]);
   assert.equal(calls[1]!.approval, ID);
   assert.match(out, /In the requester's own words \(not verified\): Check whether my root tab/);
-  assert.match(out, /no root tab is open/);
+  assert.match(out, /no master session is open/);
 });
 
 test('without --purpose no note is sent', async () => {
