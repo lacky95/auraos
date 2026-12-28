@@ -61,6 +61,8 @@ import { layout, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
+import { withoutCredentials } from '../patches/index.js';
+import { anonymousFetchUrl, checkoutRemote, releaseSourceUrl } from './releaseSource.js';
 import { buildsWithoutInfra, developerBuildInfra, infraConfigured, type DeveloperBuildInfra } from './developerBuild.js';
 
 /**
@@ -425,7 +427,7 @@ export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
  * (before it asks the owner for an approval) run, so an approval is never asked for a switch the updater refuses.
  * Each refusal says which condition failed (run 20261208-063314-vm3: a missing `main` read as "not a git checkout").
  */
-export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: true; head: string } | { ok: false; reason: string } {
+export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: true; head: string; sourceUrl: string } | { ok: false; reason: string } {
   const git = (...args: string[]): { out: string; code: number | null; timedOut: boolean } => {
     try {
       return { out: execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, encoding: 'utf-8' }).trim(), code: 0, timedOut: false };
@@ -453,7 +455,10 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: tru
   if (main.out !== head.out) {
     return { ok: false, reason: `HEAD is not main: the first release is built from main (${main.out.slice(0, 12)}), and ${at}. Check out main, or move your work to a branch first.` };
   }
-  return { ok: true, head: head.out };
+  // Where the Normal layout gets its updates from: settled here, before the approval and before anything is built or stopped.
+  const source = releaseSourceUrl(checkoutRemote('main', ws)?.url);
+  if (!source.ok) return source;
+  return { ok: true, head: head.out, sourceUrl: source.url };
 }
 
 export class SelfUpdater {
@@ -643,25 +648,8 @@ export class SelfUpdater {
    * history, never push.
    */
   private remoteInfo(branch: string): { remote: string; fetchUrl: string } | null {
-    const ws = '/workspace';
-    const git = (...args: string[]): string =>
-      execFileSync('git', ['-C', ws, '-c', 'safe.directory=' + ws, ...args],
-        { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, encoding: 'utf-8' }).trim();
-    let remote = '';
-    try { remote = git('config', '--get', `branch.${branch}.remote`); } catch { /* not tracking */ }
-    if (!remote) {
-      let all: string[] = [];
-      try { all = git('remote').split('\n').filter(Boolean); } catch { return null; }
-      remote = all.includes('origin') ? 'origin' : (all[0] ?? '');
-    }
-    if (!remote) return null;
-    let url = '';
-    try { url = git('remote', 'get-url', remote); } catch { return null; }
-    // git@host:owner/repo.git → https://host/owner/repo.git ; ssh:// likewise.
-    const scp = url.match(/^[^@]+@([^:]+):(.+)$/);
-    if (scp) url = `https://${scp[1]}/${scp[2]}`;
-    else url = url.replace(/^ssh:\/\/[^@]+@/, 'https://');
-    return { remote, fetchUrl: url };
+    const r = checkoutRemote(branch);
+    return r ? { remote: r.remote, fetchUrl: anonymousFetchUrl(r.url) } : null;
   }
 
   /**
@@ -738,7 +726,7 @@ export class SelfUpdater {
         if (floor) { out.floor = floor; out.blockers.push(floor.message); }
       }
     } catch (err) {
-      out.blockers.push(`Could not reach ${remote.fetchUrl} (${branch}): ${(err as Error).message.split('\n')[0]}`);
+      out.blockers.push(`Could not reach ${withoutCredentials(remote.fetchUrl)} (${branch}): ${(err as Error).message.split('\n')[0]!.replaceAll(remote.fetchUrl, withoutCredentials(remote.fetchUrl))}`);
     }
     return out;
   }
@@ -946,7 +934,7 @@ export class SelfUpdater {
       from: 'developer', to: '', restoreSnapshot: null, fromImage: probed.image, toImage: '',
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container, confirmInsecure: '',
       dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
-      sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
+      sourceUrl: src.sourceUrl,
       ...(opts.infra ? { infra: opts.infra } : {}),
     });
     const launched = this.launch(updaterName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
@@ -1434,8 +1422,9 @@ if [ "$ON_BRANCH" != "$BRANCH" ]; then
 fi
 
 step fetch running
-say pulling "fetching $BRANCH from $FETCH_URL"
-g fetch "$FETCH_URL" "$BRANCH" 2>&1 | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
+# The address may hold the owner's user and token: never in the job or its log (git repeats the address in its errors).
+say pulling "fetching $BRANCH from $(printf '%s' "$FETCH_URL" | sed 's#://[^/]*@#://#')"
+g fetch "$FETCH_URL" "$BRANCH" 2>&1 | sed 's#://[^/[:space:]]*@#://#g' | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
 step fetch done
 step forward running
 # Fast-forward only (D36, owner question i): local commits are the owner's

@@ -132,7 +132,7 @@ export interface ReleaseAdminDeps {
    * D80: the source check of Developer -> Normal (core toNormalSource: clean, HEAD == refs/heads/main), the same
    * the updater's startToNormal runs: the convert asks for no approval the updater would then refuse.
    */
-  convertSource(): { ok: true; head: string } | { ok: false; reason: string };
+  convertSource(): { ok: true; head: string; sourceUrl?: string } | { ok: false; reason: string };
   /** D94: the build's infrastructure inputs (core releaseBuildInfra); null without a config. Optional: absent = none. */
   buildInfra?(runId: string): Promise<{ file: string; dir: string } | null>;
 }
@@ -241,7 +241,8 @@ export async function getStatus(deps: ReleaseAdminDeps): Promise<Response> {
     mode: deps.developerMode() ? 'developer' : 'normal',
     channel: await deps.channel(),
     securityPolicy: await deps.securityPolicy(),
-    source: source ? { url: source.url ?? null, channel: source.channel ?? null, maturity: source.maturity ?? null } : null,
+    // A hand-written file may hold a user and token: never in the status.
+    source: source ? { url: source.url ? core.withoutCredentials(source.url) : null, channel: source.channel ?? null, maturity: source.maturity ?? null } : null,
     ...st,
     held: heldState(deps, st.writesHeld),
     running: updater.isRunning(),

@@ -262,6 +262,18 @@ test('status shows an abandoned hold; the 7b ReleaseActivator starts the same jo
   assert.equal(g.asked.length, 0, 'the approval is the caller\'s (system.patch.activate)');
 });
 
+test('GET release: a user and token in a hand-written source.json never reach the status', async () => {
+  const f = fake(owner);
+  writeFileSync(join(f.data, 'aura/release/source.json'), JSON.stringify({ url: 'https://u:CANARY@git.example.invalid/x.git', channel: 'main' }));
+  const before = process.env['AURA_DATA_DIR'];
+  process.env['AURA_DATA_DIR'] = f.data;
+  try {
+    const text = await (await getStatus(f.deps)).text();
+    assert.equal((JSON.parse(text) as { source: { url: string } }).source.url, 'https://git.example.invalid/x.git');
+    assert.equal(text.includes('CANARY'), false);
+  } finally { if (before === undefined) delete process.env['AURA_DATA_DIR']; else process.env['AURA_DATA_DIR'] = before; }
+});
+
 test('Developer -> Normal: refused on a release or a dirty tree; the password, then the to-normal job', async () => {
   const normal = fake(owner);
   assert.equal((await postConvert(ctx, normal.deps, { clean: true, head: 'h'.repeat(40) }, 'desktop')).status, 409, 'already a release');

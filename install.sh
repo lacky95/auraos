@@ -531,7 +531,7 @@ PROV=$REL_PROVENANCE
 HANDOFF="$TMP/handoff"
 mkdir -p "$HANDOFF"; chmod 700 "$HANDOFF"
 cat > "$HANDOFF/source.json" <<EOF
-{"v":1,"url":"$(printf '%s' "$SOURCE" | sed 's#://[^/@]*@#://#')","channel":"$CHANNEL","maturity":"$REL_MATURITY","ref":"$REL_REF","commit":"$REL_COMMIT","gitTree":"$REL_TREE","version":"$REL_VERSION","signed":$([ "$REL_SIGNED" = 1 ] && echo true || echo false),"keyId":"$REL_KEYID","metaDigest":"$REL_META_DIGEST","provenance":"$PROV","mode":"$MODE","installedAt":"$TS","installer":"install.sh"}
+{"v":1,"url":"$(printf '%s' "$SOURCE" | sed 's#://[^/]*@#://#')","channel":"$CHANNEL","maturity":"$REL_MATURITY","ref":"$REL_REF","commit":"$REL_COMMIT","gitTree":"$REL_TREE","version":"$REL_VERSION","signed":$([ "$REL_SIGNED" = 1 ] && echo true || echo false),"keyId":"$REL_KEYID","metaDigest":"$REL_META_DIGEST","provenance":"$PROV","mode":"$MODE","installedAt":"$TS","installer":"install.sh"}
 EOF
 
 compose_files() {
@@ -648,7 +648,7 @@ install_patches() {
       say "Fetching the system patch series $PATCHES at $PATCHES_REF (through the install's Git settings)"
       logged git_net clone -q --no-checkout "$PATCHES" "$SDIR" || die 1 "fetching the patch series failed (see the log)"
       logged git -C "$SDIR" checkout -q --detach "$PATCHES_REF" || die 3 "the patch series has no commit $PATCHES_REF"
-      PSRC=$(printf '%s' "$PATCHES" | sed 's#://[^/@]*@#://#') ;;
+      PSRC=$(printf '%s' "$PATCHES" | sed 's#://[^/]*@#://#') ;;
     *)
       mkdir -p "$SDIR/patches"
       found=
@@ -801,7 +801,7 @@ fi
 [ ! -e "$DIR" ] || [ -z "$(ls -A "$DIR" 2>/dev/null)" ] || die 1 "$DIR exists and is not empty: choose another --dir"
 say "Checking out $REL_COMMIT into $DIR (Developer layout)"
 logged git clone -q --no-checkout "$MIRROR" "$DIR" || die 1 "git clone failed"
-logged git -C "$DIR" remote set-url origin "$(printf '%s' "$SOURCE" | sed 's#://[^/@]*@#://#')"
+logged git -C "$DIR" remote set-url origin "$(printf '%s' "$SOURCE" | sed 's#://[^/]*@#://#')"
 logged git -C "$DIR" checkout -q -B main "$REL_COMMIT" || die 1 "checkout failed"
 [ "$(git -C "$DIR" rev-parse 'HEAD^{tree}')" = "$REL_TREE" ] || die 3 "the checkout's tree is not the verified tree"
 [ -z "$(git -C "$DIR" status --porcelain)" ] || die 3 "the checkout is not clean"

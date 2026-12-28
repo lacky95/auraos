@@ -68,7 +68,7 @@ case "$*" in
   *"rev-parse --abbrev-ref"*)  echo main ;;
   *"rev-parse HEAD"*)          [ -f /tmp/rebased ] && echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
   *"rev-parse FETCH_HEAD"*)    echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
-  *fetch*)                     : ;;
+  *fetch*)                     [ -z "\${STUB_FETCH_FAILS:-}" ] || { echo "fatal: unable to access '$STUB_FETCH_FAILS/': The requested URL returned error: 403" >&2; exit 128; } ;;
   *"rev-list --count"*)        echo "\${STUB_AHEAD:-0}" ;;
   *"merge --ff-only"*)         touch /tmp/rebased ;;
   *rebase*)                    echo "a rebase must never run" >&2; exit 99 ;;
@@ -82,7 +82,7 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false, fetchUrl = 'https://example.invalid/repo.git' } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
   // The checkout's shared upgrade floor check (owner D9 D #2): os/release/floor.mjs and what it imports, and the
   // texts the stub git shows for HEAD and the fetched revision (`floor` null: the fetched revision has no floor file).
@@ -131,7 +131,7 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
 
   const script = renderUpdaterScript({
     ...(infra ? { infra: { file: join(infraDir, 'compose.build.yml'), dir: infraDir } } : {}),
-    jobFile, logFile, fetchUrl: 'https://example.invalid/repo.git', mode, branch: 'main', dryRun, composeFiles,
+    jobFile, logFile, fetchUrl, mode, branch: 'main', dryRun, composeFiles,
     ...(shellContainer ? { shellContainer } : {}),
     workDir: work,
   });
@@ -501,4 +501,16 @@ test('infra: a SIGTERM during the build removes the secrets at once (docker stop
   assert.equal(r.status, 143);
   assert.equal(r.infraLeft, false);
   assert.ok(r.tookMs < 8_000, `${r.tookMs} ms`);
+});
+
+test('update: a user and token in the remote address reach git, never the job or its log', () => {
+  const fetchUrl = 'https://owner:tok@CANARY-41@git.example.invalid:8443/x.git';
+  for (const env of [{}, { STUB_FETCH_FAILS: fetchUrl }]) {
+    const r = runMode('update', { fetchUrl, env });
+    assert.ok(r.script.includes(fetchUrl), 'the fetch itself uses it');
+    assert.match(r.transcript, /fetching main from https:\/\/git\.example\.invalid:8443\/x\.git/);
+    assert.equal(r.step('fetch').status, env.STUB_FETCH_FAILS ? 'failed' : 'done');
+    if (env.STUB_FETCH_FAILS) assert.match(r.transcript, /unable to access 'https:\/\/git\.example\.invalid:8443/);
+    for (const text of [r.transcript, JSON.stringify(r.job)]) assert.doesNotMatch(text, /CANARY-41|owner:/);
+  }
 });

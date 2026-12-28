@@ -558,7 +558,7 @@ export async function build(o) {
     }
     const f = await run('git', ['-C', L.mirror, 'fetch', '--prune', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(o.fetchFrom), '--', o.fetchFrom,
       '+refs/heads/main:refs/heads/main'], { env: gitEnv, timeoutMs: 15 * 60_000 });
-    if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${fetchFailure(f.out)}`);
+    if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${fetchFailure(f.out)}`.replace(/(:\/\/)[^/\s]*@/g, '$1')); // never a user or token of the address
     done('source', `mirror ${L.mirror}`);
 
     // 3. verify (D71): before anything from the candidate runs or is even extracted
