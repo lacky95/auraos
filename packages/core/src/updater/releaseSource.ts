@@ -5,23 +5,24 @@
 import { execFileSync } from 'node:child_process';
 import { withoutCredentials } from '../patches/index.js';
 
-/** The remote to update `branch` from: the one it tracks, else `origin`, else the first (it isn't always called origin). */
+/**
+ * The remote to update `branch` from: the one it tracks when `git remote` lists it (it may be `.`, a bare address or a
+ * removed one), else `origin`, else the first (it isn't always called origin).
+ */
 export function checkoutRemote(branch: string, ws = '/workspace'): { remote: string; url: string } | null {
   const git = (...args: string[]): string =>
     execFileSync('git', ['-C', ws, '-c', 'safe.directory=' + ws, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, encoding: 'utf-8' }).trim();
-  let remote = '';
-  try { remote = git('config', '--get', `branch.${branch}.remote`); } catch { /* not tracking */ }
-  if (!remote) {
-    let all: string[] = [];
-    try { all = git('remote').split('\n').filter(Boolean); } catch { return null; }
-    remote = all.includes('origin') ? 'origin' : (all[0] ?? '');
-  }
+  let all: string[] = [];
+  try { all = git('remote').split('\n').filter(Boolean); } catch { return null; }
+  let tracked = '';
+  try { tracked = git('config', '--get', `branch.${branch}.remote`); } catch { /* not tracking */ }
+  const remote = [tracked, 'origin'].find((r) => all.includes(r)) ?? all[0];
   if (!remote) return null;
   try { return { remote, url: git('remote', 'get-url', remote) }; } catch { return null; }
 }
 
-/** `user@host:path` (git's scp form); never a URL, whose user and port look alike (`https://u:t@host:8443/x`). */
-const scpForm = (url: string): RegExpExecArray | null => (url.includes('://') ? null : /^[^@/\s]+@([^:/\s]+):\/?(.+)$/.exec(url));
+/** `user@host:path` (git's scp form; the user may hold an `@`, so the last one counts); never a URL, whose user and port look alike (`https://u:t@host:8443/x`). */
+const scpForm = (url: string): RegExpExecArray | null => (url.includes('://') ? null : /^[^/\s]+@([^@:/[\s]+):\/?(.+)$/.exec(url));
 
 /**
  * The https form of an ssh remote: no sandbox has the user's SSH key, and for a public repository https reads the same
@@ -32,19 +33,28 @@ export function anonymousFetchUrl(url: string): string {
   return scp ? `https://${scp[1]}/${scp[2]}` : url.replace(/^ssh:\/\/[^@/]+@/, 'https://');
 }
 
-/** What a recorded release source may be: https without user, or a path on the data volume (the only one a release sees). */
-const USABLE = /^(?:https:\/\/|\/data\/)[A-Za-z0-9._~%+@:/[\]-]+$/;
+/**
+ * What a recorded release source may be: https, or a path on the data volume (the only one a release sees). No `@` in an
+ * https address at all: whatever stands before one could be a user or token.
+ */
+const USABLE = /^(?:https:\/\/[A-Za-z0-9._~%+:/[\]-]+|\/data\/[A-Za-z0-9._~%+@:/[\]-]+)$/;
+/**
+ * An address whose user part can't be told apart from its path (a raw `/`, `?` or `#` before an `@`), or that only a URL
+ * parser would accept (`http:x`): never recorded and never shown.
+ */
+const UNCLEAR = (raw: string): boolean => /^[^/]*[/\\]{2}[^/?#]*[/?#].*@/s.test(raw) || /^https?:(?!\/\/)/i.test(raw);
 
 /**
  * A checkout's remote as the release source of the Normal layout, or why it can't be one. Never a user or token: they
  * would be readable in source.json, in the updater's arguments and in the release status. A refusal names the
- * condition, never the address's credentials.
+ * condition and the remote (`name`), never the address's credentials.
  */
-export function releaseSourceUrl(remote: string | null | undefined): { ok: true; url: string } | { ok: false; reason: string } {
+export function releaseSourceUrl(remote: string | null | undefined, name = 'origin'): { ok: true; url: string } | { ok: false; reason: string } {
   const raw = (remote ?? '').trim();
   const no = (why: string): { ok: false; reason: string } => ({ ok: false,
-    reason: `${why} In the Normal layout AuraOS updates itself from this address, so it would get no updates. Give the checkout's remote an https address (git remote set-url origin https://…, or git remote add origin https://… when it has none), then switch again.` });
+    reason: `${why} In the Normal layout AuraOS updates itself from this address, so it would get no updates. ${raw ? `Give the checkout's remote ${name} an https address (git remote set-url ${name} https://…)` : 'Add one with an https address (git remote add origin https://…)'}, then switch again.` });
   if (!raw) return no('The checkout has no git remote.');
+  if (UNCLEAR(raw)) return no("The checkout's git remote is not an address AuraOS can use.");
   const shown = withoutCredentials(raw).replace(/[?#].*$/, '');
   const done = (url: string): { ok: true; url: string } | { ok: false; reason: string } =>
     (USABLE.test(url) && !/\/\.\.?(\/|$)/.test(url) ? { ok: true, url } : no("The checkout's git remote is not an address AuraOS can use."));
@@ -61,7 +71,7 @@ export function releaseSourceUrl(remote: string | null | undefined): { ok: true;
     return done(`https://${u.hostname}${u.pathname}`);
   }
   if (u.protocol === 'http:') return no(`The checkout's git remote is not encrypted (${shown}).`);
-  if (u.protocol !== 'https:') return no(`The checkout's git remote is no https address (${u.protocol}).`);
+  if (u.protocol !== 'https:') return no(`The checkout's git remote is no https address${raw.includes('://') ? ` (${u.protocol})` : ''}.`);
   if (u.search || u.hash) return no(`The checkout's git remote has parameters after its path (${shown}).`);
   if (u.pathname === '/') return no(`The checkout's git remote names no repository (${shown}).`);
   return done(`https://${u.host}${u.pathname}`);

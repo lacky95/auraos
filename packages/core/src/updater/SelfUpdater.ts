@@ -458,7 +458,8 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: tru
     return { ok: false, reason: `HEAD is not main: the first release is built from main (${main.out.slice(0, 12)}), and ${at}. Check out main, or move your work to a branch first.` };
   }
   // Where the Normal layout gets its updates from: settled here, before the approval and before anything is built or stopped.
-  const source = releaseSourceUrl(checkoutRemote('main', ws)?.url);
+  const from = checkoutRemote('main', ws);
+  const source = releaseSourceUrl(from?.url, from?.remote);
   if (!source.ok) return source;
   return { ok: true, head: head.out, sourceUrl: source.url };
 }

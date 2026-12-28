@@ -371,3 +371,39 @@ test('accept-writes: after Developer -> Normal no app is restarted a second time
     assert.equal(f.accepted, 1);
   }
 });
+
+test('accept-writes: the owner who accepts an abandoned Developer -> Normal gets the apps restarted (nobody checked their mounts)', async () => {
+  const f = fake(owner, { pointer: { current: BID, previous: null } });
+  putRelease(f.data, BID, { components: { source: [{ kind: 'app', name: 'com.example.app', tree: 't1' }] } });
+  A.holdWrites(f.data, { jobId: JOB, from: 'developer', to: BID });
+  const switched: string[] = [];
+  f.deps.switchSystemApps = async (ids) => { switched.push(...ids); };
+  const r = await postAcceptWrites(ctx, f.deps, {});
+  assert.equal(r.status, 200, await r.clone().text());
+  assert.deepEqual(switched, ['com.example.app']);
+});
+
+test('Developer -> Normal: a switch that fails while this shell runs is announced and audited at once, and only once', async () => {
+  // With `boot`, the boot's follower of the same shell sees the job too.
+  for (const boot of [false, true]) {
+    const f = fake(owner);
+    f.deps.trustedTree = () => null;
+    f.deps.follow = { pollMs: 5, maxPolls: 200 };
+    mkdirSync(join(f.data, 'aura/update'), { recursive: true });
+    const file = join(f.data, 'aura/update', `${JOB}.json`);
+    const write = (extra: object): void => writeFileSync(file, JSON.stringify({ id: JOB, mode: 'to-normal', phase: 'building', log: [], steps: [], ...extra }));
+    write({});
+    f.deps.updater = () => ({ readJob: () => JSON.parse(readFileSync(file, 'utf8')) }) as never;
+    const told: string[] = [];
+    f.deps.notify = async (title) => { told.push(title); await new Promise((r) => setTimeout(r, 20)); };
+    if (boot) await reportReleaseJobs(f.deps, { pollMs: 5, maxPolls: 200 });
+    assert.equal((await postConvert(ctx, f.deps, { clean: true, head: 'h'.repeat(40) }, 'desktop')).status, 202);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(told, [], 'still building');
+    write({ phase: 'failed', finishedAt: new Date().toISOString(), log: ['the build failed'] });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(told, ['The switch to Normal failed']);
+    assert.deepEqual(f.audits.map((a) => a.action), ['system-mode.convert', 'release.activation-failed']);
+    assert.ok(JSON.parse(readFileSync(file, 'utf8')).reported);
+  }
+});
