@@ -61,6 +61,8 @@ import { layout, LINE_NAME_RE, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
+import { withoutCredentials } from '../patches/index.js';
+import { anonymousFetchUrl, checkoutRemote, releaseSourceUrl } from './releaseSource.js';
 import { buildsWithoutInfra, developerBuildInfra, infraConfigured, type DeveloperBuildInfra } from './developerBuild.js';
 
 /**
@@ -201,6 +203,8 @@ export interface UpdateJob {
   /** Set by the shell once it audited and announced a finished release job (boot report). */
   reported?: string;
   error?: string;
+  /** `to-normal`: the release runs, but its update source could not be recorded (it gets no updates until it is). */
+  sourceError?: string;
   /** Human-readable progress, newest last. */
   log: string[];
 }
@@ -480,7 +484,7 @@ export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
  * (before it asks the owner for an approval) run, so an approval is never asked for a switch the updater refuses.
  * Each refusal says which condition failed (run 20261208-063314-vm3: a missing `main` read as "not a git checkout").
  */
-export function toNormalSource(ws = '/workspace', timeoutMs = 15_000, running: CodeIdentity = ws === '/workspace' ? STARTED_WITH : { version: null, persistedFormat: null }): { ok: true; head: string } | { ok: false; reason: string } {
+export function toNormalSource(ws = '/workspace', timeoutMs = 15_000, running: CodeIdentity = ws === '/workspace' ? STARTED_WITH : { version: null, persistedFormat: null }): { ok: true; head: string; sourceUrl: string } | { ok: false; reason: string } {
   const git = (...args: string[]): { out: string; code: number | null; timedOut: boolean } => {
     try {
       return { out: execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, encoding: 'utf-8' }).trim(), code: 0, timedOut: false };
@@ -510,7 +514,10 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000, running: C
   }
   const older = olderCodeRefusal(ws, running);
   if (older) return { ok: false, reason: `The first release would be older than what runs now: ${older}. Older code is never started on newer data: bring main to that version or a newer one, then switch again.` };
-  return { ok: true, head: head.out };
+  // Where the Normal layout gets its updates from: settled here, before the approval and before anything is built or stopped.
+  const source = releaseSourceUrl(checkoutRemote('main', ws)?.url);
+  if (!source.ok) return source;
+  return { ok: true, head: head.out, sourceUrl: source.url };
 }
 
 export class SelfUpdater {
@@ -700,25 +707,8 @@ export class SelfUpdater {
    * history, never push.
    */
   private remoteInfo(branch: string): { remote: string; fetchUrl: string } | null {
-    const ws = '/workspace';
-    const git = (...args: string[]): string =>
-      execFileSync('git', ['-C', ws, '-c', 'safe.directory=' + ws, ...args],
-        { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, encoding: 'utf-8' }).trim();
-    let remote = '';
-    try { remote = git('config', '--get', `branch.${branch}.remote`); } catch { /* not tracking */ }
-    if (!remote) {
-      let all: string[] = [];
-      try { all = git('remote').split('\n').filter(Boolean); } catch { return null; }
-      remote = all.includes('origin') ? 'origin' : (all[0] ?? '');
-    }
-    if (!remote) return null;
-    let url = '';
-    try { url = git('remote', 'get-url', remote); } catch { return null; }
-    // git@host:owner/repo.git → https://host/owner/repo.git ; ssh:// likewise.
-    const scp = url.match(/^[^@]+@([^:]+):(.+)$/);
-    if (scp) url = `https://${scp[1]}/${scp[2]}`;
-    else url = url.replace(/^ssh:\/\/[^@]+@/, 'https://');
-    return { remote, fetchUrl: url };
+    const r = checkoutRemote(branch);
+    return r ? { remote: r.remote, fetchUrl: anonymousFetchUrl(r.url) } : null;
   }
 
   /**
@@ -803,7 +793,7 @@ export class SelfUpdater {
         }
       }
     } catch (err) {
-      out.blockers.push(`Could not reach ${remote.fetchUrl} (${branch}): ${(err as Error).message.split('\n')[0]}`);
+      out.blockers.push(`Could not reach ${withoutCredentials(remote.fetchUrl)} (${branch}): ${(err as Error).message.split('\n')[0]!.replaceAll(remote.fetchUrl, withoutCredentials(remote.fetchUrl))}`);
     }
     return out;
   }
@@ -1013,7 +1003,7 @@ export class SelfUpdater {
       from: 'developer', to: '', restoreSnapshot: null, fromImage: probed.image, toImage: '',
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container, confirmInsecure: '',
       dataVolume: probed.appDataVolume, headCommit: head, composition: opts.composition ?? 'desktop',
-      sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
+      sourceUrl: src.sourceUrl,
       ...(opts.infra ? { infra: opts.infra } : {}),
     });
     const launched = this.launch(updaterName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
@@ -1507,8 +1497,9 @@ if [ "$ON_BRANCH" != "$BRANCH" ]; then
 fi
 
 step fetch running
-say pulling "fetching $BRANCH from $FETCH_URL"
-g fetch "$FETCH_URL" "$BRANCH" 2>&1 | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
+# The address may hold the owner's user and token: never in the job or its log (git repeats the address in its errors).
+say pulling "fetching $BRANCH from $(printf '%s' "$FETCH_URL" | sed 's#://[^/]*@#://#')"
+g fetch "$FETCH_URL" "$BRANCH" 2>&1 | sed 's#://[^/[:space:]]*@#://#g' | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
 # Read once: every fetch in this checkout writes the same FETCH_HEAD, and Settings (preflight) fetches while this runs.
 # From here on only this commit is counted, checked, merged and recorded.
 FETCHED=$(g rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null) || fail "the fetched revision cannot be read. Nothing was changed."
@@ -1885,7 +1876,7 @@ interface ReleaseScriptInput {
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
   headCommit?: string; composition?: string; infra?: { file: string; dir: string };
-  /** `to-normal`: where later releases come from (source.json, written once the install is Normal). */
+  /** `to-normal`: where later releases come from (releaseSource.ts; source.json, in place once the install is Normal). */
   sourceUrl?: string;
   /** Tests: the data root, the activation module, release-ctl, the builder, the shell's base URL, the health budget and poll (s). */
   dataDir?: string; activate?: string; lines?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
@@ -1937,6 +1928,7 @@ INFRA_FILE=${JSON.stringify(o.infra?.file ?? '')}
 INFRA_DIR=${JSON.stringify(o.infra?.dir ?? '')}
 MODE_FILE="$DATA/aura/system-mode"
 SOURCE_URL=${JSON.stringify(o.sourceUrl ?? '')}
+SOURCE_NEW="$DATA/aura/release/source.json.$ID"
 RELEASE_CTL=${JSON.stringify(o.releaseCtl ?? '/os/release-ctl.sh')}
 SHELL_URL=${JSON.stringify(url)}
 HEALTH="$SHELL_URL/api/auth/status"
@@ -2070,7 +2062,7 @@ mounts_gate() {
 
 # The lock holder lives as long as this program (heartbeat every 30 s).
 LOCKOUT="$(dirname "$LOGFILE")/$ID.lock.out"
-release_lock() { if [ -n "\${LOCKPID:-}" ]; then kill "$LOCKPID" 2>/dev/null; wait "$LOCKPID" 2>/dev/null; fi; rm -f "$LOCKOUT"; }
+release_lock() { if [ -n "\${LOCKPID:-}" ]; then kill "$LOCKPID" 2>/dev/null; wait "$LOCKPID" 2>/dev/null; fi; rm -f "$LOCKOUT" "$SOURCE_NEW"; }
 trap release_lock EXIT
 step lock running
 say checking "taking the activation lock"
@@ -2129,6 +2121,16 @@ if [ "$MODE" = "release" ]; then
   CHECK=$(act activation-check --to "$TO" --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
 fi
 V=$(act verify --id "$TO" --trusted "$TRUSTED") || { step verify failed "$(printf '%s' "$V" | field error)"; fail "release $TO refused: $(printf '%s' "$V" | field error)"; }
+if [ "$MODE" = "to-normal" ]; then
+  # Where later releases come from (install.sh writes it on a fresh install): the checkout's remote, main. Prepared
+  # while the Developer layout still runs, so a full or read-only volume refuses the switch instead of ending in a
+  # release without updates; it takes its name once writes are accepted.
+  if ! node -e 'const fs=require("fs");const [f,url,rec]=process.argv.slice(1);if(!url)throw new Error("no address");const r=JSON.parse(fs.readFileSync(rec,"utf8"));fs.writeFileSync(f,JSON.stringify({v:1,url,channel:"main",maturity:"",ref:"refs/heads/main",commit:r.commit||"",gitTree:r.gitTree||"",version:r.version||"",signed:false,keyId:"",metaDigest:"",provenance:r.provenance||"upstream-unsigned",mode:"normal",installedAt:new Date().toISOString(),installer:"aura mode normal --convert"},null,2)+"\\n")' \
+      "$SOURCE_NEW" "$SOURCE_URL" "$DATA/releases/$TO/release.json" 2>>"$LOGFILE"; then
+    step verify failed "the update source could not be recorded"
+    fail "the update source of the Normal layout could not be written to the data volume (see the job log): nothing was switched, the Developer layout is unchanged"
+  fi
+fi
 step verify done "$TO: $(printf '%s' "$V" | field provenance)"
 
 step stop running
@@ -2197,10 +2199,10 @@ if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel read
   step accept running
   if A=$(act accept --job "$ID" --trusted "$TRUSTED" --url "$SHELL_URL"); then
     step accept done "via $(printf '%s' "$A" | field via)"
-    if [ "$MODE" = "to-normal" ] && [ ! -f "$DATA/aura/release/source.json" ]; then
-      # The update source of a Normal install (install.sh writes it on a fresh install): the checkout's remote, main.
-      node -e 'const fs=require("fs");const [f,url,rec]=process.argv.slice(1);let r={};try{r=JSON.parse(fs.readFileSync(rec,"utf8"))}catch{};fs.writeFileSync(f,JSON.stringify({v:1,url,channel:"main",maturity:"",ref:"refs/heads/main",commit:r.commit||"",gitTree:r.gitTree||"",version:r.version||"",signed:false,keyId:"",metaDigest:"",provenance:r.provenance||"upstream-unsigned",mode:"normal",installedAt:new Date().toISOString(),installer:"aura mode normal --convert"},null,2)+"\\n")' \
-        "$DATA/aura/release/source.json" "$SOURCE_URL" "$DATA/releases/$TO/release.json" 2>>"$LOGFILE" || true
+    # The update source prepared before the switch; it replaces a record of the Developer install, whose address may be an old one.
+    if [ "$MODE" = "to-normal" ] && ! mv -fT "$SOURCE_NEW" "$DATA/aura/release/source.json" 2>>"$LOGFILE"; then
+      setrev sourceError "aura/release/source.json could not be written"
+      say verifying "WARNING: the update source ($SOURCE_URL) could not be recorded in aura/release/source.json: the release runs, but gets no updates until it is (see the job log)"
     fi
     if [ "$MODE" = "release" ]; then
       # 6B.B: old releases, their images and snapshots go under THIS job's lock (current + previous kept).
@@ -2216,7 +2218,7 @@ if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel read
   HEALTH_REASON="accept-writes refused: $(printf '%s' "$A" | field error)"
   step accept failed "$HEALTH_REASON"
 elif [ -n "$STARTED" ]; then
-  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts left"*) ;; *) step health failed "$HEALTH_REASON" ;; esac
+  case "$HEALTH_REASON" in "the access policy is not enforced"*|"resource limits changed"*|"Developer mounts "*) ;; *) step health failed "$HEALTH_REASON" ;; esac
 fi
 
 if [ "$MODE" = "rollback" ]; then

@@ -1,6 +1,6 @@
 /**
  * D117.9: the facts behind the registry's `deploy.*` entries (core security/deployment.ts), read
- * from what the install recorded, never written: the Normal layout's `<data>/aura/release/compose.env`
+ * from what the install recorded, never written: the Normal layout's (a release pointer exists) `<data>/aura/release/compose.env`
  * (os/release-ctl.sh), else the Developer layout's checkout `.env` (os/developer-env.sh), and the
  * Context master key's custody (its origin, never the key). A file that can't be read is left out:
  * its entries then show as unknown.
@@ -17,14 +17,16 @@ export async function deploymentProbes(
   const env = opts.env ?? process.env;
   const dataDir = opts.dataDir ?? env['AURA_DATA_DIR'] ?? '/data';
   const workspace = opts.workspace ?? '/workspace';
-  const normal = read(join(dataDir, 'aura', 'release', 'compose.env'));
-  const developer = normal === null ? read(join(workspace, '.env')) : null;
+  // The pointer says which layout runs: compose.env alone stays behind when a switch to Normal was undone.
+  const pointer = existsSync(core.releasePaths.layout(dataDir).pointer);
+  const normal = pointer ? read(join(dataDir, 'aura', 'release', 'compose.env')) : null;
+  const developer = pointer ? null : read(join(workspace, '.env'));
   let origin: core.DeploymentFacts['contextKeyOrigin'] = null;
   try { origin = (await core.contextKeyStatus(dataDir)).origin; } catch { /* unknown */ }
   return core.deploymentProbeValues({
-    layout: normal !== null ? 'normal' : developer !== null ? 'developer' : 'unknown',
+    layout: pointer ? 'normal' : developer !== null ? 'developer' : 'unknown',
     recorded: normal !== null ? core.parseEnvFile(normal) : developer !== null ? core.parseEnvFile(developer) : null,
-    ...(normal === null ? { overrideFilePresent: existsSync(join(workspace, 'docker-compose.override.yml')) } : {}),
+    ...(!pointer ? { overrideFilePresent: existsSync(join(workspace, 'docker-compose.override.yml')) } : {}),
     contextKeyOrigin: origin,
     ...(env['AURA_USE_PROOT'] !== undefined ? { shellProot: env['AURA_USE_PROOT'] } : {}),
   });

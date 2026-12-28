@@ -79,7 +79,12 @@ test('toNormalSource (D80): one check for the convert route and startToNormal; e
     assert.equal(noMain.ok, false);
     assert.match(noMain.reason, new RegExp(`has no branch main: .*HEAD is branch e2e/x at ${head.slice(0, 12)}`));
     git('branch', 'main');
-    assert.deepEqual(toNormalSource(ws), { ok: true, head });
+    // Where updates come from afterwards is settled here too: no remote, or one a release can't use, is refused with the way out.
+    assert.match(toNormalSource(ws).reason, /has no git remote\. .*would get no updates.*git remote add origin https/);
+    git('remote', 'add', 'origin', 'http://git.example.invalid/x.git');
+    assert.match(toNormalSource(ws).reason, /is not encrypted \(http:\/\/git\.example\.invalid\/x\.git\)/);
+    git('remote', 'set-url', 'origin', 'https://owner:tok@git.example.invalid:8443/x.git');
+    assert.deepEqual(toNormalSource(ws), { ok: true, head, sourceUrl: 'https://git.example.invalid:8443/x.git' });
     writeFileSync(join(ws, 'a'), '2');
     assert.match(toNormalSource(ws).reason, /uncommitted changes/);
     git('commit', '-q', '-am', 'two');
@@ -157,4 +162,32 @@ test('upgrade floor CLI (check-env): exit 0 ok, 3 refused with one JSON line', (
   r = run1({ FROM_PKG: pkg('0.0.75'), TO_PKG: pkg('0.1.0'), TO_FLOOR: FLOOR70, TO_MIN_FROM: '0.0.80' });
   assert.equal(r.status, 3, 'the higher of meta and tree applies');
   assert.equal(spawnSync(process.execPath, [join(REPO, 'os/release/floor.mjs')], { encoding: 'utf8' }).status, 64);
+});
+
+test('releaseSourceUrl: the right address without user and token, or a refusal that shows neither', async () => {
+  const { releaseSourceUrl, anonymousFetchUrl } = await import('../dist/updater/releaseSource.js');
+  for (const [remote, url] of [
+    ['https://git.example.invalid/x.git', 'https://git.example.invalid/x.git'],
+    ['https://u:CANARY@git.example.invalid/x.git', 'https://git.example.invalid/x.git'],
+    ['https://CANARY@git.example.invalid:8443/a/x.git', 'https://git.example.invalid:8443/a/x.git'],
+    ['https://u:CAN@ARY@git.example.invalid/x.git', 'https://git.example.invalid/x.git'],
+    ['git@git.example.invalid:a/x.git', 'https://git.example.invalid/a/x.git'],
+    ['git@git.example.invalid:/a/x.git', 'https://git.example.invalid/a/x.git'],
+    ['ssh://git@git.example.invalid/a/x.git', 'https://git.example.invalid/a/x.git'],
+    ['ssh://git.example.invalid:22/a/x.git', 'https://git.example.invalid/a/x.git'],
+    ['/data/aura/src.git', '/data/aura/src.git'], ['file:///data/aura/src.git', '/data/aura/src.git'],
+  ]) assert.deepEqual(releaseSourceUrl(remote), { ok: true, url }, remote);
+  for (const [remote, why] of [
+    ['', /no git remote/], [null, /no git remote/], ['http://u:CANARY@h.invalid/x.git', /not encrypted \(http:\/\/h\.invalid\/x\.git\)/],
+    ['file:///home/o/x.git', /directory of this host/], ['/home/o/x.git', /directory of this host/], ['/data/../etc/x', /not an address/],
+    ['ssh://git:CANARY@h.invalid:2222/x.git', /ssh on its own port \(ssh:\/\/h\.invalid:2222\/x\.git\)/],
+    ['https://h.invalid/x.git?token=CANARY', /parameters/], ['https://h.invalid', /names no repository/], ['git://h.invalid/x', /no https address/],
+    ['ext::sh -c CANARY', /./], ['https://h.invalid/$(id)', /not an address/], ['nonsense', /not an address/],
+  ]) {
+    const r = releaseSourceUrl(remote);
+    assert.equal(r.ok, false, remote); assert.match(r.reason, why); assert.match(r.reason, /then switch again\.$/); assert.doesNotMatch(r.reason, /CANARY/);
+  }
+  // The Developer layout's own fetch: an https address with user and port was turned into https://host/8443/x.git.
+  assert.equal(anonymousFetchUrl('https://u:t@h.invalid:8443/x.git'), 'https://u:t@h.invalid:8443/x.git');
+  assert.equal(anonymousFetchUrl('git@h.invalid:a/x.git'), 'https://h.invalid/a/x.git');
 });

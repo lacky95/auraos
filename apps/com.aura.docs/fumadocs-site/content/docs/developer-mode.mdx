@@ -35,7 +35,13 @@ Terminal sessions end. App data is kept, and the host is not rebooted.
   as before.
 - The switch is reported successful only when no container keeps a Developer
   mount. Otherwise AuraOS goes back to the Developer layout with its data, and
-  the error names the app and the command that fixes it.
+  the error names the app and the command that fixes it. You also get a
+  notification, and the audit log has the outcome.
+- Updates come from the checkout's Git remote afterwards, and the confirmation
+  shows the address. It has to be one a release can use: `https`, or `ssh` on the
+  standard port, which becomes `https`. A user name or token in it is left out.
+  With no remote, an `http` address or a directory of the host, the switch is
+  refused before anything stops.
 
 Turning Developer Mode off **without** converting (Settings → System → TURN
 OFF, or `aura mode normal`) keeps the same guarantee in this checkout install.

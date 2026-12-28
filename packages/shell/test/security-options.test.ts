@@ -543,6 +543,9 @@ test('D117.9 deployment probes: the Normal layout\'s compose.env first, else the
   assert.deepEqual([dev['deploy.port-binding'], dev['deploy.shell-hardening'], dev['deploy.compose-files']], ['all-interfaces', 'proot-relaxed', ['docker-compose.override.yml']]);
   mkdirSync(join(data, 'aura', 'release'), { recursive: true });
   writeFileSync(join(data, 'aura', 'release', 'compose.env'), 'AURA_BIND=127.0.0.1\nAURA_PROOT_HOST=false\n');
+  // Left behind by a switch to Normal that was undone (no pointer): the Developer layout still runs, its .env counts.
+  assert.deepEqual(await deploymentProbes({ dataDir: data, workspace: ws, env: {} }), dev);
+  writeFileSync(join(data, 'aura', 'release', 'pointer.json'), '{"v":1,"current":"x"}');
   const normal = await deploymentProbes({ dataDir: data, workspace: ws, env: {} });
   assert.deepEqual([normal['deploy.port-binding'], normal['deploy.shell-hardening'], normal['deploy.compose-files']], ['loopback', 'hardened', []]);
   const shown = core.resolveSecurityOptions({}, {}, () => null, { probes: dev });
