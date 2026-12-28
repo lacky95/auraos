@@ -444,3 +444,25 @@ test('the portable patch modules import only node builtins and types (the builde
   const lib = await SLOT.patchLib();
   assert.equal(typeof lib.amApply, 'function');
 });
+
+test('series step: a change that --3way puts into a file the patch does not name is not built', async () => {
+  const src = tmp('aura-series-src-');
+  git(src, 'init', '-q');
+  git(src, 'config', 'user.email', 't@example.invalid');
+  git(src, 'config', 'user.name', 't');
+  const text = Array.from({ length: 20 }, (_, i) => `export const line${i} = ${i};\n`).join('');
+  write(src, 'docs/x.ts', text);
+  commitAll(src, 'base');
+  const commit = git(src, 'rev-parse', 'HEAD').trim();
+  const [patch] = makePatches(src, commit, [['docs only', (d) => write(d, 'docs/x.ts', text.replace('line0 = 0', 'line0 = 1'))]]);
+  // The same file has another name in the release that is built.
+  git(src, 'mv', 'docs/x.ts', 'packages.ts');
+  commitAll(src, 'renamed');
+  const next = git(src, 'rev-parse', 'HEAD').trim();
+  const staging = tmp('aura-series-staging-');
+  write(staging, 'packages.ts', text);
+  const r = await SLOT.applyToStaging({ staging, mirror: join(src, '.git'), commit: next, patches: [{ ...patch, subject: 'docs only', enabled: true }] });
+  assert.equal(r.ok, false);
+  assert.match(r.message, /packages\.ts: changed by a patch that does not name it/);
+  assert.equal(readFileSync(join(staging, 'packages.ts'), 'utf8'), text, 'the tree is as before');
+});
