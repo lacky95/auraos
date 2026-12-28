@@ -85,6 +85,7 @@ Also: `aura j`.
 | `--root-home` | With --root: HOME /root instead (your Private Home is not mounted) |
 | `-m, --master` | Legacy: = aura jump master --root --root-home (through the kernel, fresh approval) |
 | `--network <mode>` | Master only: outbound (default) \| none (isolated) \| host (refused until secured) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura session`
 
@@ -118,6 +119,7 @@ List resources as a table (or -o json|yaml|wide|name).
 | `-i, --instance <id>` | Only resources of this instance (instance id or app id) |
 | `-w, --watch` | Re-render on every state change (apps, inst, act, sc) |
 | `--no-headers` | Omit the table header row |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura describe <resource> <name>`
 
@@ -127,6 +129,7 @@ Show everything about one resource (YAML, or -o json).
 |---|---|
 | `-o, --output <format>` | yaml (default) \| json |
 | `-i, --instance <id>` | Instance a sidecar belongs to (default: $APP_INSTANCE_ID) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura stop <resource> <names...>`
 
@@ -144,6 +147,7 @@ Restart apps (all instances → one fresh), single instances, services — or Au
 |---|---|
 | `--no-restore` | os: start with an empty desktop instead of bringing your work back |
 | `--rebuild` | os: rebuild the AuraOS image from the current checkout first (e.g. after a Dockerfile change) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura build <resource> [names...]`
 
@@ -178,6 +182,7 @@ Also: `aura rm`.
 | `-y, --yes` | skip the confirmation (apps: their data goes too; mounts/ports whose instance was inferred) |
 | `-i, --instance <id>` | mounts, sc: instance (default: $APP_INSTANCE_ID) |
 | `--delete-home` | apps: also delete their App Homes (default: kept) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura install <resource> [names...]`
 
@@ -188,6 +193,7 @@ Install an app from a directory, capabilities, a service, or the @aura/* SDK pac
 | `--registry <url>` | sdk: override the OCI registry URL |
 | `--quiet` | sdk: only print failures |
 | `--cwd <path>` | sdk: run from this directory |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura enable <resource> <names...>`
 
@@ -238,9 +244,9 @@ Grant permissions or capabilities to an app (picker when names are omitted), a s
 | `--include-secret` | nperm read: secret notifications too |
 | `--target <app>` | perms apps.view: the app it may read (app composition) |
 | `--tools <names>` | iface: the tools to ask for (default: all the provider lets apps use) |
-| `--purpose <text>` | iface: why, shown to the owner as your words |
 | `--future` | ctx PREFIX_*: also keys created later (default: only the keys matching now, listed in the approval) |
 | `--user <id>` | ctx: the user whose instances get the keys (default: the owner) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura revoke <resource> <app> <names...>`
 
@@ -253,6 +259,7 @@ Revoke permissions or capabilities from an app, a sidecar template or one runnin
 | `--target <app>` | perms apps.view: the app it may no longer read |
 | `--user <id>` | ctx: the user the grant is for (default: the owner) |
 | `--restart` | ctx: also restart the running instances that still hold a revoked value (a Terminal restart ends its sessions) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura set <resource> <value>`
 
@@ -280,6 +287,7 @@ Mount another app's files into this app's container, live and without a restart.
 | `--wr` | Mount WRITE (default: read-only) |
 | `--data` | Mount the target's data dir instead of its source |
 | `--patches` | Mount the app's patch repository at /mnt/aura/patches/&lt;appId&gt; (writable) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura mount ls`
 
@@ -301,6 +309,7 @@ Mount one or more apps into the target instance. With no appId, opens an interac
 | `--data` | Mount the target's data dir instead of its source |
 | `--patches` | Mount the app's patch repository at /mnt/aura/patches/&lt;appId&gt; (writable) |
 | `--instance <id>` | Target instance (default: $APP_INSTANCE_ID) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura mount workspace`
 
@@ -316,6 +325,7 @@ Also: `mount remove`.
 |---|---|
 | `--all` | Detach every mount from the instance |
 | `--instance <id>` | Target instance (default: $APP_INSTANCE_ID) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura port`
 
@@ -366,6 +376,10 @@ Also: `cap ls`.
 
 Install one or more capabilities from the registry into the shared toolchain (the owner approves each).
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura cap update [name...]`
 
 Re-pull installed capabilities from their source (npm/apt/curl) so the toolchain copy matches upstream. With no names, updates every installed non-builtin cap. Routes through the same shell endpoint as install, so running apps see the new binaries without a respawn.
@@ -375,6 +389,7 @@ Re-pull installed capabilities from their source (npm/apt/curl) so the toolchain
 | `-y, --yes` | Skip the confirmation prompt |
 | `-n, --dry-run` | Print what would be updated and exit |
 | `-f, --force` | Replace the toolchain binary even if it is in use (unlink-then-write; running processes keep the old inode, new launches get the new file) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura cap doctor [name...]`
 
@@ -385,10 +400,15 @@ Check that every installed capability can actually RUN in each sandbox — i.e. 
 | `--fix` | Re-stage missing shared libraries, then hot-refresh running apps |
 | `--no-probe` | Skip the app-image probe (use on a host with no docker socket) |
 | `--json` | Machine-readable output |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura cap remove <name>`
 
 Uninstall a capability + remove it from every app manifest that declares it.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura cap grant [appId] [name...]`
 
@@ -398,6 +418,7 @@ Grant capabilities to an app. With tool names: adds them (use '*' for all, '#' f
 |---|---|
 | `-i, --interactive` | Open the interactive tool picker (TUI) |
 | `--template <tpl>` | Grant to a services[] template instead: tools of its OS sidecars (capped at the app's tools) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura cap revoke <appId> <name...>`
 
@@ -406,6 +427,7 @@ Remove a capability from an app manifest and restart running instances.
 | Flag | Meaning |
 |---|---|
 | `--template <tpl>` | Revoke from a services[] template instead |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura cap info <name>`
 
@@ -430,10 +452,15 @@ Add a capability definition to the registry. The owner approves it with the pass
 | `--binary <bin>` | Binary name to expose in /os/toolchain/bin/ |
 | `--binary-path <path>` | Absolute path of the installed binary |
 | `--file <path>` | A YAML or JSON file with the whole definition (e.g. source: steps) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura cap registry remove <name>`
 
 Remove a capability definition you added (the owner approves).
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura nexus`
 
@@ -546,6 +573,7 @@ Install an app. &lt;ref&gt; can be a git URL, OCI tag, index id, or local path.
 | `--switch-source` | alias of --update-existing: the installed app now updates from this source |
 | `--as <appId>` | install it under this local id (update: if its id now belongs to a different app) |
 | `--copy [appId]` | install an independent copy (new id + new originId, no updates from the source) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura nexus app update [id]`
 
@@ -560,6 +588,7 @@ Re-resolve an installed app and reinstall if updated.
 | `--switch-source` | alias of --update-existing: the installed app now updates from this source |
 | `--as <appId>` | install it under this local id (update: if its id now belongs to a different app) |
 | `--copy [appId]` | install an independent copy (new id + new originId, no updates from the source) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura nexus app uninstall <id>`
 
@@ -667,6 +696,7 @@ Scaffold a new AuraOS app. Interactive wizard if no appId is given (or pass flag
 | `--source-mode <mode>` | closed \| open — what installed copies start as (manifest source.defaultMode) |
 | `--force` | Overwrite if target directory exists |
 | `--non-interactive` | Never prompt; require flags + appId |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev clone [sourceAppId] [targetAppId]`
 
@@ -690,6 +720,7 @@ Clone an existing app into a new one. Interactive wizard if no ids are given (or
 | `--dry-run` | Report what would be copied and rewritten; write nothing |
 | `--non-interactive` | Never prompt; require both app ids |
 | `--json` | Print the raw endpoint response |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev validate [path]`
 
@@ -713,6 +744,7 @@ Show or set app originIds — the stable identity of an app across registries, v
 | `--scope <id>` | system \| global \| user — pick the copy in this scope (an id shadowed across scopes) |
 | `-y, --yes` | With --reassign: do not ask for confirmation |
 | `--json` | Print the raw response |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev checkout <appId>`
 
@@ -726,6 +758,7 @@ Make an installed app a git checkout of its source repo (in place), ready for de
 | `--scope <id>` | global \| user — pick the copy in this scope (an id shadowed across scopes) |
 | `--dry-run` | Only show which repo and commit would be used |
 | `--json` | Print the raw response |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev status [app]`
 
@@ -742,6 +775,7 @@ Open an installed app for direct development (the owner approves), or close it w
 | Flag | Meaning |
 |---|---|
 | `--close` | Close it again: its source becomes read-only |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev publish [path]`
 
@@ -822,6 +856,7 @@ Build base + the series at &lt;rev&gt; (default: the last save) fresh, install i
 | Flag | Meaning |
 |---|---|
 | `--app <app>` | The app (default: from this directory) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev update [app]`
 
@@ -831,6 +866,7 @@ Apply the saved patches to a new upstream and activate; a patch that no longer a
 |---|---|
 | `--ref <ref>` | Upstream commit, tag or branch to move to (default: the upstream branch tip; system apps: the running release) |
 | `--no-activate` | Only save the series on the new base |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev rebuild`
 
@@ -839,6 +875,7 @@ Developer Mode: build the packages whose sources changed in /workspace, then res
 | Flag | Meaning |
 |---|---|
 | `--no-restore` | Come back with an empty desktop |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev restart`
 
@@ -847,6 +884,7 @@ Developer Mode: restart AuraOS without building (desktop saved).
 | Flag | Meaning |
 |---|---|
 | `--no-restore` | Come back with an empty desktop |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura dev standalone <appId>`
 
@@ -897,6 +935,10 @@ The owner's management: grants, the audit trail, the access report. From the Sys
 
 Privileged permissions per app: requested (manifest) vs granted (owner) vs effective.
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura admin grant <app> <features...>`
 
 Grant privileged notification features (locked | popup | read | systemModal), or a system Context key (context.read:&lt;KEY&gt;), to an app. The app must also request them in its manifest (a Context key: in context[]). read = other senders' notifications, scoped with --scope.
@@ -906,6 +948,7 @@ Grant privileged notification features (locked | popup | read | systemModal), or
 | `--scope <scope>` | read: app:&lt;appId&gt;, sender:&lt;senderKey&gt; (comma-separated) or all |
 | `--include-secret` | read: secret notifications too (default: not) |
 | `--target <app>` | apps.view: the app it may read |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin revoke <app> <features...>`
 
@@ -914,6 +957,7 @@ Revoke privileged notification features (locked | popup | read | systemModal). T
 | Flag | Meaning |
 |---|---|
 | `--target <app>` | apps.view: only this target (default: every target) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin dev`
 
@@ -935,6 +979,7 @@ Show an AuraOS system decision: a desktop-wide modal (scope system) that BLOCKS 
 | `--json <payload>` | a full notification input as JSON (the flags above override it); type / scope are forced |
 | `--wait [seconds]` | wait for the answer and print it (default 300 s) |
 | `-o, --output <fmt>` | json: print the raw responses |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin notif`
 
@@ -947,10 +992,15 @@ Stop app system modals from blocking the shell (escape hatch): one by id, or eve
 | Flag | Meaning |
 |---|---|
 | `--app <appId>` | every active system modal of this app |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin release-mounts`
 
 Before this installation is removed (a wipe, an uninstall of AuraOS): detach every cross-app bind under the mount roots and verify none remains. Run it while the shell is up, before its containers and volume are removed; never for a restart (running apps lose their mounts, and the shell makes none again until it restarts). Fails, naming them, when binds survive: do not remove the volume then. It covers only the binds under aura/mounts and the legacy .mnt roots: the host-side check for mounts under the volume before removing it stays authoritative. From the System Terminal it needs the owner's password.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin access-report`
 
@@ -960,6 +1010,7 @@ What the access policy decided, per route and caller. wouldEnforce marks what AU
 |---|---|
 | `--days <n>` | days to show, newest first (1-14) |
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin contract-report`
 
@@ -969,6 +1020,7 @@ The app contract per app: the contract it was built for, what it declares, undec
 |---|---|
 | `--datadir` | also list writes outside dataDir (install folder, container layer, home mount) |
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin audit`
 
@@ -984,6 +1036,7 @@ The audit trail, newest first: who (the owner or the host operator) changed what
 | `--action <names>` | only entries with this action (comma list), searched through the whole trail |
 | `--actor <who>` | only entries of this actor (user:&lt;id&gt;, operator, system), searched through the whole trail |
 | `--before <id>` | older entries: start before this entry id |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin security`
 
@@ -999,10 +1052,15 @@ Also: `admin security options`.
 |---|---|
 | `-o, --output <fmt>` | json for the full records |
 | `--weakened` | only the options weaker than their secure baseline; open-by-decision defaults are listed after them |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin security set <id> <value>`
 
 Set a writable security option, e.g. `set fresh-auth-require-https on`. Needs the owner's password in the desktop, or run it on the host.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin security reset [id]`
 
@@ -1012,6 +1070,7 @@ Reset a security option to its default (removed from the security configuration)
 |---|---|
 | `--all` | every security option back to its default |
 | `--secure` | every security option at its secure (Zero Trust) baseline, open-by-decision ones too |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin security reconfirm`
 
@@ -1020,6 +1079,7 @@ Recovery only: when the security configuration or the Runtime Settings are missi
 | Flag | Meaning |
 |---|---|
 | `--reason <text>` | why (audited with the recovery) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin context-key`
 
@@ -1036,6 +1096,10 @@ Origin (env, file), fingerprint and problem of the Context master key. Never the
 #### `aura admin context-key reinit`
 
 Re-initialize Context with a new key when the old one is lost. Needs the owner's password; the unreadable values are archived under the data volume, never deleted, and have to be set again.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin infra`
 
@@ -1072,6 +1136,7 @@ Apply a config file: validated, stored (the previous kept), rendered, reloaded i
 | Flag | Meaning |
 |---|---|
 | `-f, --file <file>` | the config (YAML) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin infra credential`
 
@@ -1085,10 +1150,15 @@ Set or rotate a credential: --user with the password on stdin, or --key-file for
 |---|---|
 | `--user <user>` | username (Basic auth); the password is read from stdin |
 | `--key-file <file>` | a PEM private key (a client certificate, mTLS) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin infra credential rm <name>`
 
 Remove a credential (builds that need it are refused until it is set again).
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin infra doctor`
 
@@ -1098,6 +1168,7 @@ Check the infrastructure config, its render, certificates, the infra-* security 
 |---|---|
 | `--offline` | skip the network probes (proxy, registries) |
 | `-o, --output <fmt>` | json for the full report |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin homes`
 
@@ -1110,6 +1181,7 @@ Per running instance: the /home/aura it runs with against the Home Resolver's ta
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin homes ownership`
 
@@ -1121,6 +1193,7 @@ The ownership report: --dry-run shows what would be chowned, row by row; --apply
 | `--apply <digest>` | apply the report you reviewed (its digest), journaled; asks for your password |
 | `--revert <journal>` | restore one apply exactly from its journal (the name --apply printed); asks for your password |
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin homes import-report`
 
@@ -1129,6 +1202,7 @@ What each installed app may want from your Private Home (the shared home before 
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin homes import <appId> <paths...>`
 
@@ -1140,6 +1214,7 @@ Copy selected paths (relative to your home, one resource each; never a whole hom
 | `--personal` | confirm: everything in your Private Home is personal; copy these selected items (required with --apply; a fresh login in the app is preferred) |
 | `--user <userId>` | the user whose App Home (a user-scope app); default: you |
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin homes reset <appId>`
 
@@ -1148,6 +1223,7 @@ Delete the app's App Home: it starts empty at the next start. The app must be st
 | Flag | Meaning |
 |---|---|
 | `--user <userId>` | the user whose App Home (a user-scope app); default: you |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin identity`
 
@@ -1160,6 +1236,7 @@ The uid/gid registry and the account invariants (by id only; never a hash or a u
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin user`
 
@@ -1224,6 +1301,7 @@ The read-only dry run: what the migration would move (key families, storage), wh
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin user-id migrate <digest>`
 
@@ -1232,10 +1310,15 @@ Run the report you reviewed (its digest): every app stops, every session is sign
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin user-id rollback <journal>`
 
 Restore every key and directory from before the migration, exactly (until finalize). Asks for your password.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin user-id finalize [journal]`
 
@@ -1245,6 +1328,7 @@ The finalization checks; with --yes delete the parked old keys. This crosses the
 |---|---|
 | `--yes` | finalize when every check holds (crosses the rollback boundary; still asks for your password) |
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin apps`
 
@@ -1257,6 +1341,7 @@ The privilege review: per installation its runAs, app uid, last app start and wh
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin apps execution-seal`
 
@@ -1269,6 +1354,7 @@ Read-only: per installation its execution seal (sealed, unsealed, tampered, repl
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin apps run-as <app> [mode]`
 
@@ -1279,6 +1365,7 @@ Run one installed app as its own app identity (app) or as root (the per-app roll
 | `--apply <digest>` | apply the dry run you reviewed (its digest), journaled; asks for your password |
 | `--recover` | restore an unfinished run-as change exactly from its journal; asks for your password |
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin app`
 
@@ -1291,6 +1378,7 @@ Turn type review on or off for an installation (the System Terminal's type_text 
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin overlay`
 
@@ -1303,6 +1391,7 @@ What the migration would move (read-only), and the digest `apply` takes.
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura admin overlay apply <digest>`
 
@@ -1311,6 +1400,7 @@ Apply the report you reviewed (its digest): writes the overlay, restores the man
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura shell`
 
@@ -1320,6 +1410,10 @@ The AuraOS shell itself (runtime mode).
 
 Show or set how the shell runs: dev (hot reload) or prod (production build). Applies after `aura restart os`.
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 ### `aura mode [mode]`
 
 Show or switch the system mode: developer (AuraOS runs from /workspace, you develop it) or normal. Also: export-patches.
@@ -1328,6 +1422,7 @@ Show or switch the system mode: developer (AuraOS runs from /workspace, you deve
 |---|---|
 | `--convert` | aura mode normal: convert this install to the Normal layout: the clean HEAD becomes the first release and AuraOS restarts from it (asks for your password) |
 | `--move-to-branch` | Switching off with a tree that differs: move everything to a dev/&lt;date&gt; branch, keep a 30-day backup, reset to the release (asks for your password) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura whoami`
 
@@ -1405,6 +1500,7 @@ Validate in a throwaway build, then approve the exact diff (password), then buil
 | Flag | Meaning |
 |---|---|
 | `--now` | activate now even when Terminal sessions end (default: on the next start) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura system reidentify`
 
@@ -1437,7 +1533,7 @@ Ask the owner to type a secret for an app into the AuraOS dialog; prints its han
 | Flag | Meaning |
 |---|---|
 | `--for <app>` | the app that uses it (default: the app this CLI runs in) |
-| `--purpose <text>` | why it is needed, shown to the owner as your words |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 | `--label <text>` | what it is, e.g. "GitHub token" |
 | `--wait <ms>` | give up after this long (default: until the request expires) |
 
@@ -1446,6 +1542,10 @@ Ask the owner to type a secret for an app into the AuraOS dialog; prints its han
 List your secrets: names, the apps using them, last use (never a value)
 
 Also: `secret list`.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura secret rm <name>`
 
@@ -1456,6 +1556,7 @@ Also: `secret revoke`.
 | Flag | Meaning |
 |---|---|
 | `--app <app>` | revoke only this app's handle and read access; the secret stays |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura apikey`
 
@@ -1468,6 +1569,7 @@ Create a key. The secret is shown ONCE. Scopes: send (default), locked, popup.
 | Flag | Meaning |
 |---|---|
 | `-s, --scope <scope...>` | send \| locked \| popup (repeatable) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura apikey ls`
 
@@ -1475,9 +1577,17 @@ List keys (never secrets).
 
 Also: `apikey list`.
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura apikey revoke <id>`
 
 Revoke a key: it gets 401 at once.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura runtime`
 
@@ -1499,9 +1609,17 @@ One runtime: version, ARI, health checks, capabilities, settings (with their sch
 
 Change a runtime's settings: &lt;key&gt;=&lt;value&gt; (validated against its schema).
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura runtime enable <id>`
 
 Enable a runtime.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura runtime disable <id>`
 
@@ -1510,10 +1628,15 @@ Disable a runtime. Apps on it stay installed and fail to start with "runtime dis
 | Flag | Meaning |
 |---|---|
 | `--stop-instances` | Also stop the instances running on it (otherwise refused while any run) |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura runtime default [id]`
 
 Show the default runtime, or set it (it must be enabled).
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura runtime check <id>`
 
@@ -1537,9 +1660,17 @@ List the overrides.
 
 Run one installation on &lt;runtime&gt; (ARI-3): wins over its manifest and the default. Capability-checked now and at every start; settings as &lt;key&gt;=&lt;value&gt;.
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura runtime override rm <app>`
 
 Remove an app's override (app id or installation id): its next start follows its manifest or the default.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura runtime ownership`
 
@@ -1599,30 +1730,55 @@ The open runtime migration decisions: apps that do not start until you decide.
 | `--keep <app>` | Keep the app on a runtime it can run on securely (open apps only); give the runtime as the argument |
 | `--report` | The migration report, read-only: what each installation ran on before the runtime release, what is recorded and what a start does now |
 | `-o, --output <fmt>` | With --report: table \| json |
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura master [cmd...]`
 
 Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or `aura approve` on the host). `exit` ends it.
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura master ls`
 
 The open master sessions.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura master end [instance]`
 
 End the master sessions of a Terminal instance (all without one).
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 ### `aura root [cmd...]`
 
 Deprecated: the same as `aura master`. Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or `aura approve` on the host). `exit` ends it.
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 #### `aura root ls`
 
 The open master sessions.
 
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
 #### `aura root end [instance]`
 
 End the master sessions of a Terminal instance (all without one).
+
+| Flag | Meaning |
+|---|---|
+| `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
 
 ### `aura release`
 

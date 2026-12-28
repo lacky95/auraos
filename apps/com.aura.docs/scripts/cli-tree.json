@@ -98,6 +98,10 @@
         {
           "flags": "--network <mode>",
           "description": "Master only: outbound (default) | none (isolated) | host (refused until secured)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -168,6 +172,10 @@
         {
           "flags": "--no-headers",
           "description": "Omit the table header row"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -185,6 +193,10 @@
         {
           "flags": "-i, --instance <id>",
           "description": "Instance a sidecar belongs to (default: $APP_INSTANCE_ID)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -218,6 +230,10 @@
         {
           "flags": "--rebuild",
           "description": "os: rebuild the AuraOS image from the current checkout first (e.g. after a Dockerfile change)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -286,6 +302,10 @@
         {
           "flags": "--delete-home",
           "description": "apps: also delete their App Homes (default: kept)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -307,6 +327,10 @@
         {
           "flags": "--cwd <path>",
           "description": "sdk: run from this directory"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -417,16 +441,16 @@
           "description": "iface: the tools to ask for (default: all the provider lets apps use)"
         },
         {
-          "flags": "--purpose <text>",
-          "description": "iface: why, shown to the owner as your words"
-        },
-        {
           "flags": "--future",
           "description": "ctx PREFIX_*: also keys created later (default: only the keys matching now, listed in the approval)"
         },
         {
           "flags": "--user <id>",
           "description": "ctx: the user whose instances get the keys (default: the owner)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -456,6 +480,10 @@
         {
           "flags": "--restart",
           "description": "ctx: also restart the running instances that still hold a revoked value (a Terminal restart ends its sessions)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -510,6 +538,10 @@
         {
           "flags": "--patches",
           "description": "Mount the app's patch repository at /mnt/aura/patches/<appId> (writable; Track P)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -550,6 +582,10 @@
         {
           "flags": "--instance <id>",
           "description": "Target instance (default: $APP_INSTANCE_ID)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -577,6 +613,10 @@
         {
           "flags": "--instance <id>",
           "description": "Target instance (default: $APP_INSTANCE_ID)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -672,7 +712,12 @@
       "description": "Install one or more capabilities from the registry into the shared toolchain (the owner approves each).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "cap update",
@@ -692,6 +737,10 @@
         {
           "flags": "-f, --force",
           "description": "Replace the toolchain binary even if it is in use (unlink-then-write; running processes keep the old inode, new launches get the new file)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -713,6 +762,10 @@
         {
           "flags": "--json",
           "description": "Machine-readable output"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -722,7 +775,12 @@
       "description": "Uninstall a capability + remove it from every app manifest that declares it.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "cap grant",
@@ -738,6 +796,10 @@
         {
           "flags": "--template <tpl>",
           "description": "Grant to a services[] template instead: tools of its OS sidecars (capped at the app's tools)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -751,6 +813,10 @@
         {
           "flags": "--template <tpl>",
           "description": "Revoke from a services[] template instead"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -804,6 +870,10 @@
         {
           "flags": "--file <path>",
           "description": "A YAML or JSON file with the whole definition (e.g. source: steps)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -813,7 +883,12 @@
       "description": "Remove a capability definition you added (the owner approves).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "nexus",
@@ -1097,6 +1172,10 @@
         {
           "flags": "--copy [appId]",
           "description": "install an independent copy (new id + new originId, no updates from the source)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1134,6 +1213,10 @@
         {
           "flags": "--copy [appId]",
           "description": "install an independent copy (new id + new originId, no updates from the source)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1388,6 +1471,10 @@
         {
           "flags": "--copy [appId]",
           "description": "install an independent copy (new id + new originId, no updates from the source)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1425,6 +1512,10 @@
         {
           "flags": "--copy [appId]",
           "description": "install an independent copy (new id + new originId, no updates from the source)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1539,6 +1630,10 @@
         {
           "flags": "--non-interactive",
           "description": "Never prompt; require flags + appId"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1612,6 +1707,10 @@
         {
           "flags": "--json",
           "description": "Print the raw endpoint response"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1666,6 +1765,10 @@
         {
           "flags": "--json",
           "description": "Print the raw response"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1699,6 +1802,10 @@
         {
           "flags": "--json",
           "description": "Print the raw response"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1725,6 +1832,10 @@
         {
           "flags": "--close",
           "description": "Close it again: its source becomes read-only"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1879,6 +1990,10 @@
         {
           "flags": "--app <app>",
           "description": "The app (default: from this directory)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1896,6 +2011,10 @@
         {
           "flags": "--no-activate",
           "description": "Only save the series on the new base"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1909,6 +2028,10 @@
         {
           "flags": "--no-restore",
           "description": "Come back with an empty desktop"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -1922,6 +2045,10 @@
         {
           "flags": "--no-restore",
           "description": "Come back with an empty desktop"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2014,7 +2141,12 @@
       "description": "Privileged permissions per app: requested (manifest) vs granted (owner) vs effective.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "admin grant",
@@ -2034,6 +2166,10 @@
         {
           "flags": "--target <app>",
           "description": "apps.view: the app it may read (D104)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2047,6 +2183,10 @@
         {
           "flags": "--target <app>",
           "description": "apps.view: only this target (default: every target)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2104,6 +2244,10 @@
         {
           "flags": "-o, --output <fmt>",
           "description": "json: print the raw responses"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2125,6 +2269,10 @@
         {
           "flags": "--app <appId>",
           "description": "every active system modal of this app"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2134,7 +2282,12 @@
       "description": "Before this installation is removed (a wipe, an uninstall of AuraOS): detach every cross-app bind under the mount roots and verify none remains. Run it while the shell is up, before its containers and volume are removed; never for a restart (running apps lose their mounts, and the shell makes none again until it restarts). Fails, naming them, when binds survive: do not remove the volume then. It covers only the binds under aura/mounts and the legacy .mnt roots: the host-side check for mounts under the volume before removing it stays authoritative. From the System Terminal it needs the owner's password.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "admin access-report",
@@ -2150,6 +2303,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2167,6 +2324,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2208,6 +2369,10 @@
         {
           "flags": "--before <id>",
           "description": "older entries: start before this entry id"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2235,6 +2400,10 @@
         {
           "flags": "--weakened",
           "description": "only the options weaker than their secure baseline (D117.9); open-by-decision defaults are listed after them"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2244,7 +2413,12 @@
       "description": "Set a writable security option, e.g. `set fresh-auth-require-https on`. Needs the owner's password in the desktop, or run it on the host.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "admin security reset",
@@ -2260,6 +2434,10 @@
         {
           "flags": "--secure",
           "description": "every security option at its secure (Zero Trust) baseline, open-by-decision ones too"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2273,6 +2451,10 @@
         {
           "flags": "--reason <text>",
           "description": "why (audited with the recovery)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2303,7 +2485,12 @@
       "description": "Re-initialize Context with a new key when the old one is lost. Needs the owner's password; the unreadable values are archived under the data volume, never deleted, and have to be set again.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "admin infra",
@@ -2362,6 +2549,10 @@
         {
           "flags": "-f, --file <file>",
           "description": "the config (YAML)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2387,6 +2578,10 @@
         {
           "flags": "--key-file <file>",
           "description": "a PEM private key (a client certificate, mTLS)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2396,7 +2591,12 @@
       "description": "Remove a credential (builds that need it are refused until it is set again).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "admin infra doctor",
@@ -2412,6 +2612,10 @@
         {
           "flags": "-o, --output <fmt>",
           "description": "json for the full report"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2433,6 +2637,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2458,6 +2666,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2471,6 +2683,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2496,6 +2712,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2509,6 +2729,10 @@
         {
           "flags": "--user <userId>",
           "description": "the user whose App Home (a user-scope app); default: you"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2530,6 +2754,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2646,6 +2874,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2659,6 +2891,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2668,7 +2904,12 @@
       "description": "Restore every key and directory from before the migration, exactly (until finalize). Asks for your password.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "admin user-id finalize",
@@ -2684,6 +2925,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2705,6 +2950,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2726,6 +2975,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2747,6 +3000,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2768,6 +3025,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2789,6 +3050,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2802,6 +3067,10 @@
         {
           "flags": "-o, --output <format>",
           "description": "json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2819,7 +3088,12 @@
       "description": "Show or set how the shell runs: dev (hot reload) or prod (production build). Applies after `aura restart os`.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "mode",
@@ -2835,6 +3109,10 @@
         {
           "flags": "--move-to-branch",
           "description": "Switching off with a tree that differs: move everything to a dev/<date> branch, keep a 30-day backup, reset to the release (asks for your password)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -2976,6 +3254,10 @@
         {
           "flags": "--now",
           "description": "activate now even when Terminal sessions end (default: on the next start, D35)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -3042,7 +3324,7 @@
         },
         {
           "flags": "--purpose <text>",
-          "description": "why it is needed, shown to the owner as your words"
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         },
         {
           "flags": "--label <text>",
@@ -3062,7 +3344,12 @@
         "list"
       ],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "secret rm",
@@ -3076,6 +3363,10 @@
         {
           "flags": "--app <app>",
           "description": "revoke only this app's handle and read access; the secret stays"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -3097,6 +3388,10 @@
         {
           "flags": "-s, --scope <scope...>",
           "description": "send | locked | popup (repeatable)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -3108,7 +3403,12 @@
         "list"
       ],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "apikey revoke",
@@ -3116,7 +3416,12 @@
       "description": "Revoke a key: it gets 401 at once.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "runtime",
@@ -3153,7 +3458,12 @@
       "description": "Change a runtime's settings: <key>=<value> (validated against its schema).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "runtime enable",
@@ -3161,7 +3471,12 @@
       "description": "Enable a runtime.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "runtime disable",
@@ -3173,6 +3488,10 @@
         {
           "flags": "--stop-instances",
           "description": "Also stop the instances running on it (otherwise refused while any run)"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -3182,7 +3501,12 @@
       "description": "Show the default runtime, or set it (it must be enabled).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "runtime check",
@@ -3227,7 +3551,12 @@
       "description": "Run one installation on <runtime> (ARI-3): wins over its manifest and the default. Capability-checked now and at every start; settings as <key>=<value>.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "runtime override rm",
@@ -3235,7 +3564,12 @@
       "description": "Remove an app's override (app id or installation id): its next start follows its manifest or the default.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "runtime ownership",
@@ -3375,6 +3709,10 @@
         {
           "flags": "-o, --output <fmt>",
           "description": "With --report: table | json"
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -3384,7 +3722,12 @@
       "description": "Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or `aura approve` on the host). `exit` ends it.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "master ls",
@@ -3392,7 +3735,12 @@
       "description": "The open master sessions.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "master end",
@@ -3400,7 +3748,12 @@
       "description": "End the master sessions of a Terminal instance (all without one).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "root",
@@ -3408,7 +3761,12 @@
       "description": "Deprecated: the same as `aura master`. Open a master root session in your own System Terminal: root with Docker's default capabilities, HOME /root on the master operator home, no Private Home, and the Docker socket in that session only. Needs your approval with the password (or `aura approve` on the host). `exit` ends it.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "root ls",
@@ -3416,7 +3774,12 @@
       "description": "The open master sessions.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "root end",
@@ -3424,7 +3787,12 @@
       "description": "End the master sessions of a Terminal instance (all without one).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "release",
@@ -3745,6 +4113,10 @@
         {
           "flags": "--keep-home",
           "description": "Keep its App Homes (the default)."
+        },
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
     },
@@ -3767,7 +4139,7 @@
     {
       "path": "app perm",
       "args": "",
-      "description": "Manage an app's manifest permissions[]. Note most permissions are still auto-granted by the MVP PermissionManager — only those in its ENFORCED set (currently apps.mount, apps.port, sidecars.spawn, sidecars.anyImage, sidecars.privileged, sidecars.mounts, sidecars.tools, sidecars.manageAll, system.notifications, notifications.locked, notifications.popup, notifications.read, notifications.systemModal, notifications.desktopModal, terminal.embed, terminal.sessions.list, terminal.screen.read, terminal.sessions.input, terminal.fs.read, terminal.fs.write, terminal.fs.move, terminal.fs.delete, user.confirm, credentials.request, apps.view, apps.embed) actually deny.",
+      "description": "Manage an app's manifest permissions[]. Note most permissions are still auto-granted by the MVP PermissionManager — only those in its ENFORCED set (currently apps.mount, apps.port, sidecars.spawn, sidecars.anyImage, sidecars.privileged, sidecars.mounts, sidecars.tools, sidecars.manageAll, system.notifications, notifications.locked, notifications.popup, notifications.read, notifications.systemModal, notifications.desktopModal, terminal.embed, terminal.sessions.list, terminal.screen.read, terminal.sessions.input, terminal.fs.read, terminal.fs.write, terminal.fs.move, terminal.fs.delete, user.confirm, credentials.request, apps.view, apps.embed, shell.flight, shell.overlays) actually deny.",
       "aliases": [],
       "hidden": false,
       "options": []
@@ -3788,7 +4160,12 @@
       "description": "Grant permissions. With no arguments, opens an interactive picker: choose an app, then check/uncheck its permissions (unchecking revokes).",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "app perm revoke",
@@ -3796,7 +4173,12 @@
       "description": "Revoke one or more permissions from an app.",
       "aliases": [],
       "hidden": false,
-      "options": []
+      "options": [
+        {
+          "flags": "--purpose <text>",
+          "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
+        }
+      ]
     },
     {
       "path": "inst",
