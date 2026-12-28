@@ -553,9 +553,15 @@ export interface RuntimeMigrationReport {
   checks: RuntimeMigrationCheck[];
   ok: boolean;
   ambiguous: Array<{ ref: string; name: string; kind: RuntimeResourceKind; reason: string; why: string; state?: string; decisions: AmbiguousDecision[] }>;
-  /** What ran before the switch and is not back (absent in reports from before these fields). `undetermined`: maybe only an idle pool member runs. */
-  notRunning?: Array<{ app: string; have: number; want: number }>;
-  undetermined?: Array<{ app: string; have: number; want: number; unsure: number }>;
+  /**
+   * What ran before the switch and is not back, counted at `countedAt` when the report was made (absent in older reports).
+   * `owners`: the users who had an instance and have none now. `undetermined`: something runs, not confirmed as started.
+   */
+  countedAt?: string;
+  notRunning?: Array<{ app: string; have: number; want: number; owners?: string[] }>;
+  undetermined?: Array<{ app: string; have: number; want: number; owners?: string[]; unsure: number }>;
+  /** The old installation left no readable record of its running PRoot apps. */
+  prootUnknown?: boolean;
   notRecreated?: Array<{ id: string; name: string; reason: string }>;
   /** `runtimeOwnershipDigest` of every other field: what the owner's approval binds. */
   reportDigest: string;
