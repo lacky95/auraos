@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   APPROVAL_TTL_MS, FINAL_APPROVAL_STATES, HOLD_TTL_MS, MAX_DENIAL_FEEDBACK,
   type ApprovalCanceller, type ApprovalClaim, type ApprovalDecider, type ApprovalRecord, type ApprovalRefusal,
-  type ApprovalRequest, type ApprovalRequester, type ApprovalState,
+  type ApprovalDisplay, type ApprovalRequest, type ApprovalRequester, type ApprovalState,
 } from './types.js';
 
 // ── payload hash ────────────────────────────────────────────────────────────
@@ -84,9 +84,78 @@ export const sameRequester = (a: ApprovalRequester, b: ApprovalRequester): boole
 
 // ── states ──────────────────────────────────────────────────────────────────
 
+/**
+ * Characters a reader does not see as what they are: controls, bidi controls,
+ * zero width, tags, line separators, spaces other than the plain one. Not
+ * the selector that makes a symbol an emoji.
+ */
+const UNSEEN = /(?![\n\t ])(?!(?<=\p{Extended_Pictographic})\ufe0f)[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+/** `raw` with each of them written out (`\\r`, `<U+202E>`), never removed: the owner must see that it is there. */
+export const shownText = (raw: string): string =>
+  raw.replace(UNSEEN, (c) => (c === '\r' ? '\\r' : `<U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}>`));
+
+/** What the dialog shows, from whatever manifest, series or repository it came. (An `explanation` is cleaned where it is taken.) */
+function shownDisplay(d: ApprovalDisplay): ApprovalDisplay {
+  return {
+    ...d, title: shownText(d.title), details: d.details.map(shownText), requestedBy: shownText(d.requestedBy),
+    ...(d.reason !== undefined ? { reason: shownText(d.reason) } : {}),
+    ...(d.highRisk ? { highRisk: d.highRisk.map((r) => ({ ...r, item: shownText(r.item), why: shownText(r.why) })) } : {}),
+    ...(d.diff !== undefined ? { diff: shownText(d.diff) } : {}),
+    ...(d.choices?.items ? { choices: { ...d.choices, items: d.choices.items.map((x) => ({ ...x, label: shownText(x.label) })) } } : {}),
+  };
+}
+
+/** A patch as an approval shows it: its file, and `change` in place of the diff in `content` when the real one is known. */
+export interface ShownPatch { file: string; content: string; change?: string }
+
+/** The diff an approval shows is clipped to this many characters. */
+export const DIALOG_DIFF_LIMIT = 256 * 1024;
+const MESSAGE_LINES = 40;
+const MESSAGE_CHARS = 4000;
+const LINE_WIDTH = 400;
+
+/**
+ * The diff of an approval: each patch's message (short, every line behind
+ * `# `, so none passes for a part of the diff), then its change. A line too
+ * wide for the box goes on behind `~ `. `notes`: what the facts of the
+ * approval must say about it, when it is not complete.
+ */
+export function approvalDiff(patches: ShownPatch[], where: string): { diff: string; notes: string[] } {
+  const parts = patches.map(({ file, content, change }, i) => {
+    const at = content.startsWith('diff --git ') ? 0 : content.indexOf('\ndiff --git ') + 1 || content.length;
+    const message = shownText(content.slice(0, at)).trimEnd();
+    const short = message.slice(0, MESSAGE_CHARS).split('\n').slice(0, MESSAGE_LINES);
+    const cut = short.join('\n').length < message.length;
+    return [
+      `# Patch ${i + 1} of ${patches.length}: ${shownText(file)}`, ...short.map((l) => `# ${l}`),
+      ...(cut ? [`# (the message is cut here: ${message.length} characters in all)`] : []), '',
+      shownText(change ?? content.slice(at)),
+    ].join('\n').split('\n').map(folded).join('\n');
+  });
+  const diff = parts.join('\n');
+  if (diff.length <= DIALOG_DIFF_LIMIT) return { diff, notes: [] };
+  let end = 0;
+  const first = parts.findIndex((p) => (end += p.length + 1) > DIALOG_DIFF_LIMIT);
+  const missing = first + 1 < parts.length ? `, and patch ${first + 2}${first + 2 < parts.length ? ` to ${parts.length}` : ''} not at all` : '';
+  const note = `NOT COMPLETE: the diff below shows ${DIALOG_DIFF_LIMIT} of ${diff.length} characters: patch ${first + 1} only in part${missing}. ${where}`;
+  return { diff: `${diff.slice(0, DIALOG_DIFF_LIMIT)}\n# ${note}`, notes: [note] };
+}
+
+function folded(line: string): string {
+  if (line.length * 8 <= LINE_WIDTH) return line;
+  let out = '', width = 0;
+  for (const c of line) {
+    width += c === '\t' ? 8 : 1;
+    if (width > LINE_WIDTH) { out += '\n~ '; width = 1; }
+    out += c;
+  }
+  return out;
+}
+
 /** A new pending record. The store supplies the id and the clock. */
 export function newApprovalRecord(request: ApprovalRequest, id: string, now: number): ApprovalRecord {
-  return { id, ...request, class: request.class ?? 'forced', state: 'pending', createdAt: now, expiresAt: now + APPROVAL_TTL_MS };
+  return { id, ...request, display: shownDisplay(request.display), class: request.class ?? 'forced', state: 'pending', createdAt: now, expiresAt: now + APPROVAL_TTL_MS };
 }
 
 /** The state as of `now`: an open record past its deadline reads `expired`. */

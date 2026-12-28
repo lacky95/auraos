@@ -1,8 +1,8 @@
 // A `git` first on PATH that records the environment of every call and can be
 // told to fail for one subcommand, then runs the real git. For the tests of
 // what git gets (patches/gitEnv.ts) and of what happens when it fails.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -103,4 +103,25 @@ export function signHead(repo) {
   const [head, ...body] = run(['cat-file', 'commit', 'HEAD']).split('\n\n');
   const signed = `${head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n bogus\n -----END PGP SIGNATURE-----\n\n${body.join('\n\n')}`;
   run(['update-ref', 'HEAD', run(['hash-object', '-t', 'commit', '-w', '--stdin'], signed).trim()]);
+}
+
+/**
+ * Who writes to `parent` exchanges `<parent>/<name>/d` for a link to a directory elsewhere, as soon as somebody
+ * begins to delete in it. `lost()`: how many files elsewhere are gone. Await it before the removal.
+ */
+export async function exchangeDuringRemoval(parent, name) {
+  const COUNT = 1500;
+  const elsewhere = mkdtempSync(join(tmpdir(), 'aura-elsewhere-'));
+  const doomed = join(parent, name, 'd'), link = join(parent, 'exchanged');
+  for (let i = 0; i < COUNT; i++) {
+    mkdirSync(join(elsewhere, `k${i}`)); writeFileSync(join(elsewhere, `k${i}`, 'f'), '');
+    mkdirSync(join(doomed, `k${i}`), { recursive: true });
+  }
+  symlinkSync(elsewhere, link);
+  // renameat2(RENAME_EXCHANGE).
+  const child = spawn('perl', ['-e', '$|=1; ($a, $b, $n) = @ARGV; print "go"; while (opendir(D, $a)) { $c = () = readdir(D); closedir D; '
+    + `if ($c < ${COUNT + 2}) { syscall($n + 0, -100, $a, -100, $b, 2); last } }`, doomed, link, process.arch === 'arm64' ? '276' : '316'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const done = new Promise((r) => { child.on('exit', r); });
+  await new Promise((r) => { child.stdout.once('data', r); });
+  return { lost: async () => { await done; rmSync(link, { recursive: true, force: true }); return COUNT - readdirSync(elsewhere).filter((k) => existsSync(join(elsewhere, k, 'f'))).length; } };
 }

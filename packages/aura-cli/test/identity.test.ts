@@ -20,6 +20,7 @@ import {
 } from '../src/lib/identity.js';
 import { issueSetupCode, SetupCodeRefused } from '../src/lib/setup-ticket.js';
 import { REIDENTIFY_HOST_HINT, fetchWhoami, localHints, reidentifyLines } from '../src/commands/identity.js';
+import { buildProgram } from '../src/program.js';
 import { notifPermission, printAccessReport } from '../src/commands/admin.js';
 import { eventKey, readAccessReport } from '../../shell/src/lib/access/report.ts';
 import { osAuthHeaders } from '../../app-sdk/src/os-auth.ts';
@@ -331,6 +332,18 @@ test('setup-code: the real path writes one private ticket and opens no connectio
   } finally {
     net.Socket.prototype.connect = connect;
   }
+});
+
+test('setup-code says that it does nothing once there is an owner, and keeps stdout to the code', async () => {
+  const out: string[] = []; const err: string[] = [];
+  const [o, e] = [process.stdout.write, process.stderr.write];
+  process.stdout.write = ((s: string) => { out.push(String(s)); return true; }) as typeof process.stdout.write;
+  process.stderr.write = ((s: string) => { err.push(String(s)); return true; }) as typeof process.stderr.write;
+  try { await buildProgram().parseAsync(['node', 'aura', 'setup-code']); }
+  finally { process.stdout.write = o; process.stderr.write = e; }
+  assert.equal(out.length, 1);
+  assert.match(out[0]!, /^[0-9A-Z]{5}(?:-[0-9A-Z]{5}){3}\n$/);
+  assert.match(err.join(''), /owner already, it does nothing: use `aura user reset-password <username>`/);
 });
 
 test('access-report: prints the shape the real report reader returns', async () => {

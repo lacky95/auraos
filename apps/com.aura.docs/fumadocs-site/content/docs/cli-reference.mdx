@@ -399,7 +399,7 @@ the owner first; the CLI waits for the decision in the desktop. See [Approvals](
 | `aura set theme <name>` | Switch the active theme for a tone slot; updates the shell and apps live. Theme ids from `aura get themes`. | `--tone dark\|light` (default `dark`) |
 | `aura completion bash\|zsh` | Print a completion script: commands, resource types, and live names (apps, instances). | — |
 | `aura api-resources` | All resource types, short names, verbs. | — |
-| `aura setup-code` | Host command: a one-time code for creating the owner account at `/setup` (expires after 10 minutes). Run it as `docker exec -it aura-<scope>-shell aura setup-code`. | — |
+| `aura setup-code` | Host command: a one-time code for creating the owner account at `/setup` (expires after 10 minutes). When there is an owner already, the code does nothing: use `aura user reset-password <username>`. Run it as `docker exec -it aura-<scope>-shell aura setup-code`. | — |
 | `aura user reset-password <username>` | Host command: a one-time code for resetting an account's password at `/setup`. Signs that account out in every browser. | — |
 | `aura admin user add <username>` | Host command: a **member** account with no password yet, and its one-time enrolment code: the member enters it with a new password at `/setup`. There is one owner; `--role owner` is refused. Needs `AURA_ACCESS_ENFORCE=enforce` (members never act in `report` or `off`). A new member holds no app. | — |
 | `aura admin user ls` | Host command: every account by id, username, role, status, uid and app grants. Never a password hash. | `-o json` |

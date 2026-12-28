@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -100,4 +100,22 @@ test('uninstall keeps the data in place and a reinstall picks it up; --purge doe
 
   await w.installer.uninstall(ID, { purge: true });
   assert.equal(existsSync(w.appDir), false, 'purge takes the data too');
+});
+
+test('from another file system: the copy keeps links, modes and owners as they are', async () => {
+  const w = setup();
+  const away = mkdtempSync('/dev/shm/aura-inst-');
+  try {
+    assert.notEqual(statSync(away).dev, statSync(w.root).dev, 'two file systems');
+    const stage = join(away, 'stage');
+    put(join(stage, 'app.manifest.json'), JSON.stringify(manifest('1.0.0')));
+    put(join(stage, 'run.sh'), 'x');
+    chmodSync(join(stage, 'run.sh'), 0o775);
+    symlinkSync('run.sh', join(stage, 'link'));
+    const uid = process.getuid() || 4321;
+    if (process.getuid() === 0) chownSync(join(stage, 'run.sh'), uid, uid);
+    await w.installer.install(stage, manifest('1.0.0'), resolved);
+    const st = statSync(join(w.appDir, 'run.sh'));
+    assert.deepEqual([readlinkSync(join(w.appDir, 'link')), st.mode & 0o7777, st.uid], ['run.sh', 0o775, uid]);
+  } finally { rmSync(away, { recursive: true, force: true }); }
 });

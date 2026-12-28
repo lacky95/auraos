@@ -111,14 +111,15 @@ The agents do the work; a human reviews and keeps the leash.
 ```bash
 git clone https://github.com/lacky95/auraos.git
 cd auraos
-sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
-sh os/install/identity-env.sh .env
+sh os/install/identity-env.sh .env &&
+  sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 docker compose up
 ```
 
-The two `sh` lines run once per checkout. The first records who can reach port 3000
+The two `sh` lines run once per checkout. The first creates this
+installation's identity. The second records who can reach port 3000
 (`127.0.0.1` is this computer only; `0.0.0.0` is every network interface, so other
-devices can open AuraOS, over plain HTTP) and leaves the PRoot runtime off. The second creates this installation's identity.
+devices can open AuraOS, over plain HTTP) and leaves the PRoot runtime off.
 Both go into the checkout's `.env`; without them `docker compose up` stops with a
 message that names what is missing. To change the address later, edit `AURA_BIND` in
 `.env` and run `docker compose up -d`.
@@ -177,6 +178,11 @@ command for the one-time code at its end, and this one works from any folder:
 ```bash
 docker exec -it $(docker ps -q --filter label=aura.kind=shell) aura setup-code
 ```
+
+Use it only when this host has one AuraOS, and it is running. `No such container: aura`
+means that none is running. With more than one, running or stopped, use the
+container's name:
+[Find the AuraOS container](https://docs.aura.lakner.io/docs/troubleshooting/#find-the-auraos-container-on-the-host).
 
 On the desktop, the bell at the bottom right holds a *Welcome to AuraOS*
 checklist with the next steps. Open the launcher with the `⣿` button in the

@@ -104,7 +104,7 @@ test('start binds a workspace into the calling Terminal; a member is refused; sa
   assert.equal(m.targetAppId, core.SYSTEM_WORK_TARGET);
   assert.equal(m.workspace, `aura/workspaces/${core.ownerUserId()}/system/1`);
   const ws = join(data, m.workspace!);
-  writeFileSync(join(ws, 'packages/core/src/probe/probe.ts'), 'export const PROBE = "patched";\n');
+  writeFileSync(join(ws, 'packages/core/src/probe/probe.ts'), 'export const PROBE = "patched";\n// \u202eshown\r\n');
   git(ws, 'commit', '-qam', 'probe: patched');
   const saved = await (await postSystemPatches(req({ action: 'save', message: 'first' }), d)).json();
   assert.equal(saved.ok, true);
@@ -135,6 +135,18 @@ test('activate: only a finished validation of the running release; the approved 
   job('validated', { composition: 'server' });
   assert.equal((await (await postSystemPatches(req({ action: 'activate', job: v.job }), d)).json()).error, 'stale-validation');
   job('validated');
+  // From the Terminal: the dialog shows what the patch holds, the hidden characters too.
+  const asked = deps();
+  let shown: core.ApprovalRecord | null = null;
+  asked.d.owner.approvals = {
+    store: { create: async (r: core.ApprovalRequest) => ({ ok: true, record: shown = core.newApprovalRecord(r, core.newApprovalId(), Date.now()) }) },
+    appName: () => 'Terminal', audit: async () => {}, tickets: { peek: async () => null, claim: async () => null },
+  } as never;
+  assert.equal((await postSystemPatches(req({ action: 'activate', job: v.job }), asked.d)).status, 202);
+  const display = shown!.display as core.ApprovalDisplay;
+  assert.match(display.diff!, /^# Patch 1 of 1: patches\/0001/m);
+  assert.match(display.diff!, /^\+\/\/ <U\+202E>shown\\r$/m);
+  assert.match(display.details[0]!, /^Base release:/);
   const a = await postSystemPatches(req({ action: 'activate', job: v.job }), d);
   assert.equal(a.status, 202);
   const ab = await a.json();

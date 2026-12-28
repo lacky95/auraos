@@ -26,6 +26,7 @@ import {
   applySeries, exportPatches, sha256Hex, gitEnv, gitError, loadSeries, patchBinding, readSeries, safeDirectoryArgs, saveSeries, seriesDigest,
   validatePatch, withGitView, type ApplyResult, type ExportedPatch, type PatchBinding, type Series,
 } from '../patches/index.js';
+import { approvalDiff } from '../approvals/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
 
 export const SYSTEM_STORE_DIR = 'patches/system';
@@ -95,6 +96,12 @@ export function seriesDiff(dataDir: string, rev = 'HEAD'): string {
   const loaded = loadSeries(storeDir(dataDir), full);
   if (!loaded) return '';
   return loaded.patches.filter((p) => p.enabled).map((p) => p.content).join('\n');
+}
+
+/** The same for the approval's dialog, and what its facts must say about it. */
+export function seriesApprovalDiff(dataDir: string, rev: string): { diff: string; notes: string[] } {
+  const loaded = loadSeries(storeDir(dataDir), resolveRev(dataDir, rev));
+  return approvalDiff(loaded?.patches.filter((p) => p.enabled) ?? [], `The whole series: aura system patch diff ${rev.slice(0, 12)}.`);
 }
 
 /** Revisions, newest first: the registry (git history). */
@@ -359,8 +366,8 @@ export function approvalDetails(b: SystemPatchBinding, view: SeriesView): string
   return [
     `Base release: ${b.version ?? 'main'} (${b.commit.slice(0, 12)})`,
     `Series revision: ${b.series.seriesRev.slice(0, 12)}, digest ${b.series.seriesDigest.slice(0, 12)}`,
-    ...enabled.map((p, i) => `Patch ${i + 1}: ${p.subject} (${p.file})${p.flags.length ? ` [${p.flags.join('; ')}]` : ''}`),
-    ...view.patches.filter((p) => !p.enabled).map((p) => `Disabled: ${p.subject} (${p.file})`),
+    ...enabled.map((p, i) => `Patch ${i + 1}: ${p.subject.slice(0, 200)} (${p.file})${p.flags.length ? ` [${p.flags.join('; ')}]` : ''}`),
+    ...view.patches.filter((p) => !p.enabled).map((p) => `Disabled: ${p.subject.slice(0, 200)} (${p.file})`),
     `Components: ${b.components.map((c) => `${c.component}${c.modules?.length ? ` (${c.modules.join(', ')})` : ''}${c.deployed === false ? ' (not deployed in this composition)' : ''}`).join(', ') || 'none'}`,
     b.rebuildsImage
       ? `Images: REBUILT from the patched ${b.imageFiles.join(', ') || 'Dockerfile'} after this approval; base images pinned: ${Object.entries(b.buildInputs.from).map(([r, d]) => `${r.split('@')[0]}@${(d ?? '').slice(0, 19)}`).join(', ')}`

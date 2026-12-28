@@ -33,6 +33,7 @@ import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './PublishFiles.js';
+import { removeTree } from '../identity/index.js';
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
 import { assertGitUrl, GIT_PROTOCOLS, gitEnv, withAuthorGit, type AuthorRepo } from '../patches/index.js';
@@ -348,7 +349,7 @@ async function fetchElsewhere(place: FetchPlace, appDir: string, gitDir: string,
   const dir = join(appDir, APP_FETCH_DIR);
   const bundle = join(dirname(gitDir), APP_FETCH_BUNDLE);
   try {
-    rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
     await place.run(['init', '-q', '--bare', APP_FETCH_DIR], gitDir);
     await place.run(['-C', APP_FETCH_DIR, 'fetch', '-q', '--tags', '--', url, '+refs/heads/*:refs/remotes/origin/*'], gitDir);
     await place.run(['-C', APP_FETCH_DIR, 'bundle', 'create', APP_FETCH_BUNDLE, '--remotes', '--tags'], gitDir);
@@ -360,7 +361,7 @@ async function fetchElsewhere(place: FetchPlace, appDir: string, gitDir: string,
     await pipeline(from, createWriteStream(bundle));
     await shellFetchPlace().run(['fetch', '-q', '--no-tags', '--', bundle, '+refs/remotes/origin/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*'], gitDir);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
     rmSync(bundle, { force: true });
   }
 }

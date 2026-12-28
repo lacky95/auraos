@@ -1,10 +1,13 @@
 /**
  * Local fetcher — handles `aura nexus install <path>` for filesystem paths.
- * Just an `rsync -a` (cp -r fallback) into the staging dir; no network.
+ * Just an `rsync -a` into the staging dir; no network. The shell image has no
+ * rsync, so node's copy is what runs there: a file keeps its owner,
+ * a directory is the shell's, and a fifo or device ends the install (rsync
+ * keeps the owner of both and copies the fifo).
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, existsSync, cpSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdirSync, existsSync, cpSync, lstatSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 
 export async function fetchLocal(sourcePath: string, stagingDir: string): Promise<void> {
   const abs = resolve(sourcePath);
@@ -30,7 +33,14 @@ export async function fetchLocal(sourcePath: string, stagingDir: string): Promis
       verbatimSymlinks: true,
       // Whole path segments only: `\.astro$` alone also dropped every
       // `*.astro` source file when rsync is missing.
-      filter: (src) => !/(^|\/)(node_modules|\.next|dist|\.astro|\.turbo|\.cache)$/.test(src),
+      filter: (src) => {
+        if (/(^|\/)(node_modules|\.next|dist|\.astro|\.turbo|\.cache)$/.test(src)) return false;
+        const st = lstatSync(src);
+        // A socket is no content (git's fsmonitor has one); a fifo or device cannot be copied.
+        if (st.isSocket()) return false;
+        if (!st.isFile() && !st.isDirectory() && !st.isSymbolicLink()) throw new Error(`[NexusLocalFetcher] ${relative(abs, src)} is a fifo or a device: an app has only files, directories and links`);
+        return true;
+      },
     });
   }
 }

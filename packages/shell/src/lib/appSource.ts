@@ -19,7 +19,7 @@
  * guardrail for agents, not a boundary, until Phase 5 (D30). The API itself
  * respects it.
  */
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import * as core from '@aura/core';
 import type {
@@ -415,7 +415,7 @@ export async function cleanWorkspaces(request: Request, instanceId: string | und
       const r = deps.mounts.removeWorkspace(subpath);
       detached += r.detached;
       if (r.failed) throw new Error(`${r.failed} bind(s) of it could not be detached; it is kept`);
-      rmSync(join(deps.dataDir, subpath), { recursive: true, force: true });
+      core.removeTree(join(deps.dataDir, subpath));
       deleted.push(n);
     } catch (err) {
       return json({ error: 'clean-failed', message: `workspace ${n}: ${(err as Error).message}`, deleted, detached }, 409);
@@ -520,9 +520,11 @@ export async function activatePrepared(request: Request, appId: string | undefin
     catch (err) { return json({ error: 'invalid-workspace', message: (err as Error).message }, 400); }
     if (!existsSync(tree)) return json({ error: 'no-workspace', message: `workspace ${String(n)} of ${app.id} does not exist` }, 404);
     // Q23: what the tree was built from, read from the patch repository and checked against the tree.
+    const upstream = upstreamOf(deps, app);
     const s = preparedSeries({
       dataDir: deps.dataDir, installationId: key, rev: body['rev'], appId: app.id, scope, tree,
-      upstreamCommit: upstreamOf(deps, app)?.commit ?? null,
+      // Built from uncommitted changes: the commit is not what is installed.
+      upstreamCommit: upstream?.dirty ? null : upstream?.commit ?? null,
     });
     if (isSeriesError(s)) return json({ error: s.error, message: s.message }, s.status);
     series = s;

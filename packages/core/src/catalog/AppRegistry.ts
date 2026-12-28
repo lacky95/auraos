@@ -243,6 +243,8 @@ export class AppRegistry {
    * like an invalid manifest, never loaded without the owner's revokes.
    */
   private parseManifest(manifestPath: string, scopeId: string): AppManifest {
+    // An app can make it a fifo, which would hang the shell.
+    if (!statSync(manifestPath).isFile()) throw new Error('app.manifest.json is not a file');
     const raw = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
     const dir = this.opts.overlayAppsDir;
     const id = raw['id'];

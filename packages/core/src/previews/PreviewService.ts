@@ -5,8 +5,9 @@
  * facade delegates to it. It reaches the instance table, the activities and
  * the catalog only through `PreviewPorts`, read at call time.
  */
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { removeTree } from '../identity/index.js';
 import type { AppInstance } from '../types/instance.js';
 import type { PreviewPorts, PreviewService, PreviewStart } from './types.js';
 import { PREVIEW_IDLE_MS } from './preview.js';
@@ -49,7 +50,7 @@ class Previews implements PreviewService {
     if (lifecycle.getInstance(instanceId)) lifecycle.forceKill(instanceId);
     if (appData) {
       const dataDir = join(appData, instanceId);
-      rmSync(dataDir, { recursive: true, force: true });
+      removeTree(dataDir);
     }
   }
 

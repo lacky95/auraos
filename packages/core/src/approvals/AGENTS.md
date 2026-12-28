@@ -19,6 +19,7 @@ Sector rules: `packages/core/AGENTS.md`. The approval state machine and its stor
 
 - Single use: a consumed approval never passes again (`approvals.test.mjs`, `approval-store.test.mjs`).
 - A changed payload needs a new approval (`approvals.test.mjs`; for patches `phase7-patches.test.mjs` "binding", shell `app-source.test.ts` "Q23 binding").
+- What the dialog shows is what is there: a new record writes out every invisible, bidi and control character of its display (`shownText`), and `approvalDiff` keeps a patch message from passing for a diff or pushing the change away (`approvals.test.mjs`, shell `app-source.test.ts`).
 - A missing client never auto-approves; pending approvals expire (`approvals.test.mjs`).
 - Only a signed-in user on the shell or the host operator decides (D18, D45).
 

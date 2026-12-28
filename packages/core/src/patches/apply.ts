@@ -2,14 +2,16 @@
  * Applying patches in order with `git am --3way` (Phase 7b). PORTABLE (see
  * `seriesFile.ts`): node builtins and types only, so the kernel
  * (`series.ts` `applySeries`) and the release builder's series step
- * (`os/release/series-slot.mjs`) run the same code. It validates nothing:
- * the callers run `validatePatch` on every enabled patch first.
+ * (`os/release/series-slot.mjs`) run the same code. It validates nothing
+ * itself: the callers run `validatePatch` on every enabled patch first and
+ * pass `check` for what the patch then really changed.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { ApplyResult, SeriesPatch } from './types.js';
+import type { ChangedFile } from './validate.js';
 
 export interface AmOptions {
   /** Leave the work tree mid-`git am` at a conflict, for repair. */
@@ -18,6 +20,19 @@ export interface AmOptions {
   gitArgs?: string[];
   env?: NodeJS.ProcessEnv;
   timeout?: number;
+  /** Why what a patch changed is refused (validate.ts `refusedChanges`), or null. The patch is then backed out. */
+  check?: (content: string, changes: ChangedFile[]) => string | null;
+}
+
+/** What `to` changed since `from`, by git's own list. `run`: git in that repository. */
+export function changedFiles(run: (args: string[]) => string, from: string, to: string): ChangedFile[] {
+  const out: ChangedFile[] = [];
+  const raw = run(['diff-tree', '-r', '-z', '--raw', '--no-renames', '--no-abbrev', from, to]).split('\0');
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const [, mode = '', , id = ''] = raw[i]!.split(' ');
+    out.push({ path: raw[i + 1]!, mode, ...(mode === '120000' ? { link: run(['cat-file', 'blob', id]) } : {}) });
+  }
+  return out;
 }
 
 const BASE_ENV = (): NodeJS.ProcessEnv => ({ ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
@@ -55,6 +70,12 @@ export function amApply(workTree: string, patches: Array<SeriesPatch & { content
         if (!opts.keepConflict) tryRun([...id, 'am', '--abort']);
         const { content: _c, ...meta } = p;
         return { ok: false, applied: n, failed: { ...meta, index }, conflicts, message, inProgress: !!opts.keepConflict };
+      }
+      const refused = opts.check?.(p.content, changedFiles(run, 'HEAD~1', 'HEAD'));
+      if (refused) {
+        run(['reset', '-q', '--hard', 'HEAD~1']);
+        const { content: _c, ...meta } = p;
+        return { ok: false, applied: n, failed: { ...meta, index }, conflicts: [], message: refused, inProgress: false };
       }
     }
     return { ok: true, applied: active.length, head: run(['rev-parse', 'HEAD']).trim() };

@@ -77,18 +77,19 @@ Podman's Docker emulation (`podman-docker`) is not supported.
 ```bash
 git clone https://github.com/lacky95/auraos.git
 cd auraos
-sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
-sh os/install/identity-env.sh .env
+sh os/install/identity-env.sh .env &&
+  sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 docker compose up
 ```
 
-The two `sh` lines run once per checkout. The first records who can reach port 3000
+The two `sh` lines run once per checkout. The first creates this
+installation's identity. The second records who can reach port 3000
 (`127.0.0.1` is this computer only; `0.0.0.0` is every network interface, so other
-devices can open AuraOS, over plain HTTP) and leaves the PRoot runtime off. The second creates this installation's identity.
+devices can open AuraOS, over plain HTTP) and leaves the PRoot runtime off.
 Both go into the checkout's `.env`; without them `docker compose up` stops with a
 message that names what is missing.
 
-To change the address later, don't run the first line again: it refuses to
+To change the address later, don't run the second line again: it refuses to
 overwrite a recorded value. Edit `AURA_BIND` in `.env`, then run
 `docker compose up -d`.
 
@@ -112,6 +113,37 @@ Enter the code with a username and a password: that is the owner account, and
 the installation is complete (details [below](#create-the-owner-account)). From another
 device (only with `--bind 0.0.0.0`), use the host's nip.io address, e.g. `http://10-0-0-2.nip.io:3000`
 for `10.0.0.2`, or your own domain: see [Reaching AuraOS](/docs/reaching-auraos).
+
+### Stop AuraOS
+
+`docker compose stop` and `docker compose down` stop only the shell, the
+container that serves the desktop. Your apps, their sidecars and the Terminal
+sessions keep running, and `down` reports the network as still in use. To stop
+everything, stop the shell first (it would start its apps again), then the
+other containers of this installation. Don't do this while an update runs: its
+containers carry the same label. In a checkout, in the `auraos` folder:
+
+```bash
+docker compose down
+docker stop $(docker ps -q --filter "label=aura.system-id=$(sed -n 's/^AURA_SYSTEM_ID=//p' .env)")
+```
+
+An installation made with `install.sh` in Normal Mode has no checkout and no
+`.env`. Read the id from the shell container instead
+([find its name](/docs/troubleshooting#find-the-auraos-container-on-the-host)):
+
+```bash
+id=$(docker inspect -f '{{index .Config.Labels "aura.system-id"}}' aura-<scope>-shell)
+docker stop aura-<scope>-shell
+docker stop $(docker ps -q --filter "label=aura.system-id=$id")
+```
+
+If the last command answers `requires at least 1 argument` and none before it
+failed, nothing else was running.
+
+Your account, apps and data stay in Docker volumes. `docker compose up` (Normal
+Mode: `docker start aura-<scope>-shell`) starts AuraOS again, as after a restart
+of the machine: running Terminal sessions are lost ([Restarts](/docs/restarts)).
 
 ## First boot
 
