@@ -68,6 +68,12 @@ for (const paste of [false, true]) {
   });
 }
 
+test('an emoji across the chunk boundary arrives whole', { skip }, async () => {
+  for (const text of [`${'x'.repeat(4095)}\u{1F600}b`, '\u{1F600}'.repeat(5000), `x${'\u{1F600}'.repeat(5000)};`]) {
+    assert.equal(await arrives(() => inputLocal(ID, { text })), text);
+  }
+});
+
 test('keys and the review dialog: a ; arrives too', { skip }, async () => {
   assert.equal(await arrives(() => inputLocal(ID, { text: 'a;', keys: ['Alt+;', 'x', 'Enter'] })), 'a;\x1b;x\r');
   assert.equal(await arrives(async () => {
