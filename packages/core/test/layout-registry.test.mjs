@@ -11,9 +11,9 @@ import {
   layoutRegistry,
 } from '../dist/layout/LayoutStrategyRegistry.js';
 
-test('singleton seeds tiling, fullscreen, stack', () => {
+test('singleton seeds tiling, fullscreen, stack, rows', () => {
   const ids = layoutRegistry.list().map((m) => m.id).sort();
-  assert.deepEqual(ids, ['fullscreen', 'stack', 'tiling']);
+  assert.deepEqual(ids, ['fullscreen', 'rows', 'stack', 'tiling']);
 });
 
 test('get returns the matching meta, undefined for unknown', () => {
