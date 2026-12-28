@@ -41,6 +41,8 @@ function putRelease(data, id, apps = {}) {
  * whatever release the pointer names (status.json), and a release listed in
  * FAIL_RELEASE writes a marker key and fails its boot.
  */
+const UPDATER_CT = 'a1'.repeat(32);
+const LEFT_CT = 'b2'.repeat(32);
 function stubs(dir, data) {
   mkdirSync(dir, { recursive: true });
   const put = (name, body) => { writeFileSync(join(dir, name), `#!/usr/bin/env bash\n${body}\n`); chmodSync(join(dir, name), 0o755); };
@@ -65,8 +67,11 @@ case "$*" in
   *"exec aura-shell aura admin security"*) if [ -n "\${STUB_ACCESS:-}" ]; then printf %s "$STUB_ACCESS"; else printf %s '[{"id":"access-enforce","value":"enforce","effectiveSource":"default"}]'; fi ;;
   *"inspect -f {{.State.Running}}"*) [ "$(cat $STATE 2>/dev/null)" = stopped ] && echo false || echo true ;;
   *"inspect -f {{.Config.Image}}"*)  echo aura-shell:same ;;
-  "ps -q") if [ -n "\${STUB_PS_DENIED:-}" ]; then echo "permission denied while trying to connect to the Docker daemon socket (avc: denied)" >&2; exit 1; fi
-    [ -z "\${STUB_LEFT:-}" ] || echo c1 ;;
+  "ps -q"|"ps -q --no-trunc") if [ -n "\${STUB_PS_DENIED:-}" ]; then echo "permission denied while trying to connect to the Docker daemon socket (avc: denied)" >&2; exit 1; fi
+    [ -z "\${STUB_WS:-}" ] || echo ${UPDATER_CT}; [ -z "\${STUB_LEFT:-}" ] || echo ${LEFT_CT} ;;
+  "inspect -f {{.Id}} {{.Name}} aura-updater-${JOB}") echo "${UPDATER_CT} /aura-updater-${JOB}" ;;
+  # The updater of this very job, as launched (SelfUpdater launch): it binds the checkout at its host path.
+  *"inspect -f {{.Name}}"*" ${UPDATER_CT}") echo "/aura-updater-${JOB} bind:/var/run/docker.sock:/var/run/docker.sock:true bind:$STUB_WS:$STUB_WS:true volume:/v/_data:/data:true " ;;
   *"inspect -f {{.Name}}"*) [ -z "\${STUB_LEFT:-}" ] || printf '%s\\n' "$STUB_LEFT" ;;
   stop*)  echo stopped > $STATE ;;
   start*) ${dir}/boot ;;
@@ -123,7 +128,7 @@ function run(data, { mode = 'release', from = AID, to = BID, restoreSnapshot = n
   const bin = stubs(join(work, 'bin'), data);
   let status = 0;
   try {
-    execFileSync('bash', [file], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}` } });
+    execFileSync('bash', [file], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: { ...process.env, ...(mode === 'to-normal' && extra.workDir ? { STUB_WS: extra.workDir } : {}), ...env, PATH: `${bin}:${process.env.PATH}` } });
   } catch (e) { status = e.status ?? 1; }
   const job = JSON.parse(readFileSync(jobFile, 'utf8'));
   const logOf = (n) => (existsSync(join(bin, n)) ? readFileSync(join(bin, n), 'utf8') : '');
@@ -319,14 +324,25 @@ function toNormal(env = {}, more = {}) {
   return { data, ws, r: run(data, { mode: 'to-normal', from: 'developer', to: '', env: { FIRST_ID: CID, ...env }, extra: { workDir: ws, headCommit: 'h'.repeat(40), ...more } }) };
 }
 
-test('D80 to-normal: the mounts step is done only when the kernel says safe and no container binds the checkout', () => {
+test('D80 to-normal: the mounts step is done only when the kernel says safe and no container but this job\'s own updater binds the checkout', () => {
   const { r, ws } = toNormal();
   assert.equal(r.status, 0, r.log);
   assert.equal(r.step('mounts').status, 'done');
   assert.match(r.step('mounts').detail, /^safe restarted 1, stopped 0/);
   assert.match(r.step('mounts').detail, new RegExp(`no container binds ${ws}`));
-  assert.match(r.dockerLog, /^ps -q$/m, 'the containers themselves are inspected');
+  assert.match(r.dockerLog, /^ps -q --no-trunc$/m, 'the containers themselves are inspected');
 });
+
+// Real run 20261228-195454-vm5: every conversion rolled back, because the updater counted itself.
+for (const [what, name] of [['an earlier job\'s updater', '/aura-updater-2026-11-26T09-00-00-000Z'], ['a container whose name only begins like this updater\'s', `/aura-updater-${JOB}-2`], ['an app', '/aura-p-com.aura.counter-2']]) {
+  test(`D80 to-normal: beside this job's own updater, ${what} that binds the checkout still fails the switch, and only it is named`, () => {
+    const ws = checkout();
+    const { r } = toNormal({ STUB_LEFT: `${name} bind:${ws}:${ws}:true ` }, { workDir: ws });
+    assert.equal(r.status, 1);
+    assert.equal(r.job.phase, 'rolled-back', r.log);
+    assert.equal(r.step('mounts').detail, `still binding the checkout: ${name} `);
+  });
+}
 
 for (const [state, why] of [['unsafe', /mode-switch|not complete/], ['incomplete', /not complete/], ['unknown', /unknown|not complete/], ['absent', /reported no Developer-layout check/]]) {
   test(`D80 to-normal: a kernel report "${state}" is no success: rolled back to the Developer layout with its data`, () => {

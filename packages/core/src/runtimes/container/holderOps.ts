@@ -12,23 +12,32 @@ import { dirname } from 'node:path';
  *
  * Contract (every function): arguments only, never the caller's variables; exit status is the engine's. They run
  * under the caller's `set -uo pipefail` (the updater scripts): no match and a vanished container are not failures.
- *   rt_containers_binding <hostPath>        names (one line, space separated) of the RUNNING containers that bind
+ *   rt_container_id <name>                  the full id of the container with exactly this name; exit 1 for none.
+ *   rt_containers_binding <hostPath> [<id>] names (one line, space separated) of the RUNNING containers that bind
  *                                           <hostPath> or anything below it, read-only or writable (D80 Option A:
  *                                           no container may keep the Developer checkout after a switch to Normal).
  *                                           Read on the containers themselves, never on the kernel's word.
  *                                           Fails closed: exit 1 when the engine refuses the listing (socket or
  *                                           SELinux denial), never an empty "nothing binds it". A container that
  *                                           goes away between the listing and its inspect binds nothing.
+ *                                           <id>: the one container left out, by its full id (the updater that
+ *                                           asks: it works from the checkout and ends with its job). Anything
+ *                                           else, a name or a short id too, leaves nothing out.
  *   rt_compose_up_no_build <dir> <project> <service> [compose file args...]
  *                                           (re)starts <service> of the compose project from <dir>, its host path,
  *                                           without a build (the Developer layout's recovery start, D80).
  */
 export function containerHolderShellOps(): string {
   return `# ── container runtime: holder operations (core/src/runtimes/container/holderOps.ts) ──
+rt_container_id() {
+  local id name
+  read -r id name < <(docker inspect -f '{{.Id}} {{.Name}}' "$1" 2>/dev/null) && [ "$name" = "/$1" ] && printf '%s' "$id"
+}
 rt_containers_binding() {
-  local path="$1" ids c
-  ids=$(docker ps -q) || return 1
+  local path="$1" own="\${2:-}" ids c
+  ids=$(docker ps -q --no-trunc) || return 1
   for c in $ids; do
+    [ "$c" = "$own" ] && continue
     docker inspect -f '{{.Name}} {{range .Mounts}}{{.Type}}:{{.Source}}:{{.Destination}}:{{.RW}} {{end}}' "$c" 2>/dev/null || true
   done | { grep -F -e " bind:$path/" -e " bind:$path:" || true; } | awk '{print $1}' | tr '\\n' ' '
 }

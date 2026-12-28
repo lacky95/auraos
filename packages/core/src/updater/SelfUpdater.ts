@@ -417,6 +417,8 @@ function olderCodeRefusal(ws: string, running: CodeIdentity): string | null {
 const infraNotNeeded = (dataDir: string): boolean => { try { return buildsWithoutInfra(dataDir); } catch { return false; } };
 
 const UPDATER_NAME = 'aura-updater';
+/** The container of an update job: launched under this name, and the name its own program finds itself by. */
+const updaterName = (jobId: string) => `${UPDATER_NAME}-${jobId}`;
 /** A docker container name the scripts may embed (the shell's own, from docker inspect). */
 const SHELL_CONTAINER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 /** The scripts' docker handle of the shell: the probed name, the legacy `aura-shell` when none is given; never an unchecked string. */
@@ -606,7 +608,7 @@ export class SelfUpdater {
     const startedMs = Date.parse(job.startedAt);
     if (Number.isFinite(startedMs) && Date.now() - startedMs < 90_000) return job;
     try {
-      const out = execFileSync('docker', ['inspect', '-f', '{{.State.Running}}', `${UPDATER_NAME}-${job.id}`],
+      const out = execFileSync('docker', ['inspect', '-f', '{{.State.Running}}', updaterName(job.id)],
         { stdio: ['ignore', 'pipe', 'ignore'], timeout: 8_000, encoding: 'utf-8' }).trim();
       if (out === 'true') return job;   // still working
     } catch { /* container gone → fall through and close the job out */ }
@@ -897,8 +899,8 @@ export class SelfUpdater {
     });
     let launched: { ok: true } | { ok: false; reason: string };
     try {
-      if (infra) holdInfraRun(infra.dir, `${UPDATER_NAME}-${id}`);
-      launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+      if (infra) holdInfraRun(infra.dir, updaterName(id));
+      launched = this.launch(updaterName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
     } catch (err) {
       // e.g. the updater's name-resolution share refused, as in startBuild: a refusal, not a crash.
       launched = { ok: false, reason: `could not start the updater: ${(err as Error).message}` };
@@ -967,7 +969,7 @@ export class SelfUpdater {
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container,
       confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
     });
-    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    const launched = this.launch(updaterName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
     return launched.ok ? { ok: true, job } : launched;
   }
 
@@ -1014,7 +1016,7 @@ export class SelfUpdater {
       sourceUrl: this.remoteInfo('main')?.fetchUrl ?? '',
       ...(opts.infra ? { infra: opts.infra } : {}),
     });
-    const launched = this.launch(`${UPDATER_NAME}-${id}`, probed, script, { kind: 'updater', logical: `update/${id}` });
+    const launched = this.launch(updaterName(id), probed, script, { kind: 'updater', logical: `update/${id}` });
     return launched.ok ? { ok: true, job } : launched;
   }
 
@@ -1914,6 +1916,7 @@ set -uo pipefail
 JOB=${JSON.stringify(o.jobFile)}
 LOGFILE=${JSON.stringify(o.logFile)}
 ID=${JSON.stringify(o.jobId)}
+OWN_CT=${JSON.stringify(updaterName(o.jobId))}
 MODE=${JSON.stringify(o.mode)}
 DATA=${JSON.stringify(data)}
 FROM=${JSON.stringify(o.from)}
@@ -2040,7 +2043,9 @@ wait_healthy() {
 # The kernel restarted every survivor that kept a Developer-layout mount (status.json.developerSurvivors must be
 # safe), and no running container binds the host checkout ($WS), read-only or writable: checked here on the
 # containers themselves, never on the kernel's word alone. Skipped once the pointer is set aside (the fallback
-# to the Developer layout, which binds the checkout by design).
+# to the Developer layout, which binds the checkout by design). This job's own container binds it too: the
+# trusted side of a to-normal job is the checkout (activate.mjs, the lock holder, the way back), until the job ends
+# and the container goes with it (--rm). It is left out by its exact id; every other container counts.
 mounts_gate() {
   [ "$MODE" = "to-normal" ] && [ -f "$DATA/aura/release/pointer.json" ] || return 0
   local dev left
@@ -2049,7 +2054,7 @@ mounts_gate() {
     "safe "*) ;;
     *) step mounts failed "$dev"; HEALTH_REASON="Developer mounts left (kernel: $dev)"; return 1 ;;
   esac
-  if ! left=$(rt_containers_binding "$WS" 2>>"$LOGFILE"); then
+  if ! left=$(rt_containers_binding "$WS" "$(rt_container_id "$OWN_CT")" 2>>"$LOGFILE"); then
     step mounts failed "the container runtime could not list the running containers"
     HEALTH_REASON="Developer mounts unverified: the running containers could not be listed (container runtime refused; see the job log)"
     return 1
