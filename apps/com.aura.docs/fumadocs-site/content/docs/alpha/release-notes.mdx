@@ -84,6 +84,10 @@ What changes at the first start:
   [back to Developer Mode](/docs/developer-mode#back-to-developer-mode-after-converting),
   a second conversion is refused. AuraOS then stays on the checkout and updates in
   Settings → About.
+- **On a source checkout with Developer Mode off, Docs may not start after you
+  update the checkout.** Docs can't rebuild itself there, because the system code
+  is read-only. Turn Developer Mode on, wait until Docs opens again, then turn it
+  off. Installed releases are not affected.
 - **Failed switches leave files behind in Developer Mode.** A release that was
   built but never started stays on disk. The first update after a successful
   switch removes it; if no switch ever succeeds, you have to remove it by hand.
