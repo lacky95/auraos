@@ -546,9 +546,40 @@ test('GC: an app whose working directory lies in its release keeps it (a removed
   assert.equal(out.trim(), 'ok');
 });
 
+test('GC without a pointer that names releases on disk removes no release, image or snapshot, and says so; a fresh installation says nothing', async () => {
+  const s = gcSetup('cur-1', 'old-1', 'prev-1');
+  fakeSnapshot(s.L, 'prev-1-1', { fromRelease: 'prev-1', toRelease: 'cur-1' });
+  fakeSnapshot(s.L, 'old-1-1', { fromRelease: 'old-1', toRelease: 'prev-1' });
+  const good = readFileSync(s.L.pointer, 'utf8');
+  for (const [pointer, why] of [
+    [null, /pointer\.json is missing/], ['{"v":1,"curr', /pointer\.json is not readable/], ['{"v":1}', /pointer\.json is not readable/],
+    [JSON.stringify({ v: 1, current: 'gone-1', previous: 'prev-1' }), /pointer\.json names gone-1, which is not on disk/],
+    [JSON.stringify({ v: 1, current: 'cur-1', previous: 'gone-2' }), /pointer\.json names gone-2, which is not on disk/],
+  ]) {
+    s.log.length = 0;
+    if (pointer === null) rmSync(s.L.pointer); else writeFileSync(s.L.pointer, pointer);
+    const g = await s.gc({ keep: ['old-1'] });
+    assert.deepEqual([g.removed, g.images, g.snapshots.removed], [[], [], []], String(pointer));
+    assert.deepEqual([s.onDisk(), readdirSync(s.L.snapshots).sort()], [['cur-1', 'old-1', 'prev-1'], ['old-1-1', 'prev-1-1']], String(pointer));
+    assert.match(g.summary, why);
+    assert.match(g.summary, /so no release and no snapshot was removed/);
+    assert.ok(s.log.some((l) => why.test(l)));
+  }
+  writeFileSync(s.L.pointer, good);
+  const g = await s.gc();
+  assert.deepEqual([g.removed, g.snapshots.removed], [['old-1'], ['old-1-1']], 'the next GC with a good pointer');
+  const fresh = gcSetup('new-1');
+  rmSync(fresh.L.pointer);
+  assert.equal((await fresh.gc({ keep: ['new-1'] })).summary, 'nothing to remove');
+  assert.deepEqual(fresh.log, []);
+});
+
 test('gc CLI --held-by: runs under the caller\'s activation lock (stream U\'s switch job) and leaves it held; refused when that job does not hold it', () => {
   const s = setup();
   fakeRelease(s.L, 'old-1');
+  fakeRelease(s.L, 'cur-1');
+  mkdirSync(dirname(s.L.pointer), { recursive: true });
+  writeFileSync(s.L.pointer, JSON.stringify({ v: 1, current: 'cur-1', previous: null }));
   const cli = (...args) => spawnSync(process.execPath, [join(ROOT, 'os/release/builder.mjs'), 'gc', '--data-root', s.data, ...args],
     { env: { ...process.env, ...s.fake.env }, encoding: 'utf8' });
   let r = cli('--held-by', '2026-02-02T00-00-00-000Z', '--prune-store', 'never');

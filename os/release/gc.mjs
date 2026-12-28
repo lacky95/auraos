@@ -5,6 +5,7 @@
 //     mounts: apps outlive a switch on the release they started from, and removing it takes their
 //     code and working directory away (run 20261228-200353-vm5). A release in use goes with the
 //     next GC after those apps restarted. Docker does not answer completely: no release goes;
+//     nor without a pointer that names releases on disk (pointerProblem), and then no snapshot either;
 //   - staging leftovers and per-job file dirs of other jobs;
 //   - data snapshots (aura/release/snapshots/<fromId>-<ts>/, stream U) whose
 //     record names a release that is no longer kept: the one kept snapshot is
@@ -46,6 +47,19 @@ export function listReleases(dataRoot) {
     complete: existsSync(join(L.releases, id, COMPLETE_MARKER)),
     record: readJson(join(L.releases, id, RELEASE_RECORD)),
   }));
+}
+
+/**
+ * Why the pointer can't say what to keep, or null: it is missing or unreadable, or names a release that is not on disk.
+ * The GC then removes no release and no snapshot (the shell mounts `releases/` as a whole, so no mount names the one it
+ * runs from). A fresh installation is not affected: it has no older release to remove.
+ */
+export function pointerProblem(dataRoot, releases = listReleases(dataRoot)) {
+  const file = layout(dataRoot).pointer;
+  const ptr = readPointer(dataRoot);
+  if (typeof ptr?.current !== 'string' || !ptr.current) return `pointer.json ${existsSync(file) ? 'is not readable' : 'is missing'}`;
+  const gone = [ptr.current, ptr.previous].filter((id) => id && !releases.some((r) => r.id === id));
+  return gone.length ? `pointer.json names ${gone.join(' and ')}, which is not on disk` : null;
 }
 
 /** The kept set: current, previous and `keep`. */
@@ -95,12 +109,13 @@ export function releasesInUse({ ids, dataRoot, dataVolume = null, docker = 'dock
 }
 
 /** The one line a job shows about a GC: what went, what stayed and why. */
-export function gcSummary({ removed, inUse, unknown }) {
+export function gcSummary({ removed, inUse, unknown, problem = null }) {
   const names = (l) => (l.length > 3 ? `${l.slice(0, 3).join(', ')} and ${l.length - 3} more` : l.join(', '));
   return [
     removed.length ? `removed ${removed.join(', ')}` : 'nothing to remove',
     ...inUse.map((u) => `kept ${u.release}: still used by ${names(u.by)}; it goes with the next cleanup after a restart of these apps`),
-    ...(unknown.length ? [`kept ${unknown.join(', ')}: Docker did not say completely which releases running apps use, so no release was removed`] : []),
+    ...(problem ? [`${unknown.length ? `kept ${unknown.join(', ')}: ` : ''}${problem}, so no release and no snapshot was removed (aura release status shows the current release)`]
+      : unknown.length ? [`kept ${unknown.join(', ')}: Docker did not say completely which releases running apps use, so no release was removed`] : []),
   ].join('; ');
 }
 
@@ -174,7 +189,7 @@ export async function pruneStore({ dataRoot, dataVolume, dataSubpath, image, job
  * No start can race with this: a new workload mounts the release its kernel runs from, which is current (or previous,
  * while a switch is under way), both kept, and only the holder of the activation lock moves them. A mount of another
  * release can only belong to a container that exists already, and the question covers those in every state.
- * Resolves { removed, images, kept, inUse: [{ release, by }], unknown: [ids kept because Docker did not answer],
+ * Resolves { removed, images, kept, inUse: [{ release, by }], unknown: [ids kept because Docker or the pointer did not say],
  * snapshots, store, summary }.
  */
 export async function gc({
@@ -186,7 +201,8 @@ export async function gc({
   const kept = keptReleases(dataRoot, keep);
   const releases = listReleases(dataRoot);
   const old = releases.filter((r) => !kept.has(r.id)).map((r) => r.id);
-  const used = old.length ? releasesInUse({ ids: old, dataRoot, dataVolume, docker, mountinfo }) : new Map();
+  const noPointer = pointerProblem(dataRoot, releases);
+  const used = noPointer ? null : old.length ? releasesInUse({ ids: old, dataRoot, dataVolume, docker, mountinfo }) : new Map();
   const inUse = used ? [...used].map(([release, by]) => ({ release, by })) : [];
   const unknown = used ? [] : old;
   const stays = (id) => kept.has(id) || !used || used.has(id);
@@ -214,7 +230,8 @@ export async function gc({
       if (n.endsWith('.d') && n !== `${activeJob}.d`) removeTree(join(L.jobs, n));
     }
   }
-  const snapshots = gcSnapshots({ dataRoot, kept, log });
+  const allSnapshots = existsSync(L.snapshots) ? readdirSync(L.snapshots).sort() : [];
+  const snapshots = noPointer ? { removed: [], kept: allSnapshots, unknown: [] } : gcSnapshots({ dataRoot, kept, log });
   const images = [];
   for (const img of imagesOfRemoved) {
     if (imagesInUse.has(img)) continue;
@@ -235,7 +252,8 @@ export async function gc({
       store = { pruned: false, detail: `not due (last ${due.last ?? 'never'})` };
     }
   }
-  const summary = gcSummary({ removed, inUse, unknown });
-  if (inUse.length || unknown.length) log(`gc: ${summary}`);
+  const problem = old.length || allSnapshots.length ? noPointer : null;
+  const summary = gcSummary({ removed, inUse, unknown, problem });
+  if (inUse.length || unknown.length || problem) log(`gc: ${summary}`);
   return { removed, images, kept: [...kept], inUse, unknown, snapshots, store, summary };
 }
