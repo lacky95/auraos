@@ -16,6 +16,7 @@ import type { AdminRequest, OwnerActor } from '../src/lib/approvals/admin.ts';
 const ROOT = new URL('../../../', import.meta.url).pathname;
 const FX = await import(join(ROOT, 'packages/core/test/release-fixtures.mjs')) as any;
 const LF = await import(join(ROOT, 'packages/core/test/release-lines-fixtures.mjs')) as any;
+const INFRA = await import(join(ROOT, 'packages/core/dist/infra/build.js')) as { sweepInfraRuns(dataDir: string): number };
 const A = await import(join(ROOT, 'os/release/activate.mjs')) as ActivationModule;
 const JOB = '2026-12-28T12-00-00-000Z';
 const RC10 = '0.1.0-alpha.rc.10', RC10_1 = '0.1.0-alpha.rc.10.1', RC11 = '0.2.0-alpha.rc.11', REL = '0.1.0-alpha.release';
@@ -339,6 +340,9 @@ test('the source is read with the build\'s infrastructure inputs (list and updat
   assert.equal(f.asked.length, 1);
   assert.equal(new Set(dirs).size, 3, 'each question has its own');
   assert.deepEqual(dirs.filter((d) => existsSync(d)), []);
+  // A shell killed in the middle: the next boot removes them at once.
+  for (const d of dirs) mkdirSync(d, { recursive: true });
+  assert.equal(INFRA.sweepInfraRuns(f.data), 3);
   assert.equal(digest(f.data), before, 'byte for byte');
   // A failed read cleans up too.
   FX.git(f.src.dir, 'checkout', '-q', '--detach');
@@ -350,6 +354,21 @@ test('the source is read with the build\'s infrastructure inputs (list and updat
   f.deps.buildInfra = async () => { throw Object.assign(new Error('credential system:x can\'t be resolved'), { code: 'infra-credential-unresolved' }); };
   for (const r of [await getLines(ctx, f.deps), await postUpdate(ctx, f.deps, {})]) assert.deepEqual([r.status, (await bodyOf(r)).error], [409, 'infra-inputs']);
   assert.equal(read, 0, 'never a direct connection instead');
+});
+
+test('a shell that boots during the build of an update leaves the build its infrastructure inputs', async () => {
+  let kept: boolean | null = null;
+  const f = fake({ line: 'rc10', build: (x, b) => { INFRA.sweepInfraRuns(x.data); kept = existsSync(b.infra.file); putRelease(x.data, NEW, b.ref.slice(1), x.src); } });
+  f.src.publish('rc10', RC10_1); f.src.line('rc10', { latest: RC10_1 });
+  f.deps.buildInfra = async (runId) => {
+    const dir = join(f.data, 'aura/infra/run', runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'inputs.json'), '{"v":1}');
+    return { file: join(dir, 'inputs.json'), dir };
+  };
+  assert.equal((await postUpdate(ctx, f.deps, {})).status, 202);
+  await f.settled();
+  assert.equal(kept, true);
 });
 
 test('an ended line: from below to its final version, at it "up to date" with the state; the switch away is explicit, the way in refused, a broken manifest refuses', async () => {

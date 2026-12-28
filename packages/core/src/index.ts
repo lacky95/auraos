@@ -189,7 +189,7 @@ export { infraExecEnv } from './infra/propagate.js';
 // D94 IC-5..IC-7: the doctor and the D64 view.
 export { runInfraDoctor } from './infra/doctor.js';
 export { infraDownloadUrl, readInfraPolicy } from './infra/policy.js';
-export { releaseBuildInfra } from './infra/build.js';
+export { LINES_RUN_PREFIX, releaseBuildInfra } from './infra/build.js';
 export {
   applyInfra, removeInfraCredential, setInfraCredential, showInfra, validateInfra, type InfraApplyResult, type InfraSubmission,
   type InfraValidation,
