@@ -969,7 +969,7 @@ export class SelfUpdater {
    * job's activation lock; then the kernel stops, the data is snapshotted, the first pointer is adopted with
    * writes held, the mode file says normal, and aura-shell is recreated from the release's own compose file
    * (its image's os/release-ctl.sh `up`). Healthy → accept writes. Anything failing before that goes back to
-   * the Developer layout with the data snapshot (the pointer is kept aside). The caller (system-mode route)
+   * the Developer layout with the data snapshot, which holds the mode file too (the pointer is kept aside). The caller (system-mode route)
    * checked the clean tree and asked the owner; this checks the mechanics again.
    */
   private startToNormal(opts: StartOptions): { ok: true; job: UpdateJob } | { ok: false; reason: string } {
@@ -2231,7 +2231,8 @@ say rolling-back "$TO failed before accepting writes ($HEALTH_REASON) — restor
 docker stop -t 15 "$SHELL_CT" >/dev/null 2>&1 || true
 if [ "$MODE" = "to-normal" ]; then
   act abandon-first --job "$ID" >/dev/null || { step rollback failed "pointer not set aside"; fail "the fallback to the Developer layout could not set the first pointer aside (manual attention)"; }
-  printf 'developer\n' > "$MODE_FILE"
+  # The mode file comes back with the snapshot below, as it was recorded before the switch. Until then it says normal:
+  # Developer Mode is for the owner to turn on, never for a failed switch.
 else
   act revert --job "$ID" >/dev/null || { step rollback failed "pointer revert failed"; fail "the automatic rollback could not switch back (manual attention: release-ctl.sh rollback)"; }
 fi

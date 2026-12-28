@@ -79,6 +79,12 @@ export const KV_DIR = 'kv';
  * always snapshotted with the kv, so a data restore puts back marks that match the restored records.
  */
 export const SEALED_MARKS_DIR = 'aura/secrets/sealed-generations';
+/**
+ * The switch file of Normal and Developer Mode (shell lib/systemMode.ts), in the snapshot of a Developer -> Normal
+ * switch only: a switch that fails puts back what the owner had recorded, never a mode of its own. A snapshot between
+ * two releases has none, so a data restore the owner chooses later does not change the mode.
+ */
+export const SYSTEM_MODE_FILE = 'aura/system-mode';
 /** The boot status the kernel writes (core system/status.ts `bootStatusFile`). */
 export const BOOT_STATUS = 'aura/boot/status.json';
 /** The accept-writes route the updater calls with an operator ticket. */
@@ -604,8 +610,8 @@ function assertDataPath(rel) {
 /**
  * The data snapshot before the switch (the kernel is stopped: Valkey wrote
  * its dump/AOF on shutdown). `kv/`, the sealed-record generation marks
- * (SEALED_MARKS_DIR), plus every path the target's declared
- * migrations touch. Written into `<fromId>-<ts>.tmp`, then renamed: a
+ * (SEALED_MARKS_DIR), the mode file on Developer -> Normal, plus every
+ * path the target's declared migrations touch. Written into `<fromId>-<ts>.tmp`, then renamed: a
  * snapshot is complete or absent.
  */
 export function snapshot(dataRoot, { from, to, jobId, paths, now = new Date() }) {
@@ -614,7 +620,7 @@ export function snapshot(dataRoot, { from, to, jobId, paths, now = new Date() })
   assertReleaseId(to);
   const L = layout(dataRoot);
   const target = readRelease(dataRoot, to);
-  const roots = [...new Set([KV_DIR, SEALED_MARKS_DIR, ...(paths ?? (target?.migrations ?? []).flatMap((m) => m.paths ?? []))])];
+  const roots = [...new Set([KV_DIR, SEALED_MARKS_DIR, ...(from === 'developer' ? [SYSTEM_MODE_FILE] : []), ...(paths ?? (target?.migrations ?? []).flatMap((m) => m.paths ?? []))])];
   roots.forEach(assertDataPath);
   const id = `${from}-${compactTs(now)}`;
   const dir = join(L.snapshots, id);
@@ -654,7 +660,9 @@ export function checkSnapshot(dataRoot, snapId) {
 /**
  * Put a snapshot back (the kernel must be stopped). What it replaces moves
  * to `<snapshot>/replaced-<ts>/` (recoverable, never deleted here); then
- * the snapshot's copy goes into place and is checked again.
+ * the snapshot's copy goes into place and is checked again. A file is replaced
+ * in one step: killed at any point, it is the old one or the snapshot's (a
+ * missing mode file reads as Developer Mode at the next start of a checkout).
  */
 export function restore(dataRoot, { snapshot: snapId, now = new Date() }) {
   if (typeof snapId !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+_-]{0,140}$/.test(snapId)) refuse('bad-snapshot', `bad snapshot id ${JSON.stringify(snapId)}`);
@@ -665,6 +673,12 @@ export function restore(dataRoot, { snapshot: snapId, now = new Date() }) {
   for (const rel of roots) {
     assertDataPath(rel);
     const live = join(dataRoot, rel);
+    if (present.includes(rel) && lstatSync(live, { throwIfNoEntry: false })?.isFile() && lstatSync(join(dir, 'data', rel)).isFile()) {
+      cpTree(live, join(aside, rel));
+      cpTree(join(dir, 'data', rel), `${live}.restoring`);
+      renameSync(`${live}.restoring`, live);
+      continue;
+    }
     if (existsSync(live)) {
       mkdirSync(dirname(join(aside, rel)), { recursive: true });
       renameSync(live, join(aside, rel));
