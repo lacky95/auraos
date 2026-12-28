@@ -79,6 +79,8 @@ async function printCode(input: SetupTicketInput): Promise<void> {
   }
   process.stderr.write(`One-time code, valid until ${new Date(ticket.expiresAt).toISOString()}. It is shown only now:\n`);
   process.stdout.write(`${ticket.code}\n`);
+  // Said always: only the running shell knows whether there is an owner, and this command opens no connection to it.
+  if (input.purpose === 'setup') process.stderr.write('It creates the owner account. When there is an owner already, it does nothing: use `aura user reset-password <username>`.\n');
 }
 
 export function registerIdentity(program: Command): void {

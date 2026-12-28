@@ -113,6 +113,23 @@ the installation is complete (details [below](#create-the-owner-account)). From 
 device (only with `--bind 0.0.0.0`), use the host's nip.io address, e.g. `http://10-0-0-2.nip.io:3000`
 for `10.0.0.2`, or your own domain: see [Reaching AuraOS](/docs/reaching-auraos).
 
+### Stop AuraOS
+
+`docker compose stop` and `docker compose down` stop only the shell, the
+container that serves the desktop. Your apps, their sidecars and the Terminal
+sessions keep running, and `down` reports the network as still in use. To stop
+everything, stop the shell first (it would start its apps again), then the
+other containers of this installation. In the `auraos` folder:
+
+```bash
+docker compose down
+docker stop $(docker ps -q --filter "label=aura.system-id=$(sed -n 's/^AURA_SYSTEM_ID=//p' .env)")
+```
+
+Your account, apps and data stay in Docker volumes. `docker compose up` starts
+AuraOS again, as after a restart of the machine: running Terminal sessions are
+lost ([Restarts](/docs/restarts)).
+
 ## First boot
 
 A first start walks you through four stages, all in the browser:

@@ -28,7 +28,7 @@ services:
     # creates no unlabelled aura-<scope>_default network for it.
     network_mode: none
     labels:
-      aura.system-id: ${AURA_SYSTEM_ID:?run make up (it writes .env with the installation identity)}
+      aura.system-id: ${AURA_SYSTEM_ID:?run once in this folder sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false && sh os/install/identity-env.sh .env (they write .env)}
       aura.managed-by: auraos
       aura.kind: builder
       aura.logical: aura-base
@@ -42,11 +42,11 @@ services:
     depends_on:
       aura-base:
         condition: service_completed_successfully
-    image: aura-${AURA_SCOPE:?run make up (it writes .env with the installation identity)}-shell:dev
-    container_name: aura-${AURA_SCOPE:?run make up (it writes .env with the installation identity)}-shell
+    image: aura-${AURA_SCOPE:?run once in this folder sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false && sh os/install/identity-env.sh .env (they write .env)}-shell:dev
+    container_name: aura-${AURA_SCOPE:?run once in this folder sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false && sh os/install/identity-env.sh .env (they write .env)}-shell
     hostname: aura-${AURA_SCOPE}-shell
     labels:
-      aura.system-id: ${AURA_SYSTEM_ID:?run make up (it writes .env with the installation identity)}
+      aura.system-id: ${AURA_SYSTEM_ID:?run once in this folder sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false && sh os/install/identity-env.sh .env (they write .env)}
       aura.managed-by: auraos
       aura.kind: shell
       aura.logical: shell
