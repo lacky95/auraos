@@ -282,10 +282,12 @@ test('Developer -> Normal: refused on a release or a dirty tree; the password, t
   const dirty = await postConvert(ctx, dev.deps, { clean: false, head: 'h'.repeat(40) }, 'desktop');
   assert.equal(dirty.status, 409);
   assert.equal(dev.asked.length, 0, 'a dirty tree asks nobody');
+  dev.deps.convertSource = () => ({ ok: true, head: 'h'.repeat(40), sourceUrl: 'https://git.example.invalid/x.git' });
   const r = await postConvert(ctx, dev.deps, { clean: true, head: 'h'.repeat(40) }, 'server');
   assert.equal(r.status, 202);
   assert.equal(dev.asked[0]!.level, 'fresh');
   assert.deepEqual(dev.asked[0]!.payload, { op: 'system-mode.convert', head: 'h'.repeat(40), composition: 'server' });
+  assert.ok(dev.asked[0]!.details!.some((d) => d.startsWith('Updates come from https://git.example.invalid/x.git ')), 'the approval names where updates come from');
   assert.deepEqual(dev.restarts, [{ mode: 'to-normal', composition: 'server' }]);
   assert.equal(dev.audits[0]!.action, 'system-mode.convert');
 });
@@ -326,4 +328,46 @@ test('boot report: a job still in flight at boot (the automatic rollback finishe
   assert.ok(job.reported, 'marked reported: announced once');
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(audits.length, 1, 'the poll stops after the report');
+});
+
+test('boot report: a switch to Normal that was undone or failed is announced and audited once; a finished one without update source is announced', async () => {
+  const report = async (job: Record<string, unknown>): Promise<{ audits: Fake['audits']; notes: string[][] }> => {
+    const f = fake(owner);
+    f.deps.trustedTree = () => null;
+    const notes: string[][] = [];
+    f.deps.notify = async (title, text) => { notes.push([title, text]); };
+    mkdirSync(join(f.data, 'aura/update'), { recursive: true });
+    const file = join(f.data, 'aura/update', `${JOB}.json`);
+    writeFileSync(file, JSON.stringify({ id: JOB, mode: 'to-normal', fromRelease: 'developer', log: ['last line'], steps: [], ...job }));
+    f.deps.updater = () => ({ isRunning: () => false, readJob: () => JSON.parse(readFileSync(file, 'utf8')) as unknown }) as never;
+    await reportReleaseJobs(f.deps);
+    await reportReleaseJobs(f.deps); // the next boot: nothing again
+    return { audits: f.audits, notes };
+  };
+  const finishedAt = new Date().toISOString();
+  const back = await report({ phase: 'rolled-back', finishedAt, toRelease: BID, error: 'Developer mounts left: x' });
+  assert.deepEqual(back.audits.map((a) => a.action), ['release.rolled-back']);
+  assert.deepEqual([back.audits[0]!.detail!['mode'], back.audits[0]!.detail!['to'], back.audits[0]!.detail!['reason']], ['to-normal', BID, 'Developer mounts left: x']);
+  assert.equal(back.notes.length, 1);
+  assert.match(back.notes[0]!.join(' '), /switch to Normal was undone .*Developer layout again, with its data.*Developer mounts left: x/);
+  const failed = await report({ phase: 'failed', finishedAt });
+  assert.deepEqual([failed.audits.map((a) => a.action), failed.notes], [['release.activation-failed'], [['The switch to Normal failed', 'last line']]]);
+  const noSource = await report({ phase: 'done', finishedAt, sourceError: 'aura/release/source.json could not be written' });
+  assert.equal(noSource.audits.length, 0);
+  assert.match(noSource.notes[0]!.join(' '), /no update source .*gets no updates/);
+  assert.deepEqual((await report({ phase: 'done', finishedAt })).notes, []);
+});
+
+test('accept-writes: after Developer -> Normal no app is restarted a second time; a release switch still moves the changed ones', async () => {
+  for (const [from, expected] of [['developer', []], [AID, ['com.example.app']]] as const) {
+    const f = fake(operator, { pointer: { current: BID, previous: from === AID ? AID : null } });
+    putRelease(f.data, BID, { components: { source: [{ kind: 'app', name: 'com.example.app', tree: 't1' }] } });
+    A.holdWrites(f.data, { jobId: JOB, from, to: BID });
+    const switched: string[] = [];
+    f.deps.switchSystemApps = async (ids) => { switched.push(...ids); };
+    const r = await postAcceptWrites(ctx, f.deps, { jobId: JOB });
+    assert.equal(r.status, 200);
+    assert.deepEqual([(await r.json() as { switchedApps: string[] }).switchedApps, switched], [[...expected], [...expected]]);
+    assert.equal(f.accepted, 1);
+  }
 });

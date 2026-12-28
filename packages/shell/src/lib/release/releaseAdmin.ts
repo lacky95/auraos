@@ -484,7 +484,9 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
   const job = marker?.jobId ? deps.updater().readJob(marker.jobId) : null;
   // Changed services ran this release's code at boot already (the health step waited for them): not restarted again.
   const atBoot = new Set(deps.switchedAtBoot?.() ?? []);
-  const apps = act.changedApps(prev, cur).filter((id) => !atBoot.has(id));
+  // Developer -> Normal: a first release has no previous one, so every app would count as changed. The boot restarted each
+  // workload with a Developer-layout mount from the release already, and the updater accepts only once none is left (D80).
+  const apps = marker?.from === 'developer' ? [] : act.changedApps(prev, cur).filter((id) => !atBoot.has(id));
   if (apps.length) void deps.switchSystemApps(apps, job?.when === 'now' ? 'now' : 'next-start').catch((err) => console.warn(`[release] switching system apps failed: ${(err as Error).message}`));
   return json({ ok: true, release: ptr?.current ?? null, acceptingWritesAt: new Date().toISOString(), switchedApps: apps, switchedAtBoot: [...atBoot] });
 }
@@ -499,8 +501,7 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
  * The way back is the host's (no checkout inside a release): `docker compose up` of the checkout (D12).
  */
 /** The updater's own precondition of the convert (core toNormalSource), checked before the approval (the updater checks again under its lock). */
-function convertSourceRefused(deps: ReleaseAdminDeps, shownHead: string): Response | null {
-  const source = deps.convertSource();
+function convertSourceRefused(source: ReturnType<ReleaseAdminDeps['convertSource']>, shownHead: string): Response | null {
   if (!source.ok) return json({ ok: false, error: 'convert-refused', message: source.reason }, 409);
   if (source.head === shownHead) return null;
   return json({ ok: false, error: 'convert-refused', message: `/workspace moved while the switch was prepared (HEAD ${source.head.slice(0, 12)}, shown ${shownHead.slice(0, 12)}): switch again.` }, 409);
@@ -512,7 +513,8 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
   if (!tree.clean || !tree.head) {
     return json({ ok: false, error: 'tree-not-clean', message: 'The first release is built from a clean /workspace only: make the tree clean first (aura mode shows what differs).' }, 409);
   }
-  const refused = convertSourceRefused(deps, tree.head);
+  const source = deps.convertSource();
+  const refused = convertSourceRefused(source, tree.head);
   if (refused) return refused;
   const unaudited = await keyAuditRefusal(deps);
   if (unaudited) return unaudited;
@@ -524,6 +526,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
       `Builds ${tree.head.slice(0, 12)} (the clean checkout) as the first locked release, then restarts AuraOS from it: no /workspace bind, system code read-only.`,
       'Your data, users and apps stay. Changes are held until the release is healthy; if it does not come up, AuraOS goes back to the Developer layout with its data.',
       'Going back to Developer Mode later is a host command (docker compose up of the checkout).',
+      ...(source.ok && source.sourceUrl ? [`Updates come from ${source.sourceUrl} afterwards (from the checkout's git remote).`] : []),
       ...restartNotice,
     ],
     highRisk: [{ item: 'Developer Mode ends: /workspace is no longer what runs', why: 'the Normal layout runs the locked release only (D1, D4)', added: true }],
@@ -574,8 +577,9 @@ export async function reportReleaseJobs(deps: ReleaseAdminDeps, opts: { pollMs?:
 async function reportFinishedJob(deps: ReleaseAdminDeps): Promise<'reported' | 'in-flight' | 'none'> {
   const updater = deps.updater();
   const job = updater.readJob();
-  if (job && (job.mode === 'release' || job.mode === 'rollback') && !job.finishedAt && !['done', 'failed', 'rolled-back'].includes(job.phase)) return 'in-flight';
-  if (job && (job.mode === 'release' || job.mode === 'rollback') && job.finishedAt && !job.reported) {
+  const ours = job && (job.mode === 'release' || job.mode === 'rollback' || job.mode === 'to-normal');
+  if (ours && !job.finishedAt && !['done', 'failed', 'rolled-back'].includes(job.phase)) return 'in-flight';
+  if (ours && job.finishedAt && !job.reported) {
     const file = join(deps.dataDir, 'aura', 'update', `${job.id}.json`);
     const failed = job.phase !== 'done';
     const aw = job as typeof job & { afterWrites?: boolean; held?: boolean; dataRestoreOffer?: { snapshot: string; createdAt: string; command: string } | null };
@@ -590,6 +594,20 @@ async function reportFinishedJob(deps: ReleaseAdminDeps): Promise<'reported' | '
         job.phase === 'rolled-back'
           ? `${job.fromRelease} kept crashing after it accepted changes, so AuraOS went back to ${job.toRelease}. Your data was kept.${offer}`
           : `${job.fromRelease} kept crashing after it accepted changes and could not safely go back to ${job.toRelease} (${job.error ?? 'see the update log'}); it was recovered from the host.${offer}`);
+    } else if (job.mode === 'to-normal') {
+      // Developer -> Normal: the start was audited with the owner's approval (system-mode.convert); this is its outcome.
+      if (failed) {
+        const back = job.phase === 'rolled-back';
+        await deps.audit(null, back ? RELEASE_AUDIT.rolledBack : RELEASE_AUDIT.activationFailed, {
+          target: 'system', outcome: 'failed',
+          detail: { jobId: job.id, mode: job.mode, from: 'developer', to: job.toRelease ?? null, reason: job.error ?? job.log[job.log.length - 1] ?? null, automatic: true },
+        });
+        await deps.notify(back ? 'The switch to Normal was undone' : 'The switch to Normal failed',
+          back ? `AuraOS runs in the Developer layout again, with its data from before the switch. Reason: ${job.error ?? 'see the update log'}. Fix it, then switch again (Settings → About shows the update log).`
+            : job.log[job.log.length - 1] ?? 'See Settings → About for the update log.');
+      } else if (job.sourceError) {
+        await deps.notify('AuraOS has no update source', `The switch to Normal is done, but ${job.sourceError}: this installation gets no updates until that file is there. The address is in the update log (Settings → About).`);
+      }
     } else if (job.phase === 'rolled-back') {
       await deps.audit(null, RELEASE_AUDIT.rolledBack, { target: 'system', outcome: 'failed', detail: { jobId: job.id, from: job.fromRelease, to: job.toRelease, reason: job.error ?? null, automatic: true } });
       await deps.notify('Release update rolled back', `${job.toRelease} did not become healthy (${job.error ?? 'see the update log'}). ${job.fromRelease} and its data are back.`);
