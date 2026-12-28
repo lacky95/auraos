@@ -184,6 +184,11 @@ export const POST: APIRoute = async (ctx) => {
       await auditOwner(admin, `manifest.${action}`, { target: `app:${appId}`, detail: { permission: perm, overlay: true } });
     }
 
+    // Losing shell.overlays removes what the app has drawn, as a revoke of the grant does (the reload emits nothing).
+    // Before the reload: they go even when it fails. shell.flight needs no such step: it is checked when a flight
+    // starts, and neither revoke lands one.
+    if (changed && perm === 'shell.overlays' && action !== 'add-permission') overlayService().revokeApp(appId);
+
     // Reload even on a no-op. The in-memory registry can drift from disk (a
     // manifest or overlay edited outside the OS), and in that state the
     // permission LOOKS granted in the file while every request still 403s.
@@ -202,9 +207,6 @@ export const POST: APIRoute = async (ctx) => {
       if (changed && perm === 'apps.mount' && action !== 'add-permission') {
         for (const i of mgr.getInstancesByApp(appId)) mgr.mounts.revokeConsumer(i.instanceId);
       }
-      // Losing shell.overlays removes what the app has drawn, as a revoke of the grant does (the reload above emits
-      // nothing). shell.flight needs no such step: it is checked when a flight starts, and neither revoke lands one.
-      if (changed && perm === 'shell.overlays' && action !== 'add-permission') overlayService().revokeApp(appId);
       // D108: a ready (or blocked) setup counts the edit now: a revoked permission blocks the app.
       // (A failed re-check is retried by the engine's periodic pass.)
       if (changed) await recheckSetup(mgr, appId, admin);

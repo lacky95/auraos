@@ -23,9 +23,10 @@
  * Paths are relative to the app dir, `/`-separated, files and symlinks only.
  */
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuraErrorBody } from '../errors/contracts.js';
+import { gitEnv } from '../patches/index.js';
 
 export const DEFAULT_PUBLISH_IGNORE = ['node_modules', '.next', 'dist', '.astro', '.turbo', '.cache'];
 
@@ -139,11 +140,12 @@ export function withheldReason(rel: string, appId: string, readFile?: (rel: stri
   for (const re of DENY_FILES) if (re.test(base)) return 'secret or runtime data';
   if (RC_WITH_LOGIN.test(base) && readFile) {
     try { if (RC_LOGIN_LINE.test(readFile(rel))) return 'contains a registry login'; }
-    catch { return 'unreadable rc file'; }
+    catch (err) { if (err instanceof RuntimeDataTrackedError) throw err; return 'unreadable rc file'; }
   }
   if (readFile && CONFIG_SHAPED(parts, base)) {
     let text: string | null = null;
-    try { text = readFile(rel); } catch { return 'unreadable config file'; }
+    try { text = readFile(rel); }
+    catch (err) { if (err instanceof RuntimeDataTrackedError) throw err; return 'unreadable config file'; }
     if (text.length <= CREDENTIAL_SCAN_MAX && hasCredentialContent(text)) return 'contains a credential';
   }
   return null;
@@ -166,16 +168,17 @@ function ignoredByManifest(rel: string, ignore: string[]): boolean {
  * that check as root would let the tree's own `.git/config` (core.fsmonitor, filter drivers, ...) run commands as
  * root. So git runs as the tree's owner: it can only do what that user could do anyway. No system or global config
  * (root's home is not theirs to read, and its settings are not the author's). A root-owned tree, or a shell not
- * running as root, keeps plain git.
+ * running as root, keeps plain git. Always with a small environment (gitEnv), never the shell's own.
  */
-export function authorGitOptions(dir: string): { cwd: string; uid?: number; gid?: number; env?: NodeJS.ProcessEnv } {
+export function authorGitOptions(dir: string): { cwd: string; uid?: number; gid?: number; env: NodeJS.ProcessEnv } {
+  const env = gitEnv();
   let owner: { uid: number; gid: number };
-  try { owner = statSync(dir); } catch { return { cwd: dir }; }
-  if (process.getuid?.() !== 0 || owner.uid === 0) return { cwd: dir };
-  const { XDG_CONFIG_HOME: _xdg, ...env } = process.env;
+  try { owner = statSync(dir); } catch { return { cwd: dir, env }; }
+  if (process.getuid?.() !== 0 || owner.uid === 0) return { cwd: dir, env };
+  delete env['XDG_CONFIG_HOME'];
   return {
     cwd: dir, uid: owner.uid, gid: owner.gid,
-    env: { ...env, HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' },
+    env: { ...env, HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
   };
 }
 
@@ -238,7 +241,7 @@ export interface TrackedRuntimeFile { file: string; reason: string }
 function gitText(appPath: string, args: string[]): string | null {
   try {
     return execFileSync('git', ['-C', appPath, '-c', 'core.quotePath=false', ...args],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }).toString();
+      { ...authorGitOptions(appPath), stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }).toString();
   } catch { return null; }
 }
 
@@ -248,6 +251,8 @@ function gitText(appPath: string, args: string[]): string | null {
  * revision range add or change (e.g. `['main', '--not', '--remotes']`: what a
  * push of `main` sends). Contents (an rc file's login) are read from git, not
  * the work tree. [] outside a git work tree. Names only: nothing is printed.
+ * Throws RuntimeDataTrackedError when the dir has a `.git` that git cannot
+ * read, or a part of it: an unread repository is not a clean one.
  */
 export function trackedRuntimeData(appPath: string, appId: string, opts: { pushing?: string[] } = {}): TrackedRuntimeFile[] {
   const found = new Map<string, string>();
@@ -255,22 +260,41 @@ export function trackedRuntimeData(appPath: string, appId: string, opts: { pushi
     if (!rel || found.has(rel)) return;
     const reason = withheldReason(rel, appId, () => {
       const text = gitText(appPath, ['cat-file', 'blob', blob]);
-      if (text === null) throw new Error('unreadable');
-      return text;
+      if (text !== null) return text;
+      // A submodule has a commit there, not a file.
+      const [commit] = blob.split(':');
+      const entry = gitText(appPath, commit ? ['ls-tree', commit, '--', rel] : ['ls-files', '-s', '--', rel]);
+      if (entry?.startsWith('160000 ')) return '';
+      throw unchecked(appId, rel);
     });
     if (reason && SENSITIVE_REASONS.has(reason)) found.set(rel, reason);
   };
   const index = gitText(appPath, ['ls-files', '-z', '--cached']);
-  if (index === null) return [];
+  if (index === null) {
+    if (existsSync(join(appPath, '.git'))) throw unchecked(appId, 'its tracked files');
+    return [];
+  }
   for (const rel of index.split('\0')) check(rel, `:./${rel}`);
   if (opts.pushing?.length) {
-    const log = gitText(appPath, ['log', '--format=%x01%H', '--name-only', '--relative', '--diff-filter=AMRC', ...opts.pushing, '--']) ?? '';
+    const log = gitText(appPath, ['log', '-z', '--format=%x01%H', '--name-only', '--relative', '--diff-filter=AMRC', ...opts.pushing, '--']);
+    if (log === null) throw unchecked(appId, 'the commits to push');
     for (const chunk of log.split('\x01')) {
-      const [commit, ...names] = chunk.split('\n').filter(Boolean);
+      const [commit, ...names] = chunk.replace('\0\n', '\0').split('\0').filter(Boolean);
       for (const rel of names) check(rel, `${commit}:./${rel}`);
     }
   }
   return [...found].map(([file, reason]) => ({ file, reason })).sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** The refusal when git could not read `what` of the app's repository, so the check above has no answer. */
+function unchecked(appId: string, what: string): RuntimeDataTrackedError {
+  return new RuntimeDataTrackedError({
+    error: 'runtime-data-unchecked',
+    message: `publish refused: git could not read ${what} in the repository of ${appId}, so it is unknown whether it tracks runtime data or secrets. Nothing was published.`,
+    category: 'invalid-request',
+    hint: 'run git status in the app\'s directory: the repository may be damaged, in the middle of a merge, or its .git may belong to another user than the directory',
+    target: appId,
+  });
 }
 
 /** The D105 body of a publish refused for tracked runtime data or secrets. */

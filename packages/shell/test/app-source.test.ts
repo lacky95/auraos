@@ -18,6 +18,8 @@ import { mountedSourcePath } from '../src/lib/appSource.ts';
 import {
   activatePrepared, appSourceStatus, startPreview, stopPreviews, cleanWorkspaces, mountAppVolume, setSourceMode, type AppSourceDeps, type ScopedApp,
 } from '../src/lib/appSource.ts';
+import { verifyPreparedTree } from '../src/lib/patchActivation.ts';
+import { envFaults, withGitShim } from '../../core/test/git-shim-helper.mjs';
 import { exchangeHelper } from '../../core/test/rename-exchange-helper.mjs';
 
 class MemoryStore {
@@ -640,4 +642,16 @@ test('Track P v1: no writable patch path of a built-in app — neither a patch r
   assert.equal(kernel.filter((m) => m.kind === 'work' || m.kind === 'patches').length, 0, 'nothing bound');
   assert.equal(existsSync(join(root, 'root', 'aura', 'workspaces', 'default', 'inst-system-com-aura-terminal')), false, 'no workspace dir');
   assert.equal(existsSync(join(root, 'root', 'aura', 'patches', 'inst-system-com-aura-terminal')), false, 'no patch repo');
+});
+
+test('checking a prepared tree gives git no secret of the shell: the tree and its git config are the author\'s', async () => {
+  const tree = mkdtempSync(join(tmpdir(), 'aura-prepared-'));
+  const g = (...args: string[]) => execFileSync('git', ['-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  writeFileSync(join(tree, 'a.js'), '1\n');
+  g('init', '-q', '-b', 'main'); g('add', '-A'); g('commit', '-qm', 'base');
+  const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: g('rev-parse', 'HEAD') }, patches: [] } as unknown as core.Series;
+  const { result, calls } = await withGitShim(() => verifyPreparedTree(tree, series, []));
+  assert.equal(result, null);
+  assert.deepEqual(envFaults(calls), []);
+  rmSync(tree, { recursive: true, force: true });
 });

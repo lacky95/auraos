@@ -396,9 +396,11 @@ export function pushSource(appDir: string, url: string, log: (m: string) => void
   const branch = gitOut(appDir, ['symbolic-ref', '--short', '-q', 'HEAD']);
   if (!branch) fail('HEAD is detached — check out the branch to publish (e.g. git switch main)');
   // What the push sends: the index plus the branch's commits — only those not
-  // on a remote yet when origin stays the same repo, all of them for a new one.
+  // on a remote yet when origin stays the same repo, all of them for a new one. The push sends every tag too.
   const sameOrigin = gitOut(appDir, ['remote', 'get-url', 'origin']) === url;
-  const tracked = trackedRuntimeData(appDir, appId, { pushing: sameOrigin ? [branch!, '--not', '--remotes=origin'] : [branch!] });
+  let tracked: ReturnType<typeof trackedRuntimeData>;
+  try { tracked = trackedRuntimeData(appDir, appId, { pushing: [branch!, '--tags', ...(sameOrigin ? ['--not', '--remotes=origin'] : [])] }); }
+  catch (err) { fail((err as Error).message); }
   if (tracked.length) {
     const body = trackedRuntimeDataRefusal(appId, tracked, 'dev publish');
     fail(`${body.message}\n  Fix: ${body.hint}`);

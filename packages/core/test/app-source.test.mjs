@@ -21,7 +21,8 @@ import {
 } from '../dist/nexus/AppSource.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { buildStoreAnnotations, parseStoreAnnotations } from '../dist/nexus/ociMetadata.js';
-import { authorGitOptions, publishFileList } from '../dist/nexus/PublishFiles.js';
+import { authorGitOptions, publishFileList, trackedRuntimeData } from '../dist/nexus/PublishFiles.js';
+import { envFaults, withGitShim } from './git-shim-helper.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
   { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -318,9 +319,15 @@ test('checkoutSafety: work git status does not show by itself is work', () => {
   assert.deepEqual(after((d) => { git(d, 'config', 'status.showUntrackedFiles', 'no'); writeFileSync(join(d, 'new.js'), 'x\n'); }).changes, ['?? new.js']);
   assert.deepEqual(after((d) => { git(d, 'update-index', '--assume-unchanged', 'index.js'); writeFileSync(join(d, 'index.js'), 'edited\n'); }).changes, ['h  index.js']);
   assert.deepEqual(after((d) => { git(d, 'update-index', '--skip-worktree', 'index.js'); writeFileSync(join(d, 'index.js'), 'edited\n'); }).changes, ['S  index.js']);
-  assert.equal(after((d) => {
-    git(d, 'checkout', '-q', '--detach'); git(d, 'commit', '-q', '--allow-empty', '-m', 'tagged'); git(d, 'tag', 'keep'); git(d, 'checkout', '-q', 'main');
-  }).unpushed, 1, 'a commit only a tag has');
+  const offBranch = (d) => {
+    git(d, 'checkout', '-q', '--detach'); git(d, 'commit', '-q', '--allow-empty', '-m', 'tagged'); git(d, 'tag', '-a', 'keep', '-m', 'k'); git(d, 'checkout', '-q', 'main');
+  };
+  const tagged = after((d) => { git(d, 'tag', 'pushed-commit'); offBranch(d); });
+  assert.deepEqual(tagged, { clean: false, changes: [], unpushed: 0, stashes: 0, tags: ['keep'] }, 'a commit only a tag has is named by its tag');
+  assert.equal(checkoutRefusal('io.test.app', tagged, 'pass force'), "'io.test.app' is a dev checkout with 1 tag on no branch (keep). "
+    + 'If git ls-remote --tags origin lists the same tags, nothing of them is lost: replace it (pass force); the old tree, .git included, is kept in nexus/trash.');
+  const both = after((d) => { offBranch(d); writeFileSync(join(d, 'new.js'), 'x'); });
+  assert.match(checkoutRefusal('io.test.app', both, 'x'), /in no release: 1 changed file \(new\.js\)\. Commit and push .* It also has 1 tag on no branch \(keep\)\./);
 
   // Submodules: a commit made inside one shows nowhere in the outer repo once its pointer is put back.
   const addSub = (d, f) => {
@@ -375,6 +382,36 @@ test('checkoutSafety: a root shell runs no git on a root-owned tree, and says wh
   assert.equal(existsSync(probe), false, 'nothing of the tree ran as root');
   assert.match(checkoutRefusal('io.test.app', s, 'pass force'), /work in no release: it belongs to root, so its git state is not read\. Commit/);
   assert.equal(owned(12345, () => authorGitOptions(f.author)).uid, 12345, 'else git runs as the owner');
+});
+
+test('git in an app\'s tree gets a small environment: no key or token of the shell, but the proxy, CA and mirror settings', async () => {
+  const f = fixture();
+  // A clean filter in the tree's own config, run when a changed file is compared.
+  const seen = join(f.root, 'filter-env');
+  const filter = join(f.root, 'clean.sh');
+  writeFileSync(filter, `#!/bin/sh\nenv > ${seen}\ncat\n`, { mode: 0o755 });
+  git(f.author, 'config', 'filter.p.clean', filter);
+  writeFileSync(join(f.author, '.git', 'info', 'attributes'), '*.js filter=p\n');
+  const m = manifestOf({ repository: { url: f.url } });
+  const steps = {
+    checkoutSafety: () => checkoutSafety(f.author),
+    readAppSource: () => readAppSource(f.author, m),
+    checkoutStatus: () => checkoutApp(f.author, m),
+  };
+  let n = 2;
+  for (const [name, step] of Object.entries(steps)) {
+    rmSync(seen, { force: true });
+    // The same length as the committed text, so git has to compare the content.
+    writeFileSync(join(f.author, 'index.js'), `console.log(${n++})\n`);
+    const { calls } = await withGitShim(step);
+    assert.deepEqual(envFaults(calls), [], name);
+    assert.doesNotMatch(readFileSync(seen, 'utf-8'), /dummy-/, `${name}: the filter ran and saw no secret`);
+  }
+  for (const [name, step] of Object.entries({
+    publishFileList: () => publishFileList(f.author, { appId: 'io.test.app' }),
+    trackedRuntimeData: () => trackedRuntimeData(f.author, 'io.test.app', { pushing: ['main'] }),
+    'a new checkout, its fetch included': () => checkoutApp(install(f.author, join(f.root, 'new')), m),
+  })) assert.deepEqual(envFaults((await withGitShim(step)).calls), [], name);
 });
 
 test('a failed checkout leaves no .git behind', async () => {

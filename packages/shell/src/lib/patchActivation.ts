@@ -35,7 +35,7 @@ export type SeriesError = { error: string; message: string; status: number };
 function git(cwd: string, args: string[], input?: string): string {
   return execFileSync('git', [...core.safeDirectoryArgs(cwd), '-C', cwd, ...args], {
     stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, ...(input !== undefined ? { input } : {}),
+    env: core.gitEnv(), ...(input !== undefined ? { input } : {}),
   }).toString();
 }
 

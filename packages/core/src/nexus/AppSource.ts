@@ -31,6 +31,7 @@ import type { AppManifest } from '../types/manifest.js';
 import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './PublishFiles.js';
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
+import { gitEnv } from '../patches/index.js';
 
 /** Marker written into every published bundle (git work tree and OCI tarball). */
 export const PUBLISH_MARKER = '.nexus-published.json';
@@ -54,14 +55,11 @@ export interface PublishMarker {
   source?:          AppSourceInfo;
 }
 
-// Runs inside the shell, where nobody can answer a prompt: a repo that needs
-// credentials must fail at once instead of hanging until the timeout.
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 const execFileAsync = promisify(execFile);
 
 function git(cwd: string, args: string[], timeout = 15_000): string {
   return execFileSync('git', ['-C', cwd, ...args],
-    { stdio: ['ignore', 'pipe', 'pipe'], timeout, env: GIT_ENV }).toString().trim();
+    { stdio: ['ignore', 'pipe', 'pipe'], timeout, env: gitEnv() }).toString().trim();
 }
 
 function tryGit(cwd: string, args: string[], timeout?: number): string | null {
@@ -89,7 +87,7 @@ export function readAppSource(appPath: string, manifest: AppManifest): AppSource
   const as = authorGitOptions(appPath);
   const tryGit = (cwd: string, args: string[]): string | null => {
     try {
-      return execFileSync('git', ['-C', cwd, ...args], { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...GIT_ENV, ...as.env } })
+      return execFileSync('git', ['-C', cwd, ...args], { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 })
         .toString().trim() || null;
     } catch { return null; }
   };
@@ -169,10 +167,12 @@ export interface CheckoutSafety {
    * (whose own commits and stashes are not looked at); capped; null when unreadable.
    */
   changes:  string[] | null;
-  /** Commits HEAD or any local ref (branch, tag, note; not the stash) has and no remote-tracking ref does; null when unknown. */
+  /** Commits HEAD or any local ref (branch, note; not the stash, tags below) has and no remote-tracking ref does; null when unknown. */
   unpushed: number | null;
   /** `git stash list` entries; null when unknown. */
   stashes:  number | null;
+  /** Tags on commits no branch has, local or remote: whether the remote has them is not known here. Only when there are some. */
+  tags?:    string[];
   /** Why git was not asked at all (everything else is then null). */
   reason?:  string;
 }
@@ -200,7 +200,7 @@ export function checkoutSafety(appDir: string): CheckoutSafety {
   if (process.getuid?.() === 0 && !as.uid) return { ...unknown, reason: 'it belongs to root, so its git state is not read' };
   const lines = (args: string[]): string[] | null => {
     const r = spawnSync('git', ['-C', appDir, '-c', 'core.fsmonitor=false', ...args],
-      { ...as, encoding: 'utf-8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: { ...GIT_ENV, ...as.env, LC_ALL: 'C' } });
+      { ...as, encoding: 'utf-8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: { ...as.env, LC_ALL: 'C' } });
     // Git only warns about a directory it cannot read, and leaves it out.
     if (r.status !== 0 || /could not open directory/.test(r.stderr)) return null;
     return r.stdout.split('\n').filter(Boolean);
@@ -226,14 +226,21 @@ export function checkoutSafety(appDir: string): CheckoutSafety {
     // A submodule of another branch, or one taken out again, keeps its commits here.
     if (existsSync(join(appDir, '.git', 'modules')) && !index.some((l) => l.slice(2).startsWith('160000 '))) changes.push('m  .git/modules');
   }
-  const count = lines(['rev-list', '--count', 'HEAD', '--exclude=refs/stash', '--all', '--not', '--remotes']);
-  const unpushed = count && /^\d+$/.test(count[0] ?? '') ? Number(count[0]) : null;
+  const count = lines(['rev-list', '--count', 'HEAD', '--exclude=refs/stash', '--exclude=refs/tags/*', '--all', '--not', '--remotes']);
+  // Tags on none of those commits. The remote may have them (a fetch brings every tag), but only asking it would tell.
+  const tagged = lines(['rev-list', '--tags', '--not', 'HEAD', '--branches', '--remotes']);
+  const refs = lines(['for-each-ref', '--format=%(objectname) %(*objectname) %(refname:strip=2)', 'refs/tags']);
+  const off = new Set(tagged);
+  const tags = (refs ?? []).filter((l) => l.split(' ', 2).some((o) => off.has(o))).map((l) => l.split(' ').slice(2).join(' '));
+  // A tag git lists no commit for by name (a tag of a tag, in an older git) leaves the answer unknown.
+  const unpushed = tagged && refs && !(off.size && !tags.length) && count && /^\d+$/.test(count[0] ?? '') ? Number(count[0]) : null;
   const stashes = lines(['stash', 'list'])?.length ?? null;
   return {
-    clean: changes !== null && changes.length === 0 && unpushed === 0 && stashes === 0,
+    clean: changes !== null && changes.length === 0 && unpushed === 0 && off.size === 0 && stashes === 0,
     changes: changes ? changes.slice(0, 50) : null,
     unpushed,
     stashes,
+    ...(tags.length ? { tags } : {}),
   };
 }
 
@@ -254,8 +261,14 @@ export function checkoutRefusal(appId: string, s: CheckoutSafety, force: string)
   if (s.unpushed === null) { if (!s.reason) work.push('unpushed commits unknown'); }
   else if (s.unpushed) work.push(plural(s.unpushed, 'unpushed commit'));
   if (s.stashes) work.push(plural(s.stashes, 'stash'));
+  const tags = s.tags?.length
+    ? `${plural(s.tags.length, 'tag')} on no branch (${s.tags.slice(0, 3).join(', ')}${s.tags.length > 3 ? ', …' : ''})` : null;
+  const kept = 'the old tree, .git included, is kept in nexus/trash';
+  // The remote may have the tags already, so pushing is not the advice, and would not change this answer.
+  const ask = 'If git ls-remote --tags origin lists the same tags, nothing of them is lost';
+  if (tags && !work.length) return `'${appId}' is a dev checkout with ${tags}. ${ask}: replace it (${force}); ${kept}.`;
   return `'${appId}' is a dev checkout with work in no release: ${work.join(', ')}. `
-    + `Commit and push what belongs in the repository, save the rest elsewhere, or replace it anyway (${force}); the old tree, .git included, is kept in nexus/trash.`;
+    + `Commit and push what belongs in the repository, save the rest elsewhere, or replace it anyway (${force}); ${kept}.${tags ? ` It also has ${tags}. ${ask}.` : ''}`;
 }
 
 /** An install refused over a dev checkout that holds work (the shell answers 409 `dev-checkout`). */
@@ -280,7 +293,7 @@ function checkoutStatus(appDir: string): CheckoutStatus {
   let porcelain = '';
   try {
     porcelain = execFileSync('git', ['-C', appDir, 'status', '--porcelain'],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: GIT_ENV }).toString();
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: gitEnv() }).toString();
   } catch { /* not a work tree */ }
   const changes = porcelain.split('\n').filter(Boolean);
   return {
@@ -319,7 +332,7 @@ export function shellFetchPlace(appDir: string): FetchPlace {
   return {
     label: 'shell',
     run: (args) => execFileAsync('git', ['-C', appDir, ...args],
-      { timeout: 300_000, env: GIT_ENV, maxBuffer: 16 * 1024 * 1024 }),
+      { timeout: 300_000, env: gitEnv(), maxBuffer: 16 * 1024 * 1024 }),
   };
 }
 
@@ -364,7 +377,7 @@ function unstampManifest(appDir: string): void {
 
 function tryGitRaw(cwd: string, args: string[]): string | null {
   try {
-    return execFileSync('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: GIT_ENV }).toString();
+    return execFileSync('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: gitEnv() }).toString();
   } catch { return null; }
 }
 

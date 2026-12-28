@@ -37,6 +37,7 @@ import { parse } from 'yaml';
 import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, WORK_DIR_NAME } from '../app-manager/contracts.js';
 import { amApply } from './apply.js';
 import { seriesDigest, sha256Hex } from './digest.js';
+import { gitEnv } from './gitEnv.js';
 import { formatSeriesText, LEGACY_SERIES_FILE, normalizeSeriesDoc, PATCHES_DIR, SERIES_FILE } from './seriesFile.js';
 
 export { LEGACY_SERIES_FILE, PATCHES_DIR, SERIES_FILE };
@@ -53,8 +54,12 @@ function withoutUserinfo(text: string): string {
 
 export class SeriesError extends Error {}
 
-// Nobody can answer a credential prompt here.
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+/** Git in a patch repository or workspace: its config is the author's (gitEnv), the caller's git identity and signing kept. */
+const localEnv = (): NodeJS.ProcessEnv => gitEnv([
+  'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'SSH_AUTH_SOCK', 'GNUPGHOME', 'GPG_TTY',
+]);
+// Clone and fetch of a base: with the caller's credentials, which may be in any variable. Nobody can answer a prompt here.
+const NETWORK_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 
 /**
  * Tests only: a local root for patch repos (`<root>/<installationId>`)
@@ -91,7 +96,7 @@ export function safeDirectoryArgs(dir: string): string[] {
 
 function git(cwd: string, args: string[], opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): string {
   return execFileSync('git', [...safeDirectoryArgs(cwd), '-C', cwd, ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 60_000, env: opts.env ?? GIT_ENV, maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 60_000, env: opts.env ?? localEnv(), maxBuffer: 64 * 1024 * 1024,
   }).toString();
 }
 
@@ -224,7 +229,7 @@ export function baseCommitIn(repoDir: string, base: SeriesBase): string {
   const tree = tryGit(repoDir, ['rev-parse', '-q', '--verify', `${commit}:${base.path}`]);
   if (!tree) throw new SeriesError(`${base.path} does not exist at ${commit.slice(0, 12)}`);
   const fixed = {
-    ...GIT_ENV,
+    ...localEnv(),
     GIT_AUTHOR_NAME: 'Aura', GIT_AUTHOR_EMAIL: 'aura@aura.local', GIT_AUTHOR_DATE: '1970-01-01T00:00:00Z',
     GIT_COMMITTER_NAME: 'Aura', GIT_COMMITTER_EMAIL: 'aura@aura.local', GIT_COMMITTER_DATE: '1970-01-01T00:00:00Z',
   };
@@ -241,13 +246,13 @@ export function checkoutBase(dir: string, base: SeriesBase, opts: { timeout?: nu
   mkdirSync(dir, { recursive: true });
   try {
     execFileSync('git', ['clone', '-q', '--no-checkout', base.repository, dir],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 600_000, env: GIT_ENV });
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 600_000, env: NETWORK_ENV });
   } catch (err) {
     throw new SeriesError(`could not clone ${withoutUserinfo(base.repository)}: ${withoutUserinfo(gitError(err))}`);
   }
   // A commit that is on no branch (e.g. only tagged) may need its own fetch.
   if (!tryGit(dir, ['rev-parse', '-q', '--verify', `${base.commit}^{commit}`])) {
-    try { git(dir, ['fetch', '-q', 'origin', base.commit], { timeout: opts.timeout ?? 600_000 }); } catch { /* reported below */ }
+    try { git(dir, ['fetch', '-q', 'origin', base.commit], { timeout: opts.timeout ?? 600_000, env: NETWORK_ENV }); } catch { /* reported below */ }
   }
   const commit = baseCommitIn(dir, base);
   git(dir, ['checkout', '-q', '--detach', commit]);
@@ -342,7 +347,7 @@ export function applySeries(
   // Disabled patches stay in the series but are not applied; the rest are validated first.
   const active = patches.map((p, index) => ({ p, index })).filter(({ p }) => p.enabled !== false);
   assertPatchesValid(opts.target ?? { kind: 'app', appId: '' }, active.map(({ p }) => p));
-  return amApply(workTree, patches, { keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: GIT_ENV });
+  return amApply(workTree, patches, { keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: localEnv() });
 }
 
 /**

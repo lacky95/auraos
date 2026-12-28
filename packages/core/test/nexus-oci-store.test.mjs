@@ -22,6 +22,7 @@ import {
   publishFileList, withheldReason, hasCredentialContent, runtimeDataIgnoreLines, trackedRuntimeData, refuseTrackedRuntimeData, RuntimeDataTrackedError,
 } from '../dist/nexus/PublishFiles.js';
 import { publishGit } from '../dist/nexus/Publisher.js';
+import { withGitShim } from './git-shim-helper.mjs';
 import { parseCatalog, catalogRepo } from '../dist/nexus/OciCatalog.js';
 import { checkRegistryLogin, probeRegistryAddress, parseChallenge } from '../dist/nexus/RegistryProbe.js';
 import { splitOciUrl, orasHostFromUrl } from '../dist/nexus/RegistryConfig.js';
@@ -171,6 +172,41 @@ test('trackedRuntimeData with pushing: commits a push would send, not those alre
   gitIn(dir, 'commit', '-qm', 'clean');
   assert.deepEqual(trackedRuntimeData(dir, 'io.x.app', { pushing: ['main', '--not', '--remotes=origin'] }), [],
     'only the unpushed commits count');
+});
+
+test('trackedRuntimeData fails closed: a repository git cannot read is refused, never taken for clean', async () => {
+  const dir = leakyRepo();
+  const refused = (what) => (err) => {
+    assert.ok(err instanceof RuntimeDataTrackedError, String(err));
+    assert.equal(err.body.error, 'runtime-data-unchecked');
+    assert.match(err.body.message, what);
+    return true;
+  };
+  await withGitShim(() => assert.throws(() => refuseTrackedRuntimeData(dir, 'io.x.app'), refused(/could not read its tracked files/)), { fail: 'ls-files' });
+  await withGitShim(() => assert.throws(() => trackedRuntimeData(dir, 'io.x.app', { pushing: ['main'] }), refused(/could not read the commits to push/)), { fail: 'log' });
+  await withGitShim(() => assert.throws(() => trackedRuntimeData(dir, 'io.x.app'), refused(/could not read \.npmrc/)), { fail: 'cat-file' });
+  const broken = appDir({ 'a.ts': '', '.git/HEAD': 'nonsense' });
+  assert.throws(() => trackedRuntimeData(broken, 'io.x.app'), refused(/tracked files/));
+});
+
+test('trackedRuntimeData: a submodule is no unreadable file; odd names and tags off the branch are checked', () => {
+  const dir = appDir({ 'a.ts': '' });
+  gitIn(dir, 'init', '-q', '-b', 'main');
+  gitIn(dir, 'add', '-A');
+  gitIn(dir, 'update-index', '--add', '--cacheinfo', '160000,1111111111111111111111111111111111111111,.vendor');
+  gitIn(dir, 'commit', '-qm', 'one');
+  assert.deepEqual(trackedRuntimeData(dir, 'io.x.app', { pushing: ['main'] }), []);
+
+  gitIn(dir, 'checkout', '-q', '--detach');
+  mkdirSync(join(dir, 'odd "name"'));
+  writeFileSync(join(dir, 'odd "name"', '.env'), 'K=1');
+  writeFileSync(join(dir, 'secrets.json'), '{}');
+  gitIn(dir, 'add', 'odd "name"/.env', 'secrets.json');
+  gitIn(dir, 'commit', '-qm', 'off the branch');
+  gitIn(dir, 'tag', 'v0');
+  gitIn(dir, 'checkout', '-q', 'main');
+  assert.deepEqual(trackedRuntimeData(dir, 'io.x.app', { pushing: ['main'] }), []);
+  assert.deepEqual(trackedRuntimeData(dir, 'io.x.app', { pushing: ['main', '--tags'] }).map((f) => f.file), ['odd "name"/.env', 'secrets.json']);
 });
 
 test('refuseTrackedRuntimeData: the D105 body names the files and the fix', () => {

@@ -27,7 +27,7 @@ import { validateStagedDir } from './Validator.js';
 import { orasPushArtifact, orasSync } from './RegistryAuth.js';
 import { APP_ARTIFACT_TYPE, APP_REPO_PREFIX, buildStoreAnnotations } from './ociMetadata.js';
 import { readListing, screenshotInput, writeListing, type ListingInput } from './OciListing.js';
-import { publishFileList, refuseTrackedRuntimeData, type PublishFileList } from './PublishFiles.js';
+import { authorGitOptions, publishFileList, refuseTrackedRuntimeData, type PublishFileList } from './PublishFiles.js';
 import { buildPublishMarker, PUBLISH_MARKER, readAppSource, stampManifest, type PublishMarker } from './AppSource.js';
 import { upsertOciCatalog } from './OciCatalog.js';
 import type { AppManifest } from '../types/manifest.js';
@@ -151,7 +151,7 @@ function resolveTargetRepo(appPath: string, flag: string | undefined, manifest: 
   // this app. Works for monorepo apps + standalone repos alike.
   try {
     const url = execFileSync('git', ['-C', appPath, 'remote', 'get-url', 'origin'],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString().trim();
+      { ...authorGitOptions(appPath), stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString().trim();
     if (url) return normaliseRepo(url);
   } catch { /* not a git repo */ }
   throw new Error(

@@ -15,6 +15,8 @@ import {
   applySeries, baseCommitIn, buildTree, checkoutBase, exportPatches, formatSeries, initRepo, parseSeries,
   readPatches, readSeries, safeDirectoryArgs, saveSeries, SERIES_FILE, SeriesError,
 } from '../dist/patches/series.js';
+import * as systemPatches from '../dist/release/systemPatches.js';
+import { envFaults, withGitShim } from './git-shim-helper.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
   { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -162,6 +164,32 @@ test('a base with path: the subdirectory is the root, the same base gives the sa
   const r = buildTree(join(u.root, 'cand'), { ...base, commit: next }, patches);
   assert.equal(r.ok, true);
   assert.match(readFileSync(join(u.root, 'cand', 'status.js'), 'utf-8'), /"busy"[\s\S]*"v3"/);
+});
+
+test('git in a workspace or patch repo gets a small environment; the caller\'s git identity stays', async () => {
+  const u = upstream();
+  const root = mkdtempSync(join(tmpdir(), 'aura-env-'));
+  const ws = join(root, 'ws');
+  checkoutBase(ws, { repository: u.repo, commit: u.base });
+  git(ws, 'checkout', '-q', '-b', 'patches');
+  writeFileSync(join(ws, 'status.js'), readFileSync(join(ws, 'status.js'), 'utf-8').replace('"idle"', '"busy"'));
+  git(ws, 'commit', '-qam', 'busy');
+  // The system store has the same shape: seriesLog reads it (release/systemPatches.ts).
+  const repo = systemPatches.storeDir(root);
+  mkdirSync(repo, { recursive: true });
+  const before = process.env.GIT_AUTHOR_NAME;
+  process.env.GIT_AUTHOR_NAME = 'Someone';
+  try {
+    const { calls } = await withGitShim(() => {
+      saveSeries(repo, { target: { kind: 'app', appId: 'io.test.app' }, base: { repository: u.repo, commit: u.base }, patches: exportPatches(ws, u.base), message: 'save' });
+      git(ws, 'reset', '-q', '--hard', u.base);
+      assert.equal(applySeries(ws, readPatches(repo, readSeries(repo, 'HEAD'), 'HEAD')).ok, true);
+    });
+    // The two calls of this test's own git() above are not the library's.
+    assert.deepEqual(envFaults(calls.filter((c) => c.GCM_INTERACTIVE)), []);
+    assert.deepEqual(envFaults((await withGitShim(() => assert.equal(systemPatches.seriesLog(root).length, 1))).calls), []);
+  } finally { if (before === undefined) delete process.env.GIT_AUTHOR_NAME; else process.env.GIT_AUTHOR_NAME = before; }
+  assert.equal(git(repo, 'log', '-1', '--format=%an'), 'Someone');
 });
 
 // Repos the shell creates (as root) and the Terminal opens, or the other way
