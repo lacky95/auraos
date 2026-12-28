@@ -25,10 +25,12 @@
  *     key and close listeners;
  *   - focus restore on close.
  * Optional:
- *   - `guards`: the KBD-GUARD timing of lib/approvals/dialogClient.ts (no
- *     deciding key for `keyboardMs`, no click or tap on a button for
- *     `pointerMs`), where only deciding keys are held (`decisiveKey`, owner,
- *     2026-12-23);
+ *   - `guards`: the KBD-GUARD timing of lib/approvals/dialogClient.ts, as the
+ *     owner dialog has it (owner, 2026-12-28): until both `keyboardMs` and
+ *     `pointerMs` are over nothing decides, by key, click, tap, close request
+ *     or a close the browser does on its own, nor does a press begun before
+ *     the end; the answers carry `aria-disabled` meanwhile. Only deciding keys
+ *     are held (`decisiveKey`, owner, 2026-12-23), and only the `answers`;
  *   - `keyboardHost`: `data-aura-keyboard-host`, and the shell's virtual
  *     keyboard reaches the dialog through lib/keyboard/dialogKeys.ts.
  *
@@ -128,8 +130,8 @@ export function watchClose(dlg: HTMLDialogElement, onForeignClose: () => void): 
 // ── guards ─────────────────────────────────────────────────────────────────
 
 export interface DialogGuards {
-  /** Start both guards at `at` (a new request starts them again). */
-  arm(at: number): void;
+  /** Start both guards now (a new request starts them again). */
+  arm(): void;
   /** No guards (an unguarded dialog, a hidden one). */
   clear(): void;
   /** The keyboard guard runs: no deciding key. */
@@ -138,13 +140,21 @@ export interface DialogGuards {
   pointer(): boolean;
   /** Milliseconds of the keyboard guard left (0: none). */
   keysLeft(): number;
-  /** A press that began at `since` began before the guards' end: its release (a keyup, a click) must not decide later. */
+  /** A press that began at `since` (on `guardNow`) began before the guards' end: its release (a keyup, a click) must not decide later. */
   beganInside(since: number): boolean;
 }
 
 /**
+ * The guards' clock: monotonic, so a step of the wall clock (NTP, by hand,
+ * after a sleep) neither ends a guard early nor prolongs it. It may stand
+ * still while the device sleeps, which only lengthens a guard. Never compare
+ * it with `Date.now()` (a request's expiry, held-at).
+ */
+export const guardNow = (): number => performance.now();
+
+/**
  * The KBD-GUARD timing (lib/approvals/dialogClient.ts, owner 2026-11-29).
- * `data-guarded` is on the dialog while the keyboard guard runs (styling, and
+ * `data-guarded` is on the dialog while either guard runs (styling, and
  * what tests and e2e wait on); `onMark` runs each time it is set or removed.
  */
 export function createGuards(dlg: HTMLElement, lengths: { keyboardMs: number; pointerMs: number }, onMark?: () => void): DialogGuards {
@@ -152,7 +162,8 @@ export function createGuards(dlg: HTMLElement, lengths: { keyboardMs: number; po
   let guardEnd: ReturnType<typeof setTimeout> | null = null;
   const mark = (on: boolean) => { dlg.toggleAttribute('data-guarded', on); onMark?.(); };
   return {
-    arm(at) {
+    arm() {
+      const at = guardNow();
       guard = { keysUntil: at + lengths.keyboardMs, pointerUntil: at + lengths.pointerMs };
       mark(true);
       if (guardEnd) clearTimeout(guardEnd);
@@ -160,15 +171,15 @@ export function createGuards(dlg: HTMLElement, lengths: { keyboardMs: number; po
       // A timer may fire a moment early: the mark goes only once the clock says so.
       const end = () => {
         if (guard !== mine) return;
-        const left = mine.keysUntil - Date.now();
+        const left = Math.max(mine.keysUntil, mine.pointerUntil) - guardNow();
         if (left > 0) guardEnd = setTimeout(end, left); else mark(false);
       };
-      guardEnd = setTimeout(end, lengths.keyboardMs);
+      guardEnd = setTimeout(end, Math.max(lengths.keyboardMs, lengths.pointerMs));
     },
     clear() { guard = null; mark(false); },
-    keys: () => !!guard && Date.now() < guard.keysUntil,
-    pointer: () => !!guard && Date.now() < guard.pointerUntil,
-    keysLeft: () => (guard ? guard.keysUntil - Date.now() : 0),
+    keys: () => !!guard && guardNow() < guard.keysUntil,
+    pointer: () => !!guard && guardNow() < guard.pointerUntil,
+    keysLeft: () => (guard ? guard.keysUntil - guardNow() : 0),
     beganInside: (since) => !!guard && since < Math.max(guard.keysUntil, guard.pointerUntil),
   };
 }
@@ -222,6 +233,8 @@ export interface ShellDialogController<Q, A> {
   pending(): number;
   /** Is the dialog on screen for the current question? */
   shown(): boolean;
+  /** A guard runs: nothing decides now. What an answer's own handler asks before it acts, whatever called it. */
+  guarded(): boolean;
   /** The guards, when the options asked for them. */
   readonly guards: DialogGuards | null;
 }
@@ -237,6 +250,13 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
   let wired: { dlg: HTMLDialogElement; surface: SurfaceHandle; closer: { close(): void } } | null = null;
   let guards: DialogGuards | null = null;
   let popKeys: (() => void) | null = null;
+  const guarded = (): boolean => !!guards && (guards.keys() || guards.pointer());
+  /** With guards: when the last pointer press and the last Space press began (`guardNow`). One begun during the guards decides nothing when it ends. */
+  let pressedAt = -Infinity;
+  let spaceAt = -Infinity;
+  const isSpace = (key: string) => key === ' ' || key === 'Spacebar';
+  /** The guards hold this key: a deciding one while they run, and its repeat afterwards (a key held since before their end). */
+  const heldKey = (key: string, repeat: boolean, at: Element | null): boolean => !!guards && (guarded() || repeat) && decisiveKey(key, at);
 
   const controlsOf = (dlg: HTMLDialogElement) => o.controls?.() ?? focusables(dlg, (el) => !el.closest('#virtual-keyboard, [data-aura-keyboard-toggle]'));
 
@@ -249,18 +269,30 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     if (!dlg.hasAttribute('aria-modal')) dlg.setAttribute('aria-modal', 'true');
     if (o.keyboardHost) dlg.setAttribute('data-aura-keyboard-host', '');
     const surface = register({ id: o.id, cls, element: () => dlg, modal: true, exclusive: true, ownerOnly: cls === 'security' });
-    const closer = watchClose(dlg, () => { if (current && isShown && !dlg.open) requestCancel(); });
-    // The browser's close request (Android back, a CloseWatcher) is Esc: the cancel, never during the keyboard guard.
-    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); if (current && !guards?.keys()) requestCancel(); });
+    const closer = watchClose(dlg, () => {
+      if (!current || !isShown || dlg.open) return;
+      // During the guards the question stays up, undecided.
+      if (guarded()) { dlg.showModal(); dlg.focus(); return; }
+      requestCancel();
+    });
+    // The browser's close request (Android back, a CloseWatcher) is Esc: the cancel, never during the guards.
+    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); if (current && !guarded()) requestCancel(); });
     if (o.guards) {
-      guards = createGuards(dlg, o.guards);
-      // The pointer guard: a click or tap on a button does nothing; during the keyboard guard neither does a keyboard-made one.
+      const g = guards = createGuards(dlg, o.guards, () => {
+        for (const b of o.answers()) if (guarded()) b.setAttribute('aria-disabled', 'true'); else b.removeAttribute('aria-disabled');
+      });
+      // A click on an answer does nothing during the guards, nor after them when its press (a pointer
+      // click: `detail` above 0) began before their end or was never seen.
+      window.addEventListener('pointerdown', (e) => { if (e.isPrimary) pressedAt = guardNow(); }, { capture: true });
       dlg.addEventListener('click', (e) => {
-        if (!(e.target as Element | null)?.closest?.('button')) return;
-        if (guards!.pointer() || (guards!.keys() && e.detail === 0)) { e.preventDefault(); e.stopImmediatePropagation(); }
+        const button = (e.target as Element | null)?.closest?.('button');
+        if (!button || !o.answers().includes(button)) return;
+        if (guarded() || (e.detail > 0 && g.beganInside(pressedAt))) { e.preventDefault(); e.stopImmediatePropagation(); }
       }, { capture: true });
+      // A deciding key's keyup (a button's Space acts on it) and keypress too, and the keyup of a Space pressed before the end.
       const swallow = (e: KeyboardEvent) => {
-        if (dlg.open && guards!.keys() && !e.isComposing && decisiveKey(e.key, document.activeElement)) { e.preventDefault(); e.stopPropagation(); }
+        const held = guarded() || (e.type === 'keyup' && isSpace(e.key) && g.beganInside(spaceAt));
+        if (dlg.open && held && !e.isComposing && decisiveKey(e.key, document.activeElement)) { e.preventDefault(); e.stopPropagation(); }
       };
       window.addEventListener('keyup', swallow, { capture: true });
       window.addEventListener('keypress', swallow, { capture: true });
@@ -294,7 +326,8 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     const dlg = wired?.dlg;
     if (!dlg?.open || !current || !isShown) return;
     const at = document.activeElement as HTMLElement | null;
-    if (guards?.keys() && !e.isComposing && decisiveKey(e.key, at)) { e.preventDefault(); e.stopPropagation(); return; }
+    if (e.isTrusted && !e.repeat && isSpace(e.key)) spaceAt = guardNow();
+    if (!e.isComposing && heldKey(e.key, e.repeat, at)) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.isComposing) return;
     if (trusted && swallowUntrusted(e)) return;
     if (dialogKey(dlg, e.key, { shift: e.shiftKey, repeat: e.repeat, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }, at)) {
@@ -309,7 +342,7 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     if (!dlg?.open || !isShown) return false;
     const at = document.activeElement as HTMLElement | null;
     if (!at || !dlg.contains(at)) return false;
-    if (guards?.keys() && input.action !== 'text' && decisiveKey(input.key ?? '', at)) return false;
+    if (input.action !== 'text' && heldKey(input.key ?? '', !!input.repeat, at)) return false;
     if (input.action === 'keyup') return true;
     const m = input.modifiers ?? {};
     if (input.action === 'keydown' && dialogKey(dlg, input.key ?? '', { shift: m.shift, repeat: input.repeat, alt: m.alt, ctrl: m.ctrl, meta: m.meta }, at)) return true;
@@ -328,7 +361,7 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     if (!w.dlg.open) w.dlg.showModal();
     isShown = true;
     w.surface.setActive(true);
-    guards?.arm(Date.now());
+    guards?.arm();
     if (o.keyboardHost && !popKeys) popKeys = pushDialogKeyHandler(virtualKey);
     if (w.surface.mayTakeFocus()) (o.initialFocus?.() ?? w.dlg).focus();
   }
@@ -399,6 +432,7 @@ export function createShellDialog<Q, A>(o: ShellDialogOptions<Q, A>): ShellDialo
     current: () => current?.q ?? null,
     pending: () => queue.length + (current ? 1 : 0),
     shown: () => isShown,
+    guarded,
     get guards() { return guards; },
   };
 }

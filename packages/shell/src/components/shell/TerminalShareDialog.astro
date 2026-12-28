@@ -11,7 +11,7 @@
  * (lib/presentation/shellDialog.ts), which also centres it.
  */
 ---
-<dialog id="aura-terminal-share" role="dialog" aria-modal="true" aria-labelledby="aura-terminal-share-title">
+<dialog id="aura-terminal-share" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="aura-terminal-share-title">
   <form id="aura-terminal-share-form">
     <div id="aura-terminal-share-title">SHOW TERMINAL SESSION</div>
     <p><strong id="aura-terminal-share-app"></strong> asks to show Terminal session <code id="aura-terminal-share-session"></code>.</p>
@@ -39,6 +39,7 @@
     font-family: var(--aura-font-mono);
     font-size: 0.8rem;
   }
+  #aura-terminal-share:focus { outline: none; }
   #aura-terminal-share::backdrop { background: color-mix(in srgb, var(--aura-color-bg) 88%, transparent); }
   #aura-terminal-share-title { color: var(--aura-color-warning); font-weight: 700; letter-spacing: 0.08em; }
   .aura-terminal-share-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
@@ -50,4 +51,5 @@
     font: inherit;
     cursor: pointer;
   }
+  .aura-terminal-share-actions button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 </style>

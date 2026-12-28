@@ -12,11 +12,14 @@
  * It is a generic shell dialog (lib/presentation/shellDialog.ts, owner
  * 2026-12-23): centred, a labelled modal, only the owner's own keys count
  * (D17), Tab stays inside, the arrows move between CANCEL and SHOW IT, Esc
- * and the browser's close request decline. While the screen is locked it is
- * hidden (it used to sit above the lock screen in the top layer) and comes
- * back on unlock with the same request.
+ * and the browser's close request decline. It opens focused on the dialog
+ * itself and has the owner dialog's guards (owner, 2026-12-28): for 3 s after
+ * it is shown, and again after an unlock, nothing answers it. While the
+ * screen is locked it is hidden (it used to sit above the lock screen in the
+ * top layer) and comes back on unlock with the same request.
  */
 import { onAuraChannel, replyTo, type AuraChannelEvent } from './auraChannelShell.ts';
+import { KEYBOARD_GUARD_MS, POINTER_GUARD_MS } from './approvals/dialogClient.ts';
 import { createShellDialog } from './presentation/shellDialog.ts';
 
 interface ShareQuestion { ev: AuraChannelEvent; appId: string; sessionId: string }
@@ -61,8 +64,8 @@ export function initTerminalShareDialog(): void {
     present: (q) => { e.app.textContent = q.appId; e.session.textContent = q.sessionId; },
     controls: () => [e.cancel, e.allow],
     answers: () => [e.cancel, e.allow],
-    initialFocus: () => e.allow,
     cancel: () => ({ ok: false, reason: 'declined' }),
+    guards: { keyboardMs: KEYBOARD_GUARD_MS, pointerMs: POINTER_GUARD_MS },
   });
   let checking = false;
 
@@ -79,11 +82,11 @@ export function initTerminalShareDialog(): void {
     const a = await dialog.ask({ ev, appId, sessionId });
     reply(ev, a.ok, a.reason);
   });
-  e.cancel.addEventListener('click', () => dialog.answer({ ok: false, reason: 'declined' }));
+  e.cancel.addEventListener('click', () => { if (!dialog.guarded()) dialog.answer({ ok: false, reason: 'declined' }); });
   e.form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const q = dialog.current();
-    if (!q || !dialog.shown()) return;
+    if (!q || !dialog.shown() || dialog.guarded()) return;
     const r = await share({ appId: q.appId, sessionId: q.sessionId });
     if (dialog.current() !== q) return;
     dialog.answer(r.ok ? { ok: true } : { ok: false, reason: String(r.body['error'] ?? 'failed') });

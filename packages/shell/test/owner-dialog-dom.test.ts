@@ -80,11 +80,14 @@ const later = $<HTMLButtonElement>('aura-owner-password-later');
 const feedback = $<HTMLTextAreaElement>('aura-owner-password-feedback');
 const focused = () => dom.document.activeElement as unknown as HTMLElement | null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The real clocks, for the tests that step or freeze what the dialog reads. */
+const realNow = performance.now.bind(performance);
+const realDate = Date.now.bind(Date);
 
 async function until(cond: () => boolean, what: string, ms = 2000): Promise<void> {
-  const end = Date.now() + ms;
+  const end = realNow() + ms;
   while (!cond()) {
-    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    if (realNow() > end) throw new Error(`timed out: ${what}`);
     await sleep(5);
   }
 }
@@ -548,6 +551,100 @@ function letGo(el: HTMLElement): boolean {
   el.dispatchEvent(ev as unknown as Event);
   return ev.defaultPrevented;
 }
+
+/** Every route to an answer, by mouse, touch and keyboard. */
+function tryAll(): void {
+  $('aura-owner-password-form').dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event);
+  for (const b of [block, cancel, later, approve]) {
+    tap(b);
+    b.click();
+    b.focus();
+    for (const k of ['Enter', ' ', 'Escape']) { key(k); key(k, { type: 'keyup' }); }
+  }
+  dlg.dispatchEvent(new dom.Event('cancel', { cancelable: true }) as unknown as Event);
+}
+
+test('guards: a press on Approve, Deny or Deny and block at 2990 ms decides nothing, let go later neither; at 3000 ms a fresh one does', async () => {
+  // Both clocks stand still where the test puts them: 10 ms before the end can't be hit in real time.
+  const [wall, mono] = [realDate(), realNow()];
+  let at = 0;
+  Date.now = () => wall + at;
+  performance.now = () => mono + at;
+  try {
+    for (const [button, decision, blocks] of [[approve, 'approve', undefined], [cancel, 'deny', undefined], [block, 'deny', true]] as const) {
+      at = 0;
+      const view = approval({ blockable: 'com.example.notes' });
+      await serve(view);
+      at = 2990;
+      await sleep(300); // past the dialog's own tick: nothing woke early
+      assert.equal(button.getAttribute('aria-disabled'), 'true', `${button.id} looks inactive`);
+      assert.equal(dlg.hasAttribute('data-guarded'), true);
+      tap(button);
+      button.click();
+      button.focus();
+      for (const k of ['Enter', ' ', 'Escape']) { key(k); key(k, { type: 'keyup' }); }
+      pointerDown(button); // held over the end
+      await sleep(10);
+      assert.equal(dlg.open, true, `${button.id} at 2990 ms`);
+      assert.equal(decisions.length, 0, `${button.id} at 2990 ms`);
+      at = 3000;
+      await until(() => !button.hasAttribute('aria-disabled') && !button.disabled, 'the guard ends', 4000);
+      assert.equal(letGo(button), true, 'let go after the end');
+      await sleep(10);
+      assert.equal(decisions.length, 0, `${button.id} pressed at 2990 ms, let go at 3000 ms`);
+      assert.equal(tap(button), false);
+      await closed();
+      assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision, d.body['block']]), [[view.id, decision, blocks]]);
+    }
+  } finally {
+    Date.now = realDate;
+    performance.now = realNow;
+  }
+});
+
+test('guards: the wall clock stepping forward 5 s right after a request is shown decides nothing, by any route', async () => {
+  const view = approval({ class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });
+  const at = await serve(view);
+  try {
+    Date.now = () => realDate() + 5000;
+    for (const wait of [0, 300]) { // before and after the dialog's own tick
+      await sleep(wait);
+      tryAll();
+      dlg.close();
+      await sleep(20);
+      assert.equal(dlg.open, true);
+      assert.equal(decisions.length, 0, 'nothing decided');
+      assert.equal(dlg.hasAttribute('data-guarded'), true);
+      for (const b of [block, cancel, later, approve]) assert.equal(b.getAttribute('aria-disabled'), 'true', b.id);
+      assert.match(approve.textContent ?? '', /^APPROVE \([23]\)$/, 'the countdown did not jump');
+    }
+  } finally { Date.now = realDate; }
+  await guardsOver(at);
+  key('Escape');
+  await closed();
+  decisions.splice(0);
+});
+
+test('guards: the wall clock stepping back 1 h still ends them after 3 s', async () => {
+  const view = approval({ class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });
+  await serve(view);
+  const since = realNow();
+  try {
+    Date.now = () => realDate() - 3_600_000;
+    await sleep(since + KEYBOARD_GUARD_MS + 60 - realNow());
+    assert.equal(dlg.hasAttribute('data-guarded'), false, 'the mark is gone');
+    for (const b of [block, cancel, later, approve]) assert.equal(b.hasAttribute('aria-disabled'), false, b.id);
+    assert.equal(approve.textContent, 'APPROVE');
+    assert.equal(approve.disabled, false);
+    assert.equal(tap(approve), false);
+    await closed();
+    assert.deepEqual(decisions.splice(0).map((d) => [d.id, d.decision]), [[view.id, 'approve']]);
+  } finally {
+    Date.now = realDate;
+    // On a failure the request must not stay up for the next test.
+    if (dlg.open) { await sleep(20); key('Escape'); }
+  }
+});
 
 test('guards: no other route decides either (form submit, scripted clicks, close request, Later), and the answer buttons say so', async () => {
   const view = approval({ class: 'deferrable', action: 'app.source.open', blockable: 'com.example.notes' });

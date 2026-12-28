@@ -56,6 +56,8 @@ initTerminalShareDialog();
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => doc.getElementById(id) as unknown as T;
 const focused = () => doc.activeElement as unknown as HTMLElement | null;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Wait until the guards of `dlg` are over (its `data-guarded` goes). */
+const guardsOver = (dlg: HTMLElement) => until(() => !dlg.hasAttribute('data-guarded'), 'the guards end', 4000);
 async function until(cond: () => boolean, what: string, ms = 2000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -74,7 +76,12 @@ function key(k: string, opts: { shiftKey?: boolean; repeat?: boolean; trusted?: 
   target.dispatchEvent(ev as unknown as Event);
   return ev.defaultPrevented;
 }
-function tap(el: HTMLElement): boolean {
+/** A press of the primary pointer, and its release (the click alone). */
+function pointerDown(el: HTMLElement): void {
+  el.dispatchEvent(new dom.PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerId: 1 }) as unknown as Event);
+}
+function tap(el: HTMLElement): boolean { pointerDown(el); return letGo(el); }
+function letGo(el: HTMLElement): boolean {
   const ev = new dom.MouseEvent('click', { bubbles: true, cancelable: true, composed: true, detail: 1 });
   el.dispatchEvent(ev as unknown as Event);
   return ev.defaultPrevented;
@@ -297,6 +304,61 @@ test('generic guards: no deciding key for keyboardMs (typing, Tab and arrows wor
   assert.equal(await a, 'yes');
 });
 
+test('generic guards, as the owner dialog has them: a close request or a foreign close inside them, a press begun before their end and a wall clock step decide nothing', async () => {
+  doc.body.insertAdjacentHTML('beforeend', '<dialog id="guarded2" tabindex="-1"><button id="g2-help" type="button">HELP</button><button id="g2-no" type="button">NO</button><button id="g2-yes" type="button">YES</button></dialog>');
+  const dlg = $<HTMLDialogElement>('guarded2');
+  const [gno, gyes] = [$<HTMLButtonElement>('g2-no'), $<HTMLButtonElement>('g2-yes')];
+  let helped = 0;
+  $('g2-help').addEventListener('click', () => { helped++; });
+  const g = createShellDialog<string, string>({
+    id: 'guarded2', dialog: () => dlg, present: () => {}, answers: () => [gno, gyes], cancel: () => 'cancel',
+    guards: { keyboardMs: 300, pointerMs: 300 },
+  });
+  gno.addEventListener('click', () => g.answer('no'));
+  gyes.addEventListener('click', () => g.answer('yes'));
+  const answers: string[] = [];
+  const ask = () => { void g.ask('q').then((a) => answers.push(a)); };
+  const undecided = async (what: string) => { await sleep(10); assert.deepEqual(answers, [], what); assert.equal(dlg.open, true, what); };
+  const wall = Date.now.bind(Date);
+  try {
+    ask();
+    Date.now = () => wall() + 5000;
+    assert.equal(g.guarded(), true);
+    for (const b of [gno, gyes]) assert.equal(b.getAttribute('aria-disabled'), 'true');
+    assert.equal(tap($('g2-help')), false, 'a button that decides nothing works at once');
+    assert.equal(helped, 1);
+    dlg.dispatchEvent(new dom.Event('cancel', { cancelable: true }) as unknown as Event);
+    await undecided('the close request');
+    dlg.close();
+    await undecided('a close the browser does on its own');
+    assert.equal(focused(), dlg);
+    assert.equal(tap(gyes), true);
+    gyes.click();
+    gyes.focus();
+    key(' ');
+    pointerDown(gyes);
+    await undecided('tap, click and Space');
+    Date.now = () => wall() - 3_600_000;
+    await sleep(340);
+  } finally { Date.now = wall; }
+  assert.equal(dlg.hasAttribute('data-guarded'), false, 'over in time, whatever the wall clock did');
+  assert.equal(g.guarded(), false);
+  for (const b of [gno, gyes]) assert.equal(b.hasAttribute('aria-disabled'), false);
+  assert.equal(key(' ', { type: 'keyup' }), true, 'the Space pressed before: its keyup makes no click');
+  assert.equal(letGo(gyes), true, 'nor does the pointer pressed before');
+  for (const k of ['Escape', 'Enter', ' ']) assert.equal(key(k, { repeat: true }), true, `a held ${k}`);
+  await undecided('presses begun before the end');
+  assert.equal(key(' '), false);
+  assert.equal(key(' ', { type: 'keyup' }), false, 'a fresh Space is the browser\'s click');
+  assert.equal(tap(gyes), false);
+  await until(() => answers.length === 1, 'a fresh tap answers');
+  ask();
+  await guardsOver(dlg);
+  dlg.close();
+  await until(() => answers.length === 2, 'a foreign close after the guards is the cancel');
+  assert.deepEqual(answers, ['yes', 'cancel']);
+});
+
 // ── terminal share (D25) ──────────────────────────────────────────────────
 
 const APP_ORIGIN = 'https://notes1a2b3c4d--aura-shell.test';
@@ -333,7 +395,10 @@ test('terminal share: centred labelled modal, the app from its frame; synthetic 
   const cs = dom.getComputedStyle(sdlg as never);
   assert.equal(cs.position, 'fixed', 'no longer pinned to the top left');
   for (const side of ['top', 'right', 'bottom', 'left'] as const) assert.equal(cs.getPropertyValue(`margin-${side}`), 'auto');
-  assert.equal(focused(), allow);
+  assert.equal(focused(), sdlg, 'the dialog itself, no button');
+  await guardsOver(sdlg);
+  assert.equal(focused(), sdlg, 'the end of the guards moves no focus');
+  allow.focus();
   assert.equal(key('Enter', { trusted: false }), true, 'an agent\'s Enter is swallowed');
   assert.equal(key('ArrowLeft', { trusted: false }), true);
   assert.equal(focused(), allow);
@@ -345,6 +410,39 @@ test('terminal share: centred labelled modal, the app from its frame; synthetic 
   await until(() => !!resultOf(id), 'answered');
   assert.deepEqual({ ok: resultOf(id)!['ok'], reason: resultOf(id)!['reason'] }, { ok: false, reason: 'declined' });
   assert.equal(sdlg.open, false);
+});
+
+test('terminal share: for 3 s nothing answers it, by key, tap, submit or close; then a fresh press does (owner, 2026-12-28)', async () => {
+  const id = askShare();
+  await until(() => sdlg.open, 'share dialog open');
+  const at = performance.now();
+  key('Enter'); // a key in flight as it opens
+  key(' ');
+  for (const ms of [0, 1050, 2700]) {
+    await sleep(Math.max(0, at + ms - performance.now()));
+    for (const b of [allow, cancelBtn]) {
+      assert.equal(b.getAttribute('aria-disabled'), 'true', `${b.id} looks inactive at ${ms} ms`);
+      tap(b);
+      b.click();
+      b.focus();
+      assert.equal(focused(), b, 'the focus moves at once');
+      for (const k of ['Enter', ' ', 'Escape']) { assert.equal(key(k), true); key(k, { type: 'keyup' }); }
+    }
+    $('aura-terminal-share-form').dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }) as unknown as Event);
+    sdlg.dispatchEvent(new dom.Event('cancel', { cancelable: true }) as unknown as Event);
+    sdlg.close();
+    await sleep(20);
+    assert.equal(sdlg.open, true, `still asked at ${ms} ms`);
+    assert.equal(resultOf(id), undefined);
+    assert.deepEqual(shares, []);
+  }
+  await guardsOver(sdlg);
+  assert.ok(performance.now() - at >= 2980, 'not early');
+  for (const b of [allow, cancelBtn]) assert.equal(b.hasAttribute('aria-disabled'), false);
+  tap(allow);
+  await until(() => !!resultOf(id), 'granted');
+  assert.equal(resultOf(id)!['ok'], true);
+  assert.equal(shares.splice(0).length, 1);
 });
 
 test('terminal share: hidden while the screen is locked, back after unlock with the same request; SHOW IT grants', async () => {
@@ -361,6 +459,10 @@ test('terminal share: hidden while the screen is locked, back after unlock with 
   assert.equal($('aura-terminal-share-session').textContent, 'sess-1');
   allow.focus();
   assert.equal(key('Enter'), true);
+  await sleep(10);
+  assert.deepEqual(shares, [], 'the guards start again after the unlock');
+  await guardsOver(sdlg);
+  assert.equal(key('Enter'), true);
   await until(() => !!resultOf(id), 'granted');
   assert.equal(resultOf(id)!['ok'], true);
   assert.deepEqual(shares, [{ appId: 'com.example.notes', sessionId: 'sess-1' }]);
@@ -373,6 +475,7 @@ test('terminal share asked while locked waits for the unlock', async () => {
   assert.equal(sdlg.open, false);
   await setLock(false);
   await until(() => sdlg.open, 'shown after unlock');
+  await guardsOver(sdlg);
   cancelBtn.click();
   await until(() => !!resultOf(id), 'declined');
   assert.equal(resultOf(id)!['ok'], false);
