@@ -161,10 +161,13 @@ test('an aggregation started before invalidate() never becomes the memo', async 
     const p = a.refresh();
     a.invalidate();                               // e.g. a source got a login while it ran
     const during = a.get();                        // a read after the invalidate never joins the stale run
-    await p;
-    assert.equal(a.memo, null, 'the stale result is not the memo');
-    await during;
-    assert.ok(a.memo && a.memoAt > 0, 'the read after the invalidate set its own memo');
+    const stale = await p;                        // either run may finish first: only WHOSE result is the memo counts
+    assert.ok(stale, 'the stale run has a result of its own');
+    assert.notEqual(a.memo, stale, 'the stale result is not the memo');
+    const fresh = await during;
+    assert.notEqual(fresh, stale, 'the read after the invalidate did not join the stale run');
+    assert.equal(a.memo, fresh, 'the read after the invalidate set its own memo');
+    assert.ok(a.memoAt > 0);
   });
 });
 
