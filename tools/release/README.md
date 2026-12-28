@@ -90,6 +90,12 @@ latest: <the same six fields>
   `AURAOS-RELEASE-LINE-V1`, the release keys). Later commits on the branch keep it while the file stays the same; a changed
   file without a signature makes the line unknown and stops its updates. The serial rises by at least one each time;
   an installation never accepts a lower one again.
+- An installation that runs a signed version of a line needs that line's valid manifest even to leave the line: without one,
+  every update and switch is refused (`no-line`), unless its line is saved. Keep the branch and the manifest of a line that ended.
+- **Opening a line is one atomic push**: the new line's manifest (`tracking`) and the old line's next one (`frozen`), each
+  signed. With two `tracking` manifests in the source both lines and `main` are refused (`two-tracking`), so between two
+  separate pushes nobody could update: `git push --atomic origin release/rc10 release/rc11 refs/tags/line/rc10/2
+  refs/tags/line/rc11/1`.
 - **Publish the manifest of `main` together with the first line manifest.** As soon as one branch has a manifest, an
   install without `--line` needs a valid one on `main`.
 
@@ -117,8 +123,23 @@ node tools/release/line.mjs tag --doc line.json --sig line.sig
 node tools/release/main-head.mjs check --commit <commit> --old FETCH_HEAD         # prints the owner's push
 ```
 
+**Every new head of `main` needs its own signed manifest.** A Developer checkout installs the head of `main` itself, so its
+update is refused (`manifest-unsigned`) unless that head is exactly the commit the manifest tag signs; the rule does not
+apply while the source has no manifest at all. A commit pushed on top of it, also one that leaves `release.yaml` alone, stops
+all of these updates until the next signed head. `main-head.mjs check` refuses such a commit too (`main-parents`, or
+`manifest-mismatch` when only the signature is for another commit). Development goes to another branch.
+
 A Developer checkout then updates only while `main` recommends a version of its own line that is not older; crossing to the
 next line is a merge by hand. The channel `main` (unsigned) installs whatever this head is.
+
+### A damaged `lines.json` on an installation
+
+`/data/aura/release/lines.json` holds the highest manifest serial an installation accepted per line. When it cannot be read,
+the list and every update are refused (`lines-record`): without it a replayed old manifest could not be told. The owner
+restores it from a backup of the data volume. Without one, the host operator moves the file away (keep it) after comparing
+the serials that `git ls-remote --tags <source> 'refs/tags/line/*'` shows with the ones published by the maintainer; the next
+build writes a new file. Until then the installation accepts any correctly signed serial, so never do this for a source
+you have reason to doubt.
 
 ### A candidate becomes the release
 

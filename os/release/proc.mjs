@@ -71,9 +71,24 @@ export function localUploadPack(fetchFrom) {
   return [`--upload-pack=git -c safe.directory=${q(dir)} -c safe.directory=${q(`${dir}/.git`)} upload-pack`];
 }
 
-/** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice). */
+/**
+ * Text that another machine may have written (a git server's `remote:` lines, metadata nobody verified), as plain text
+ * for a terminal, a log or a page: no escape sequence, control, direction or invisible character. Line breaks stay.
+ */
+export function plainText(s) {
+  return String(s ?? '')
+    .replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?/g, '')
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?/g, '')
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '');
+}
+
+/** An address without the user name and password it may carry. */
+export const shownUrl = (u) => String(u).replace(/:\/\/[^/@\s]*@/g, '://');
+
+/** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice), as plain text. */
 export function fetchFailure(out) {
-  const lines = String(out ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  const lines = shownUrl(plainText(out)).trim().split('\n').map((l) => l.trim()).filter(Boolean);
   const fatal = lines.find((l) => l.startsWith('fatal:'));
   const tail = lines.slice(-2);
   return [...(fatal && !tail.includes(fatal) ? [fatal] : []), ...tail].join(' / ');

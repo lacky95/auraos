@@ -159,8 +159,11 @@ export interface ReleaseAdminDeps {
   convertSource(): { ok: true; head: string } | { ok: false; reason: string };
   /** D94: the build's infrastructure inputs (core releaseBuildInfra); null without a config. Optional: absent = none. */
   buildInfra?(runId: string): Promise<{ file: string; dir: string } | null>;
-  /** os/release/lines.mjs of the running release, in its own process (git and the network never block the shell). */
-  releaseLines?(o: { url: string; plan?: boolean; line?: string } | { stored: true } | { check: string; line: string }): Promise<ReleaseLinesAnswer>;
+  /**
+   * os/release/lines.mjs of the running release, in its own process (git and the network never block the shell).
+   * `infra`: the file of `buildInfra`, for the fetch of the source.
+   */
+  releaseLines?(o: { url: string; plan?: boolean; line?: string; infra?: string } | { stored: true } | { check: string; line: string }): Promise<ReleaseLinesAnswer>;
   /** Tests: how often a followed build job is read. */
   pollMs?: number;
 }
@@ -682,7 +685,7 @@ const LINES_MODULE = 'os/release/lines.mjs';
 /** Runs lines.mjs: its JSON answer whatever its exit code; anything else is one generic refusal (the cause goes to the log). */
 export function runLines(tree: string, dataDir: string, o: Parameters<NonNullable<ReleaseAdminDeps['releaseLines']>>[0]): Promise<ReleaseLinesAnswer> {
   const args = [join(tree, LINES_MODULE), 'check' in o ? 'check' : 'plan' in o && o.plan ? 'plan' : 'list', '--data', dataDir, '--trusted', tree,
-    ...('check' in o ? ['--to', o.check] : 'url' in o ? ['--url', o.url] : ['--stored']), ...('line' in o && o.line ? ['--line', o.line] : [])];
+    ...('check' in o ? ['--to', o.check] : 'url' in o ? ['--url', o.url] : ['--stored']), ...('line' in o && o.line ? ['--line', o.line] : []), ...('infra' in o && o.infra ? ['--infra', o.infra] : [])];
   return new Promise((resolve) => {
     execFile(process.execPath, args, { timeout: 150_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
       try { resolve(JSON.parse(stdout) as ReleaseLinesAnswer); } catch {

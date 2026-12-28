@@ -11,6 +11,7 @@
  * the line rules run again (here, and in the updater's script). What the approval did not name (local changes, apps
  * that will not start) stops there: the built release is kept, and `aura release activate <id>` asks with all of it.
  */
+import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import * as core from '@aura/core';
 import type { AdminRequest, OwnerActor } from '../approvals/admin.ts';
@@ -18,7 +19,7 @@ import { json } from '../approvals/service.ts';
 import { errorResponse, failureResponse } from '../appResponse.ts';
 import {
   developer, getJobRecord, keyAuditRefusal, RELEASE_AUDIT, releaseSource, trusted, updateState,
-  type ReleaseAdminDeps, type RouteCtx,
+  type ReleaseAdminDeps, type ReleaseLinesAnswer, type RouteCtx,
 } from './releaseAdmin.ts';
 
 /** Codes of lines.mjs that are the source's, not the caller's. */
@@ -40,9 +41,26 @@ async function lineContext(deps: ReleaseAdminDeps): Promise<{ url: string } | Re
   return { url };
 }
 
-export async function getLines(deps: ReleaseAdminDeps, o: { stored?: boolean } = {}): Promise<Response> {
+/**
+ * Asks the source over the network with the build's infrastructure inputs (D94: proxy, git mirror, credentials, client
+ * certificates). They are files of their own run dir, which is removed again; inputs that can't be prepared refuse.
+ */
+async function askSource(ctx: Pick<RouteCtx, 'request'>, deps: ReleaseAdminDeps, o: { url: string; plan?: boolean; line?: string }): Promise<ReleaseLinesAnswer | Response> {
+  let infra: { file: string; dir: string } | null = null;
+  try {
+    // Its own name for each question: two at once never share (or remove) a run dir.
+    infra = (await deps.buildInfra?.(`lines-${Date.now()}-${randomUUID().slice(0, 8)}`)) ?? null;
+  } catch (err) {
+    return failureResponse(ctx, err, { status: 409, error: 'infra-inputs', what: 'the infrastructure inputs for reading the release source' });
+  }
+  try { return await deps.releaseLines!({ ...o, ...(infra ? { infra: infra.file } : {}) }); }
+  finally { if (infra) rmSync(infra.dir, { recursive: true, force: true }); }
+}
+
+export async function getLines(ctx: Pick<RouteCtx, 'request'>, deps: ReleaseAdminDeps, o: { stored?: boolean } = {}): Promise<Response> {
   const c = await lineContext(deps); if (c instanceof Response) return c;
-  const a = await deps.releaseLines!(o.stored ? { stored: true } : { url: c.url });
+  const a = o.stored ? await deps.releaseLines!({ stored: true }) : await askSource(ctx, deps, { url: c.url });
+  if (a instanceof Response) return a;
   return a.ok ? json({ ...a, ok: undefined }) : refused(a);
 }
 
@@ -59,7 +77,8 @@ export async function postUpdate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { 
   // The plan verifies with the trust set: any change of it is audited first (as the build and the activation do).
   const unaudited = await keyAuditRefusal(deps);
   if (unaudited) return unaudited;
-  const a = await deps.releaseLines!({ url: c.url, plan: true, ...(choice ? { line: choice } : {}) });
+  const a = await askSource(ctx, deps, { url: c.url, plan: true, ...(choice ? { line: choice } : {}) });
+  if (a instanceof Response) return a;
   if (!a.ok) return refused(a);
   const t = a.target!;
   const from = a.installed.version;
@@ -78,7 +97,7 @@ export async function postUpdate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { 
       'The release is built first; then AuraOS restarts on it. Changes are held until it is healthy, and a failure before that rolls back automatically, data and release line included.',
       ...(local ? ['Your system patches are applied to the new version.'] : []),
     ],
-    highRisk: switching ? [{ item: `Later updates follow ${t.line}${t.from ? ` instead of ${t.from}` : ''}`, why: 'you chose another release line', added: true }] : [],
+    highRisk: switching ? [{ item: `Later updates follow ${t.line}${t.from ? ` instead of ${t.from}` : ' (this installation follows no release line yet)'}`, why: 'you chose another release line', added: true }] : [],
   });
   if (actor instanceof Response) return actor;
   const detail = { version: t.version, commit: t.commit, line: t.line, fromLine: t.from };

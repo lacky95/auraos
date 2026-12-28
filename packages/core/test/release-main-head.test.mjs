@@ -167,3 +167,44 @@ test('Developer → Normal: older code than the running one is refused, by versi
   assert.match(at(REL, 2).reason, /data format 1, but AuraOS runs with format 2/);
   assert.equal(toNormalSource(ws, 15_000, { version: null, persistedFormat: null }).ok, true, 'nothing to compare with');
 });
+
+test('Developer update: only the commit main\'s manifest was signed for; an unsigned one on top, whatever its tree, is refused', () => {
+  const s = lineSource(throwawayKey());
+  git(s.dir, 'checkout', '-q', 'main');
+  write(s.dir, 'package.json', '{ "version": "0.1.0-alpha.1" }\n'); commitAll(s.dir, 'alpha.1');
+  const older = git(s.dir, 'rev-parse', 'main');
+  const update = developer(s);
+  s.publish('rc10', RC10); s.line('rc10', { latest: RC10, state: 'frozen' });
+  s.publish('rc11', RC11); s.line('rc11', { latest: RC11 });
+  const { commit: signed } = moveMain(s, RC10);
+  /** The tree of `rev` with main's signed release.yaml, as an unsigned commit on top of the signed head. */
+  const onTop = (rev) => {
+    const env = { ...process.env, GIT_INDEX_FILE: join(tmp('aura-mh-idx-'), 'i') };
+    const g = (...args) => execFileSync('git', ['-C', s.dir, ...args], { env, stdio: 'pipe' }).toString().trim();
+    g('read-tree', rev);
+    g('update-index', '--add', '--cacheinfo', `100644,${g('rev-parse', `${signed}:release.yaml`)},release.yaml`);
+    return g('commit-tree', g('write-tree'), '-p', signed, '-m', 'unsigned');
+  };
+  for (const [what, rev] of [['another line', `v${RC11}`], ['older', older], ['the same', signed]]) {
+    const commit = onTop(rev);
+    git(s.dir, 'update-ref', 'refs/heads/main', commit);
+    assert.equal(s.row('main').error, null, `${what}: the manifest itself still counts`);
+    const r = update();
+    assert.deepEqual([r.ok, r.code], [false, 'manifest-unsigned'], what);
+    assert.match(r.message, new RegExp(`head of main ${commit.slice(0, 12)} is not signed`));
+    // The maintainer's tool says the same of such a head.
+    assert.equal(code(() => MH.checkMainHead({ repo: s.dir, commit, old: signed })), 'main-parents', what);
+  }
+  git(s.dir, 'update-ref', 'refs/heads/main', signed);
+  assert.equal(update().ok, true);
+});
+
+test('main-head.mjs check: a head with every other condition right, but signed for another commit, is refused', () => {
+  const s = source();
+  const r = build(s, RC10);
+  sign(s, r.bytes);
+  const [old, p] = git(s.dir, 'rev-list', '--parents', '-n1', r.commit).split(' ').slice(1);
+  const twin = git(s.dir, 'commit-tree', `${r.commit}^{tree}`, '-p', old, '-p', p, '-m', 'the same tree and parents');
+  assert.equal(code(() => MH.checkMainHead({ repo: s.dir, commit: twin })), 'manifest-mismatch');
+  assert.equal(code(() => MH.checkMainHead({ repo: s.dir, commit: r.commit })), null);
+});

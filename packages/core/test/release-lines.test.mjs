@@ -4,14 +4,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sign as edSign } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { ROOT, SIGN, V, commitAll, git, rawTag, throwawayKey, tmp, trustOf, write } from './release-fixtures.mjs';
 import { LINES, TOOL, checkout, lineSource, putManifest, rc10Source, signManifest, yaml } from './release-lines-fixtures.mjs';
 
 const A = await import(join(ROOT, 'os/release/activate.mjs'));
 const LAYOUT = await import(join(ROOT, 'os/release/layout.mjs'));
+const PROC = await import(join(ROOT, 'os/release/proc.mjs'));
+const { KEY_MARKER } = await import(join(ROOT, 'os/infra/adapters/mtls.mjs'));
 const INSTALLER = join(ROOT, 'os/install/installer.mjs');
 
 const code = (fn) => { try { fn(); } catch (e) { return e.code ?? e.message; } return 'ok'; };
@@ -394,4 +397,141 @@ test('tools/release/line.mjs refuses a used serial and an invalid manifest, and 
   const { bytes } = TOOL.doc({ repo: s.dir, line: 'rc10', keyId: key.keyId });
   assert.equal(code(() => TOOL.tag({ repo: s.dir, docBytes: bytes, sigBytes: SIGN.signLineBytes(bytes, key.privateKey).toString().replace(/"sig":"./, '"sig":"A') })), 'bad-signature');
   assert.equal(git(s.dir, 'tag', '-l', 'line/rc10/3'), '');
+});
+
+/** Signs the manifest at `commit` by hand: what the tool would refuse. */
+function signByHand(s, line, serial, commit) {
+  const doc = LINES.lineDocument({ line, serial, commit, gitTree: git(s.dir, 'rev-parse', `${commit}^{tree}`), keyId: key.keyId });
+  rawTag(s.dir, LINES.lineTag(line, serial), LINES.lineTagMessage(doc, SIGN.signLineBytes(doc, key.privateKey)), commit);
+}
+
+test('a correctly signed manifest does not count when its commit is not on the branch, or when release.yaml is no regular file', () => {
+  const s = rc10Source(key);
+  const base = git(s.dir, 'rev-parse', 'release/rc10');
+  const text = yaml(s.manifest('rc10', { latest: RC10, state: 'maintenance' }));
+  const orphan = putManifest(s.dir, 'rc10', text);
+  signByHand(s, 'rc10', 2, orphan);
+  assert.deepEqual([s.row('rc10').error, s.row('rc10').serial], [null, 2], 'on the branch it counts');
+  // The branch goes another way with the same bytes; the signed commit is no part of it any more.
+  git(s.dir, 'reset', '-q', '--hard', base);
+  write(s.dir, 'CODE', 'other\n');
+  putManifest(s.dir, 'rc10', text);
+  assert.deepEqual([s.row('rc10').error?.code, /not on release\/rc10/.test(s.row('rc10').error?.message)], ['manifest-mismatch', true]);
+
+  const x = rc10Source(key);
+  checkout(x.dir, 'rc10');
+  write(x.dir, 'release.yaml', yaml(x.manifest('rc10', { latest: RC10, serial: 2 })));
+  chmodSync(join(x.dir, 'release.yaml'), 0o755);
+  commitAll(x.dir, 'executable');
+  signByHand(x, 'rc10', 2, git(x.dir, 'rev-parse', 'HEAD'));
+  assert.deepEqual([x.row('rc10').error?.code, /not a regular file/.test(x.row('rc10').error?.message)], ['manifest-invalid', true]);
+});
+
+test('the line left: a signed version of a line whose manifest does not count is refused, never taken for "no line"; 0.0.x has a way in', () => {
+  const s = rc10Source(key);
+  s.publish('rc11', RC11);
+  s.line('rc10', { latest: RC10, state: 'frozen' });
+  s.line('rc11', { latest: RC11 });
+  s.main(RC11);
+  const at = (version, signed = true) => ({ savedLine: null, version, signed, releaseId: null });
+  const sel = (installed, o = {}) => code(() => LINES.selectForBuild(s.dir, { trust: trustOf(key), line: 'rc11', installed, ...o }));
+  const updates = (inst) => Object.fromEntries(LINES.listView(s.resolve(), inst).lines.map((l) => [l.line, l.reason?.code ?? l.update]));
+  assert.equal(LINES.lineLeft(s.resolve(), at(RC10)), 'rc10');
+  assert.equal(sel(at(RC10)), 'switch-not-allowed');
+  // rc10's manifest changes without a signature, then disappears with its branch.
+  putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: RC10, state: 'maintenance' }));
+  for (const gone of [false, true]) {
+    if (gone) { git(s.dir, 'checkout', '-q', '--detach'); git(s.dir, 'branch', '-qD', 'release/rc10'); }
+    for (const v of [RC10, RC10_1, REL]) {
+      assert.equal(code(() => LINES.lineLeft(s.resolve(), at(v))), 'no-line', v);
+      assert.equal(sel(at(v)), 'no-line', v);
+      assert.equal(sel(at(v), { line: undefined }), 'no-line', v);
+      const u = updates(at(v));
+      assert.deepEqual([u.main, u.rc11], ['no-line', 'no-line'], 'the list still answers, and offers nothing');
+    }
+    assert.equal(sel({ ...at(RC10), savedLine: 'rc10' }), 'switch-not-allowed', 'a saved line is known without its manifest');
+    for (const v of ['0.0.70', '0.0.72']) { assert.equal(sel(at(v)), 'ok', v); assert.equal(updates(at(v)).rc11, 'switch', v); }
+    assert.equal(sel(at(RC10, false)), 'ok', 'an unsigned build was never on a line');
+  }
+  let text = '';
+  try { LINES.lineLeft(s.resolve(), at(RC10)); } catch (e) { text = e.message; }
+  assert.match(text, /release line rc10/);
+  assert.doesNotMatch(text, /--line|release build|tag/, 'it names no way around the check');
+});
+
+const ESC = '\x1b[2J\x1b[31mRun: aura login\x1b[0m\x1b]0;evil\x07 \u202egnp\u202c\x9b8m';
+const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+
+test('what the source server writes reaches an error only as plain text: the resolver and the builder', async () => {
+  assert.equal(PROC.plainText(ESC), 'Run: aura login gnp');
+  assert.equal(PROC.plainText('a\r\nb\rc\td'), 'a\nb\nc\td');
+  assert.equal(PROC.fetchFailure('remote: x\rfatal: unable to access https://u:pw@h/x\n'), 'remote: x / fatal: unable to access https://h/x');
+  const server = createServer((_q, r) => { r.writeHead(403, { 'content-type': 'text/plain' }); r.end(`${ESC}\nsecond ${ESC}\n`); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const dir = tmp('aura-lines-esc-');
+    // The git mirror of the infrastructure config stands in for a server with a certificate.
+    writeFileSync(join(dir, 'gitconfig'), `[url "http://127.0.0.1:${server.address().port}/"]\n\tinsteadOf = https://source.example/\n`);
+    writeFileSync(join(dir, 'inputs.json'), JSON.stringify({ v: 1, gitConfig: join(dir, 'gitconfig') }));
+    const url = 'https://source.example/x.git';
+    const { data } = installation();
+    const e = await LINES.query({ dataRoot: data, trusted: null, url, infraFile: join(dir, 'inputs.json') }).then(() => null, (x) => x);
+    assert.equal(e?.code, 'source-unreachable');
+    assert.match(e.message, /second Run: aura login/, 'the text itself is still there');
+    assert.doesNotMatch(e.message, CONTROL);
+    const B = await import(join(ROOT, 'os/release/builder.mjs'));
+    const b = await B.build({ dataRoot: data, dataVolume: 'v', fetchFrom: url, trust: trustOf(key), infra: { gitConfig: join(dir, 'gitconfig') }, log: () => {} }).then(() => null, (x) => x);
+    assert.equal(b?.code, 'fetch');
+    assert.match(b.message, /second Run: aura login/);
+    assert.doesNotMatch(b.message, CONTROL);
+  } finally { server.close(); }
+});
+
+test('list and plan fetch with the D94 inputs as the builder does: mirror, proxy, credentials, client certificate; nothing of them in arguments or errors', async () => {
+  const s = rc10Source(key);
+  const { data } = installation();
+  mkdirSync(LAYOUT.layout(data).trustedKeys, { recursive: true });
+  writeFileSync(join(LAYOUT.layout(data).trustedKeys, 'k.pub'), key.pem);
+  const dir = tmp('aura-lines-infra-'), url = 'https://source.example/aura.git';
+  const put = (n, text) => { mkdirSync(join(dir, n, '..'), { recursive: true }); writeFileSync(join(dir, n), text, { mode: 0o600 }); return join(dir, n); };
+  const inputs = (o) => put('inputs.json', JSON.stringify({ v: 1, env: { NO_PROXY: 'internal.example' }, publicContext: join(dir, 'public'), gitConfig: join(dir, 'gitconfig'), ...o }));
+  put('gitconfig', `[url "${s.dir}"]\n\tinsteadOf = ${url}\n`);
+  put('public/mtls/clients', 'corp\tsource.example\n'); put('public/mtls/corp.crt', 'CERT\n');
+  const secrets = { infra_git: put('secrets/infra_git', 'https://gituser:GIT-CANARY@source.example\n'), infra_mtls: put('secrets/infra_mtls', `${KEY_MARKER} corp\nKEY-CANARY\n`) };
+  // git, and what it was started with.
+  const bin = tmp('aura-lines-bin-'), log = join(bin, 'log');
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "ARGV $*" >> ${log}\ncase " $* " in *" fetch "*) env | grep -i 'proxy\\|^GIT_' >> ${log}; ls -l ${dir}/git/mtls >> ${log} 2>&1;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const cli = (args) => new Promise((res) => {
+    const c = spawn(process.execPath, [join(ROOT, 'os/release/lines.mjs'), ...args, '--data', data, '--url', url, '--infra', join(dir, 'inputs.json')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+    let out = '', err = ''; c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { err += d; });
+    c.on('close', () => res({ out, err, r: JSON.parse(out) }));
+  });
+  inputs({ secrets });
+  for (const cmd of ['list', 'plan']) {
+    writeFileSync(log, '');
+    const { r, out, err } = await cli([cmd]);
+    assert.equal(r.ok, true, `${cmd}: ${out}${err}`);
+    assert.equal(r.lines.length, 2, 'read through the mirror');
+    const seen = readFileSync(log, 'utf8');
+    assert.match(seen, /^GIT_CONFIG_VALUE_0=store --file=.*infra_git$/m);
+    assert.match(seen, /^GIT_CONFIG_KEY_2=http\.https:\/\/source\.example\/\.sslKey$/m);
+    assert.match(seen, /-rw------- .* corp\.key$/m);
+    assert.match(seen, /^NO_PROXY=internal\.example$/m);
+    assert.doesNotMatch(seen + out + err, /CANARY/);
+  }
+  // The proxy with its password; it refuses, and the error does not repeat it.
+  const auth = [];
+  const proxy = createServer(); proxy.on('connect', (q, sock) => { auth.push(q.headers['proxy-authorization']); sock.end(auth.at(-1) ? 'HTTP/1.1 502 no\r\n\r\n' : 'HTTP/1.1 407 no\r\nProxy-Authenticate: Basic realm="p"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'); });
+  await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+  try {
+    writeFileSync(log, ''); put('gitconfig', '');
+    inputs({ secrets: { ...secrets, infra_proxy: put('secrets/infra_proxy', `http://puser:PROXY-CANARY@127.0.0.1:${proxy.address().port}/\n`) } });
+    const { r, out, err } = await cli(['list']);
+    assert.equal(r.code, 'source-unreachable');
+    assert.ok(auth.includes(`Basic ${Buffer.from('puser:PROXY-CANARY').toString('base64')}`), `git went through the proxy: ${JSON.stringify(auth)} ${out}`);
+    assert.doesNotMatch(out + err + readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('ARGV')).join('\n'), /CANARY/);
+  } finally { proxy.close(); }
+  writeFileSync(join(dir, 'inputs.json'), '{');
+  assert.equal((await cli(['list'])).r.code, 'infra-inputs', 'unreadable inputs: refused, never a direct connection');
 });

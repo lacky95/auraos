@@ -146,3 +146,32 @@ test('the installation: another composition or changed files are built as usual,
   assert.equal('builtFrom' in next.release, false);
   assert.doesNotMatch(s.lines.join('\n'), /built before/);
 });
+
+test('a build is reused only when everything it was made from is the same: each input alone makes it another build', async () => {
+  const s = await installed();
+  const file = join(s.L.release(s.first.id), 'release.json');
+  const rec = JSON.parse(readFileSync(file, 'utf8'));
+  const same = { id: 'the-new-one', commit: rec.commit, gitTree: rec.gitTree, seriesDigest: rec.series.digest, composition: rec.composition, infraDigest: rec.infraDigest, images: rec.images, inputs: rec.inputs };
+  assert.equal(B.promotableBuild(s.data, same).from?.id, s.first.id);
+  const refused = (o, why) => {
+    const r = B.promotableBuild(s.data, { ...same, ...o });
+    assert.equal(r.from, null, String(why));
+    assert.match(r.differs.join('\n'), why);
+  };
+  refused({ gitTree: '0'.repeat(40) }, /tree /);
+  refused({ seriesDigest: `sha256:${'1'.repeat(64)}` }, /patch series .* → sha256:1/);
+  refused({ infraDigest: `sha256:${'2'.repeat(64)}` }, /infrastructure none → sha256:2/);
+  for (const k of ['base', 'shell', 'target']) refused({ images: { ...rec.images, [k]: 'aura-other:1' } }, new RegExp(`image ${k} .* → aura-other:1`));
+  const i = rec.inputs;
+  refused({ inputs: { ...i, lockfileHash: 'other' } }, /lockfile .* → other/);
+  refused({ inputs: { ...i, packageManager: 'pnpm@0' } }, /packageManager .* → pnpm@0/);
+  for (const k of ['base', 'shell']) {
+    refused({ inputs: { ...i, node: { ...i.node, [k]: 'v0.0.1' } } }, new RegExp(`node\\(${k}\\) .* → v0\\.0\\.1`));
+    refused({ inputs: { ...i, images: { ...i.images, [k]: 'sha256:other' } } }, new RegExp(`image\\(${k}\\) .* → sha256:other`));
+  }
+  refused({ inputs: { ...i, from: { ...i.from, 'node:other': 'sha256:other' } } }, /base image node:other none → sha256:other/);
+  // An unsigned build of the same commit is never the build of a signed release.
+  execFileSync('chmod', ['-R', 'u+w', s.L.release(s.first.id)]);
+  writeFileSync(file, JSON.stringify({ ...rec, meta: { ...rec.meta, signed: false } }));
+  assert.deepEqual(B.promotableBuild(s.data, same), { from: null, differs: [] });
+});

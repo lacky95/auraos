@@ -29,12 +29,14 @@
 //   node lines.mjs list --data D --trusted T --url URL                 every line, as JSON (the interface for agents)
 //        --stored instead of --url: the copy the last build fetched, without the network (`readAt` null: not current)
 //   node lines.mjs plan --data D --trusted T --url URL [--line L]      what an update would install; exit 3 = refused
+//        --infra FILE (list, plan): the D94 inputs of core releaseBuildInfra (proxy, mirror, credentials, client
+//        certificates), as the builder takes them; the caller removes their dir
 //   node lines.mjs check --data D --trusted T --to R --line L          right before a switch: may this installation take release R in L?
 //
 // Not copied into the host recovery image (it needs os/infra/config.mjs), so activate.mjs never imports it.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parseYaml } from '../infra/config.mjs';
 import { isMainModule } from '../main-module.mjs';
 import {
@@ -46,7 +48,8 @@ import { FLOOR_FILE, FloorError, effectiveFloor, floorRefusal, packageVersion, p
 import { currentTrust, readPointer, readRelease } from './activate.mjs';
 import { writeJsonDurable } from './durable.mjs';
 import { LINE_NAME_RE, layout } from './layout.mjs';
-import { fetchFailure, localUploadPack, run } from './proc.mjs';
+import { infraGitEnv, infraInputs } from './infra-git.mjs';
+import { fetchFailure, localUploadPack, plainText, run, shownUrl } from './proc.mjs';
 
 export const MANIFEST_FILE = 'release.yaml';
 export const MANIFEST_MAX_BYTES = 8192;
@@ -61,6 +64,8 @@ const MAX_LINES = 200;
 
 export class LineError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const refuse = (code, message) => { throw new LineError(code, message); };
+
+const NO_LINE_YET = 'this installation follows no release line yet: aura update --list shows them, and aura update --line <name> chooses one';
 
 const isChoice = (l) => l === DEFAULT_LINE || (typeof l === 'string' && LINE_NAME_RE.test(l));
 export const branchOf = (line) => (line === DEFAULT_LINE ? DEFAULT_LINE : `release/${line}`);
@@ -195,7 +200,7 @@ export function acceptManifests(dataRoot, manifests) {
 // ── the resolver ────────────────────────────────────────────────────────────
 
 const asError = (e) => {
-  if (e instanceof LineError || e instanceof ReleaseVerifyError) return { code: e.code, message: e.message };
+  if (e instanceof LineError || e instanceof ReleaseVerifyError) return { code: e.code, message: plainText(e.message) };
   throw e;
 };
 const fits = (row, version) => {
@@ -300,6 +305,20 @@ export function installedLine(res, { savedLine = null, version = null, signed = 
 }
 
 /**
+ * The line an update or a switch leaves, for `switchFrom`: null only for an installation that was never on a line
+ * (0.0.x, an unsigned build). A signed version of a line whose manifest is missing or does not count is refused: its
+ * line exists and cannot be asked, and taking it for "no line" would open every other line to it.
+ */
+export function lineLeft(res, installed) {
+  const from = installedLine(res, installed);
+  const { version, signed } = installed;
+  if (from !== null || !signed || !version) return from;
+  const { qualification, rc } = identityOf(version);
+  if (!qualification) return null;
+  return refuse('no-line', `AuraOS runs ${version}, a version of ${rc === null ? 'a release line' : `release line rc${rc}`}, but the source has no valid manifest of that line now: nothing is updated or switched until it has one (aura update --list shows what is wrong)`);
+}
+
+/**
  * The version `choice` (a line or main) leads to, for an installation on line `from` running `current`.
  * `version`: that exact one instead of the announced one (it must belong to the line and be announced or older).
  * Throws a `LineError`; `{ upToDate: true }` when the installation has it or something newer of the same line.
@@ -342,9 +361,9 @@ export function selectForBuild(repo, { channel = 'signed', maturity = 'alpha', r
   if (ref !== undefined && line === undefined) return before();
   const res = resolveLines(repo, { trust, accepted });
   if (line === undefined && !res.anyManifest) return before('the source has no release line manifest yet: the newest signed release is taken');
-  const from = firstInstall ? null : installedLine(res, installed);
+  const from = firstInstall ? null : lineLeft(res, installed);
   const choice = line ?? (firstInstall ? DEFAULT_LINE : from);
-  if (!choice) refuse('no-line', 'the line of this installation is not known: choose one (aura update --line <name>) or name a release tag');
+  if (!choice) refuse('no-line', NO_LINE_YET);
   if (ref !== undefined && !(ref.startsWith('v') && isSemver(ref.slice(1)))) refuse('line-mismatch', `${ref} is not a release tag: it belongs to no line`);
   const t = chooseTarget(res, { choice, from, version: ref?.slice(1) ?? null });
   if (ref === undefined && !meetsMaturity(maturityOfVersion(t.version), maturity)) refuse('no-release', `${choice} announces ${t.version}, which is below maturity ${maturity}`);
@@ -372,7 +391,7 @@ export function lineCheck(dataRoot, { to, line, trust }) {
     const mirror = layout(dataRoot).mirror;
     const res = resolveLines(mirror, { trust, accepted: readAccepted(dataRoot) });
     const inst = installedState(dataRoot);
-    const t = chooseTarget(res, { choice: line, from: installedLine(res, inst), current: inst.version, version: rec.version });
+    const t = chooseTarget(res, { choice: line, from: lineLeft(res, inst), current: inst.version, version: rec.version });
     if (t.upToDate) refuse('downgrade', `${rec.version} is not newer than ${inst.version}`);
     const { commit } = verifyTagWithChain(mirror, t.tag, res.trust);
     if (commit !== rec.commit) refuse('latest-mismatch', `${t.tag} is ${commit}, release ${to} was built from ${rec.commit}`);
@@ -395,7 +414,7 @@ export function listView(res, inst) {
     if (r.error) return { ...base, state: null, latest: null, qualification: null, tag: null, originLine: null, successor: null };
     if (!r.latest) return { ...base, update: 'none', reason: { code: 'no-release', message: `${r.line} has no published version` } };
     try {
-      const t = chooseTarget(res, { choice: r.line, from: own, current: inst.version });
+      const t = chooseTarget(res, { choice: r.line, from: lineLeft(res, inst), current: inst.version });
       return { ...base, update: t.upToDate ? 'none' : t.line === own ? 'available' : 'switch', updateVersion: t.upToDate ? null : t.version };
     } catch (e) { return { ...base, update: 'refused', reason: asError(e) }; }
   });
@@ -404,22 +423,29 @@ export function listView(res, inst) {
 
 // ── the source ──────────────────────────────────────────────────────────────
 
-const shownUrl = (u) => String(u).replace(/:\/\/[^/@\s]*@/g, '://');
+/** The environment of the fetch: this process's, or with D94 inputs the builder's. Nothing of them reaches argv or an error. */
+function gitEnv(infraFile) {
+  if (!infraFile) return process.env;
+  try {
+    const infra = infraInputs(JSON.parse(readFileSync(infraFile, 'utf8')));
+    return infraGitEnv(infra, join(dirname(infraFile), 'git'), { ...process.env, ...infra.env });
+  } catch { return refuse('infra-inputs', 'the infrastructure inputs of the fetch cannot be read'); }
+}
 
 /**
  * The source as it is NOW, in a throwaway bare repository (removed after `fn`): the mirror and its refs are not
- * touched, its objects are borrowed. A failed fetch throws `source-unreachable`; stored data never stands in.
+ * touched, its objects are borrowed. `infraFile`: the D94 inputs, used as the builder does (infra-git.mjs). A failed fetch throws `source-unreachable`; stored data never stands in.
  */
-export async function withSource({ url, mirror = null, timeoutMs = 120_000 }, fn) {
+export async function withSource({ url, mirror = null, infraFile = null, timeoutMs = 120_000 }, fn) {
   if (!/^(https:\/\/|\/)\S+$/.test(String(url))) refuse('source-unreachable', 'the release source must be an https URL or a local path');
   const dir = mkdtempSync(join(tmpdir(), 'aura-lines-'));
   try {
-    const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+    const env = { ...gitEnv(infraFile), GIT_TERMINAL_PROMPT: '0' };
     const init = await run('git', ['init', '-q', '--bare', dir], { env });
     if (init.code) refuse('source-unreachable', `git init failed: ${init.out.trim()}`);
     if (mirror && existsSync(join(mirror, 'objects'))) writeFileSync(join(dir, 'objects/info/alternates'), `${join(mirror, 'objects')}\n`);
     const f = await run('git', ['-C', dir, 'fetch', '-q', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(url), '--', url, ...SOURCE_REFSPECS], { env, timeoutMs });
-    if (f.code) refuse('source-unreachable', `the release source ${shownUrl(url)} could not be read: ${shownUrl(fetchFailure(f.out))}`);
+    if (f.code) refuse('source-unreachable', `the release source ${shownUrl(url)} could not be read: ${fetchFailure(f.out)}`);
     return await fn(dir);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -434,9 +460,10 @@ function targetMeta(repo, t, trust, current) {
 
 /**
  * `list` and `plan` (the CLI below, and the shell's routes through it). It writes nothing under the data root: the
- * accepted serials, the pointer and the mirror are a build's and a switch's.
+ * accepted serials, the pointer and the mirror are a build's and a switch's. (Client keys of `infraFile` go into its own
+ * dir, which the caller removes.)
  */
-export async function query({ dataRoot, trusted, url, choice }) {
+export async function query({ dataRoot, trusted, url, choice, infraFile = null }) {
   const trust = currentTrust(dataRoot, trusted);
   const accepted = readAccepted(dataRoot);
   const inst = installedState(dataRoot);
@@ -446,12 +473,12 @@ export async function query({ dataRoot, trusted, url, choice }) {
     const view = { source: url ? shownUrl(url) : null, readAt: url ? new Date().toISOString() : null, ...listView(res, inst) };
     if (choice === undefined) return view;
     if (!res.anyManifest) refuse('no-lines', 'the source has no release line manifest yet: name a version instead (aura release build <tag>)');
-    const from = installedLine(res, inst);
-    const line = choice ?? from ?? refuse('no-line', 'the release line of this installation is not known: choose one with aura update --line <name>');
+    const from = lineLeft(res, inst);
+    const line = choice ?? from ?? refuse('no-line', NO_LINE_YET);
     const target = chooseTarget(res, { choice: line, from, current: inst.version });
     return { ...view, target: target.upToDate ? target : { ...target, ...targetMeta(repo, target, res.trust, inst.version) } };
   };
-  if (url) return withSource({ url, mirror }, read);
+  if (url) return withSource({ url, mirror, infraFile }, read);
   if (!existsSync(join(mirror, 'HEAD'))) refuse('source-unreachable', 'nothing was fetched from the release source yet');
   return read(mirror);
 }
@@ -470,6 +497,8 @@ export async function developerCheck({ dataRoot, workspace, url, to, fromPkg, fr
     if (main.error) refuse(main.error.code, main.error.message);
     if (!main.latest) refuse('no-release', 'main recommends no version');
     if (resolveCommit(repo, `refs/heads/${DEFAULT_LINE}`).commit !== to) refuse('latest-mismatch', 'main moved while the update was checked: check again');
+    // Only the signed commit was checked: one on top of it may carry any tree under the same release.yaml.
+    if (main.commit !== to) refuse('manifest-unsigned', `the head of main ${to.slice(0, 12)} is not signed: its manifest was signed for ${main.commit.slice(0, 12)}, and only that commit can be installed`);
     let from = packageVersion(fromPkg);
     try { from = parseManifest(Buffer.from(fromManifest ?? ''), DEFAULT_LINE).latest?.version ?? from; } catch { /* a checkout from before the manifests, or on a line's branch: its package.json says it */ }
     const version = main.latest.version;
@@ -498,11 +527,11 @@ export async function main(argv = process.argv.slice(2)) {
       out(no ? { ok: false, ...no } : { ok: true });
       return no ? 3 : 0;
     }
-    out({ ok: true, ...await query({ dataRoot: a.data, trusted: a.trusted, url: a.url, ...(cmd === 'plan' ? { choice: a.line ?? null } : {}) }) });
+    out({ ok: true, ...await query({ dataRoot: a.data, trusted: a.trusted, url: a.url, infraFile: a.infra ?? null, ...(cmd === 'plan' ? { choice: a.line ?? null } : {}) }) });
     return 0;
   } catch (e) {
     const named = e instanceof LineError || e instanceof ReleaseVerifyError || e instanceof FloorError;
-    out({ ok: false, code: named ? e.code : 'lines-failed', message: named ? e.message : 'the release lines could not be read' });
+    out({ ok: false, code: named ? e.code : 'lines-failed', message: named ? plainText(e.message) : 'the release lines could not be read' });
     if (!named) process.stderr.write(`${e.stack ?? e}\n`);
     return 3;
   }
