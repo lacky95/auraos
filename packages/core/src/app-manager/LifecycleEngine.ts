@@ -2062,7 +2062,7 @@ export class LifecycleEngine {
     mkdirSync(instanceDataDir, { recursive: true });
     // The preview's data is a copy: it never writes the real data. Mount roots stay behind.
     if (opts.preview?.dataFrom) {
-      cpSync(opts.preview.dataFrom, instanceDataDir, { recursive: true, filter: (src) => basename(src) !== MOUNT_DIR_NAME });
+      cpSync(opts.preview.dataFrom, instanceDataDir, { recursive: true, verbatimSymlinks: true, filter: (src) => basename(src) !== MOUNT_DIR_NAME });
     }
 
     // The runtime first: a refusal (Q17, D75, a missing capability) is the

@@ -287,7 +287,7 @@ export const POST: APIRoute = async (ctx) => {
       if (code !== 'EXDEV' && code !== 'EBUSY' && code !== 'EPERM') {
         return json({ error: 'land-failed', message: (err as Error).message }, 500);
       }
-      cpSync(staging, dest, { recursive: true });
+      cpSync(staging, dest, { recursive: true, verbatimSymlinks: true });
       warnings.push(`landing was non-atomic (rename failed with ${code}); the registry may briefly see a partial app dir.`);
     }
 
@@ -381,6 +381,8 @@ function copyTree(src: string, dst: string, excludes: string[], rootExcludes: st
     const skipRoot = new Set(rootExcludes.map((e) => join(src, e)));
     cpSync(src, dst, {
       recursive: true,
+      // Else a link of the copy points into the source app.
+      verbatimSymlinks: true,
       filter: (from) => !skip.has(from.slice(from.lastIndexOf('/') + 1)) && !skipRoot.has(from),
     });
   }

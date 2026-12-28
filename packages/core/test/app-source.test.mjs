@@ -8,7 +8,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs, { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -24,7 +24,12 @@ import { buildStoreAnnotations, parseStoreAnnotations } from '../dist/nexus/ociM
 import { authorGitOptions, publishFileList, trackedRuntimeData } from '../dist/nexus/PublishFiles.js';
 import { publishGit } from '../dist/nexus/Publisher.js';
 import { treeDigest } from '../dist/nexus/NexusManager.js';
-import { envFaults, plantPrograms, toAuthor, withGitShim } from './git-shim-helper.mjs';
+import { removeContained } from '../dist/nexus/Installer.js';
+import { setOriginIdInFile } from '../dist/app-manager/AppIdentity.js';
+import * as identity from '../dist/identity/index.js';
+// The build before it had none: the tests then say what is lost.
+const removeTree = identity.removeTree ?? ((d) => rmSync(d, { recursive: true, force: true }));
+import { envFaults, exchangeDuringRemoval, plantPrograms, toAuthor, withGitShim } from './git-shim-helper.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
   { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -687,6 +692,87 @@ test('a new checkout: what the app leaves while it fetches starts no program in 
     await assert.rejects(() => checkoutApp(dir, m, { fetchVia: [place] }), why);
     assert.equal(existsSync(join(dir, '.git')), false);
   }
+});
+
+test('what is removed from an app\'s directory is removed there only, whatever the app exchanges meanwhile', async () => {
+  const f = fixture();
+  const m = manifestOf({ repository: { url: f.url } });
+  const place = (dir) => ({ label: 'app', run: async (args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' }) });
+  for (const owned of [false, true]) {
+    const dir = install(f.author, join(f.root, String(owned)));
+    if (owned) toAuthor(f.root, dir);
+    const race = await exchangeDuringRemoval(dir, '.aura-checkout.git');
+    // The checkout itself may fail over it.
+    await checkoutApp(dir, m, { fetchVia: [place(dir)] }).catch(() => undefined);
+    assert.equal(await race.lost(), 0, 'nothing elsewhere is gone');
+  }
+  // Files of another user than the directory's owner go too.
+  const dir = install(f.author, join(f.root, 'mixed'));
+  toAuthor(f.root, dir);
+  mkdirSync(join(dir, 'gone', 'deep'), { recursive: true });
+  writeFileSync(join(dir, 'gone', 'deep', 'x'), '');
+  removeTree(join(dir, 'gone'));
+  removeTree(join(dir, 'gone'));
+  assert.equal(existsSync(join(dir, 'gone')), false);
+  // An uninstall that purges: the same.
+  const apps = join(f.root, 'purge');
+  mkdirSync(apps);
+  const race = await exchangeDuringRemoval(apps, 'io.test.app');
+  try { removeContained(apps, 'io.test.app'); } catch { /* the app is in the way */ }
+  assert.equal(await race.lost(), 0);
+});
+
+test('git reads: an include in the author\'s config changes nothing, and a fifo where git opens a file does not hold the shell', () => {
+  const f = fixture();
+  const config = join(f.author, '.git', 'config');
+  const own = readFileSync(config, 'utf-8');
+  fs.appendFileSync(config, '[include]\n\tpath = more\n');
+  assert.equal(readAppSource(f.author, manifestOf()).repository, f.remote, 'the values are still read');
+  writeFileSync(config, own);
+  assert.equal(checkoutSafety(f.author).clean, true);
+  const objects = join(f.author, '.git', 'objects');
+  const other = join(f.root, 'other-objects');
+  mkdirSync(join(other, 'info'), { recursive: true });
+  const cases = {
+    '.gitattributes': [() => execFileSync('mkfifo', [join(f.author, '.gitattributes')]), join(f.author, '.gitattributes')],
+    '.gitignore below': [() => { mkdirSync(join(f.author, 'sub')); execFileSync('mkfifo', [join(f.author, 'sub', '.gitignore')]); }, join(f.author, 'sub')],
+    'commit-graph': [() => execFileSync('mkfifo', [join(objects, 'info', 'commit-graph')]), join(objects, 'info', 'commit-graph')],
+    'a pack index of an alternate': [() => {
+      mkdirSync(join(other, 'pack')); execFileSync('mkfifo', [join(other, 'pack', `pack-${'a'.repeat(40)}.idx`)]); writeFileSync(join(objects, 'info', 'alternates'), `${other}\n`);
+    }, join(objects, 'info', 'alternates')],
+  };
+  for (const [what, [plant, undo]] of Object.entries(cases)) {
+    plant();
+    const started = Date.now();
+    assert.equal(checkoutSafety(f.author).clean, false, `${what}: what cannot be read is not clean`);
+    assert.ok(Date.now() - started < 5_000, `${what}: ${Date.now() - started} ms`);
+    rmSync(undo, { recursive: true });
+  }
+  assert.equal(checkoutSafety(f.author).clean, true);
+  // The author's list of ignored files, anywhere: only a file is one.
+  execFileSync('mkfifo', [join(f.root, 'excludes')]);
+  git(f.author, 'config', 'core.excludesfile', join(f.root, 'excludes'));
+  const started = Date.now();
+  assert.equal(checkoutSafety(f.author).clean, true);
+  assert.ok(Date.now() - started < 5_000);
+});
+
+test('the manifest of an app is a file: a fifo or a link to another file is refused', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'aura-manifest-'));
+  const file = join(dir, 'app.manifest.json');
+  const other = join(dir, 'other.json');
+  const text = '{\n  "id": "io.test.app",\n  "name": "App",\n  "version": "1.0.0"\n}\n';
+  writeFileSync(other, text);
+  symlinkSync(other, file);
+  assert.throws(() => setOriginIdInFile(file, { mode: 'assign' }), /ELOOP/);
+  assert.equal(readFileSync(other, 'utf-8'), text, 'the other file is as it was');
+  rmSync(file);
+  execFileSync('mkfifo', [file]);
+  // In a process of its own: without the check it would not come back.
+  const script = `import { validateStagedDir } from ${JSON.stringify(new URL('../dist/index.js', import.meta.url).href)};
+    try { validateStagedDir(${JSON.stringify(dir)}); } catch (e) { console.log(e.message); }`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 20_000, encoding: 'utf-8' });
+  assert.match(r.stdout, /app\.manifest\.json is not a file/);
 });
 
 test('a new checkout of an author\'s app is the author\'s: its .git has their uid and their git works in it', async () => {

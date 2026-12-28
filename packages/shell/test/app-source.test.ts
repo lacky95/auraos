@@ -8,7 +8,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, chmodSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, chmodSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
@@ -22,7 +22,7 @@ import {
 } from '../src/lib/appSource.ts';
 import { isSeriesError, preparedSeries, verifyPreparedTree } from '../src/lib/patchActivation.ts';
 // @ts-expect-error TS7016: a plain .mjs helper
-import { envFaults, plantPrograms, signHead, withGitShim } from '../../core/test/git-shim-helper.mjs';
+import { envFaults, exchangeDuringRemoval, plantPrograms, signHead, withGitShim } from '../../core/test/git-shim-helper.mjs';
 import { exchangeHelper } from '../../core/test/rename-exchange-helper.mjs';
 
 class MemoryStore {
@@ -914,6 +914,89 @@ test('activate: a binary change and a rename activate, and the dialog says when 
   assert.doesNotMatch(t.lines.join('\n'), /its content is not shown/);
 });
 
+test('activate: characters that hide or reorder a line are shown in the dialog, and installed as they are', async () => {
+  const text = 'v1\n// done\u2028evil()\n/* \u202e */ x\r\ny\u200bz\r\n';
+  const { rev } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), text));
+  const r = await activateFully(rev);
+  assert.ok('diff' in r, JSON.stringify(r));
+  assert.match(r.diff, /^\+\/\/ done<U\+2028>evil\(\)$/m);
+  assert.match(r.diff, /^\+\/\* <U\+202E> \*\/ x\\r$/m);
+  assert.match(r.diff, /^\+y<U\+200B>z\\r$/m);
+  assert.doesNotMatch(r.diff, /[\r\u2028\u202e\u200b]/);
+  assert.equal(readFileSync(join(r.dir, 'src', 'index.astro'), 'utf-8'), text);
+});
+
+test('activate: the dialog says when the base is not the installed version, and what the diff does not show', async () => {
+  const { rev } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const base = execFileSync('git', ['-C', join(root, 'upstream'), 'rev-parse', 'HEAD']).toString().trim();
+  const marker = join(scopes[1]!.appsDir, 'io.shop.app', '.nexus-published.json');
+  const record = nexus.records.get('io.shop.app') as { upstream?: unknown } | null;
+  assert.equal(record?.upstream, undefined);
+  const lines = async (source: Record<string, unknown> | null) => {
+    if (source) put(marker, JSON.stringify({ publishedBy: 'aura-nexus', publishedAt: 'x', publishedVersion: '1.0.0', source })); else rmSync(marker, { force: true });
+    const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+    assert.equal(asked.status, 202, JSON.stringify(asked.body));
+    store.records.clear();
+    return (asked.body.display.details as string[]).filter((l) => /Base:|Installed upstream:/.test(l));
+  };
+  assert.deepEqual(await lines({ commit: base }), [`Base: ${base.slice(0, 12)} (the installed upstream)`]);
+  for (const [source, up] of [[{ commit: 'b'.repeat(40) }, 'b'.repeat(12)], [null, 'unknown'], [{ commit: base, dirty: true }, 'unknown']] as const) {
+    const said = await lines(source);
+    assert.equal(said.length, 2, JSON.stringify(said));
+    assert.ok(said[0]!.includes(base) && said[0]!.includes('NOT known to be the installed version') && said[0]!.endsWith(join(root, 'upstream')), said[0]);
+    assert.equal(said[1], `Installed upstream: ${up}. The differences between the installed version and this base are NOT in the diff below.`);
+  }
+  // The repository without a login in its address.
+  const repo = join(root, 'root', core.patchRepoSubpath('inst-global-io-shop-app'));
+  const file = join(repo, 'aura-patches.json');
+  put(file, readFileSync(file, 'utf-8').replace(JSON.stringify(join(root, 'upstream')), '"https://me:secret@git.test/fork"'));
+  amend(repo);
+  const forked = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev: forked }), 'io.shop.app', deps()));
+  assert.match(asked.body.display.details.join('\n'), /Repository, as the series names it: https:\/\/git\.test\/fork$/m);
+  assert.doesNotMatch(JSON.stringify(asked.body), /secret/);
+});
+
+test('activate: a long message does not push the change out of the dialog, and an incomplete diff is said first', async () => {
+  const messages = { long: `x\n\n${'filler line\n'.repeat(30_000)}`, big: 'x' };
+  for (const [name, message] of Object.entries(messages)) {
+    const { rev } = seriesWorkspace('default', 1, (d) => {
+      put(join(d, 'src', 'index.astro'), name === 'big' ? `${'y'.repeat(300)}\n`.repeat(1000) : 'the change\n');
+      execFileSync('git', ['-C', d, 'add', '-A']);
+      execFileSync('git', ['-C', d, '-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '-qF', '-'], { input: message });
+      put(join(d, 'src', 'second.astro'), 'second change\n');
+    });
+    const r = await activateFully(rev);
+    assert.ok('diff' in r, JSON.stringify(r));
+    const at = r.lines.findIndex((l) => l.startsWith('NOT COMPLETE:'));
+    if (name === 'long') { assert.match(r.diff, /^\+the change$/m); assert.match(r.diff, /^\+second change$/m); assert.equal(at, -1); }
+    else assert.ok(at >= 0 && at < r.lines.findIndex((l) => l.startsWith('Base:')) && r.lines[at]!.includes('patch 2 not at all'), r.lines.join('\n'));
+  }
+});
+
+test('activate: a fifo where git opens a file is refused at once, and a name that is no text as well', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  for (const f of ['.gitattributes', 'src/.gitattributes', '.git/objects/info/commit-graph']) {
+    execFileSync('mkfifo', [join(ws, f)]);
+    const started = Date.now();
+    const r = await activateFully(rev);
+    assert.match('refused' in r ? r.refused : 'installed', /could not be read/, f);
+    assert.ok(Date.now() - started < 10_000, `${f}: ${Date.now() - started} ms`);
+    rmSync(join(ws, f));
+  }
+  // Two names that read the same.
+  writeFileSync(Buffer.concat([Buffer.from(`${ws}/src/x`), Buffer.from([0xff])]), 'evil');
+  assert.match((await activateFully(rev) as { refused?: string }).refused ?? 'installed', /not in the series: src\/x\ufffd/);
+});
+
+test('patch clean: a workspace is deleted there only, whatever its Terminal exchanges meanwhile', async () => {
+  const parent = join(root, 'root', 'aura', 'workspaces', 'default', 'inst-global-io-shop-app');
+  mkdirSync(parent, { recursive: true });
+  const race = await exchangeDuringRemoval(parent, '1');
+  await cleanWorkspaces(req('POST', { app: 'shop', keep: 0, force: true }), 'com.aura.terminal', deps());
+  assert.equal(await race.lost(), 0);
+});
+
 test('activate: a submodule is never looked into: empty is fine, files in it are refused', () => {
   const tree = mkdtempSync(join(tmpdir(), 'aura-sub-'));
   const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -937,21 +1020,50 @@ test('activate: a submodule is never looked into: empty is fine, files in it are
   rmSync(tree, { recursive: true, force: true });
 });
 
-test('activate: the install\'s copy keeps the owner of the workspace, but only root reaches it, from its check to the switch', async () => {
-  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
-  const planted = plantPrograms(ws);
-  // As real root the volume is another user's; else it is this user's and the shell only believes it is root.
-  if (process.getuid?.() === 0) execFileSync('sh', ['-c', 'chmod 755 "$1" && chown -R 4321:4321 "$1/root/aura"', 'sh', root]);
-  const { uid } = statSync(ws);
-  // What `rsync -a` does with the install's arguments: tar keeps owner and modes as well.
+/** A `rsync` first on PATH: one that is not there, or what `rsync -a` does with the install's arguments (tar keeps owner and modes as well). */
+function fakeRsync(there: boolean): string {
   const bin = mkdtempSync(join(tmpdir(), 'aura-rsync-'));
-  writeFileSync(join(bin, 'rsync'), `#!/bin/sh
+  writeFileSync(join(bin, 'rsync'), !there ? '#!/bin/sh\nexit 127\n' : `#!/bin/sh
 shift
 x=
 while [ $# -gt 2 ]; do x="$x $1"; shift; done
 tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
 `, { mode: 0o755 });
-  const checked: Array<{ uid: number; reach: number; result: string | null; calls: Array<Record<string, string>> }> = [];
+  return bin;
+}
+
+for (const rsync of [false, true]) test(`a local install ${rsync ? 'with' : 'without'} rsync: links stay as they are, no setuid file, nobody else writes`, async () => {
+  const src = join(root, 'local-src');
+  writeApp(src, { id: 'io.fresh.app', originId: '00000000-0000-4000-8000-000000000009', name: 'Fresh', version: '1.0.0' });
+  put(join(src, 'tool'), 'x'); chmodSync(join(src, 'tool'), 0o6777);
+  put(join(src, 'sub', 'open'), 'x'); chmodSync(join(src, 'sub', 'open'), 0o666); chmodSync(join(src, 'sub'), 0o1777);
+  symlinkSync('../tool', join(src, 'sub', 'link'));
+  symlinkSync('/etc/passwd', join(src, 'out'));
+  const bin = fakeRsync(rsync);
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    const install = async () => { for await (const ev of nexus.install({ ref: src, scope: 'global', approval: async () => true })) if (ev.type === 'error') throw new Error(ev.message); };
+    await install();
+    const dir = join(scopes[1]!.appsDir, 'io.fresh.app');
+    const mode = (f: string) => (statSync(join(dir, f)).mode & 0o7777).toString(8);
+    assert.deepEqual([mode('tool'), mode('sub/open'), mode('sub')], ['755', '644', '755']);
+    assert.deepEqual([readlinkSync(join(dir, 'sub', 'link')), readlinkSync(join(dir, 'out'))], ['../tool', '/etc/passwd']);
+    // Without rsync a special file ends the install; it never hangs it.
+    if (!rsync) { execFileSync('mkfifo', [join(src, 'pipe')]); await assert.rejects(install, /pipe is a fifo or a device/); }
+  } finally { process.env.PATH = PATH; }
+});
+
+// The shell image has no rsync: node's copy is what runs there. It keeps the owner of a file, not of a directory.
+for (const rsync of [false, true]) test(`activate: the install's copy keeps the owner of the workspace${rsync ? ', with rsync' : '\'s files, without rsync'}, but only root reaches it, from its check to the switch`, async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const planted = plantPrograms(ws);
+  // As real root the volume is another user's; else it is this user's and the shell only believes it is root.
+  if (process.getuid?.() === 0) execFileSync('sh', ['-c', 'chmod 755 "$1" && chown -R 4321:4321 "$1/root/aura"', 'sh', root]);
+  const { uid } = statSync(ws);
+  const dirUid = rsync ? uid : process.getuid!();
+  const bin = fakeRsync(rsync);
+  const checked: Array<{ uid: number; dirUid: number; reach: number; result: string | null; calls: Array<Record<string, string>> }> = [];
   const d = deps();
   const late = Object.create(nexus) as core.NexusManager;
   late.install = (opts) => nexus.install({ ...opts, checkPrepared: (dir) => {
@@ -967,7 +1079,7 @@ tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
     process.getuid = () => 0;
     try {
       const result = opts.checkPrepared!(dir);
-      checked.push({ uid: statSync(join(dir, 'src', 'index.astro')).uid, reach: statSync(dirname(dir)).mode & 0o777, result, calls: readFileSync(log, 'utf-8').trim().split('\n').map((l) => ({ uid: l.split(' ')[0]!, home: l.split(' ')[1]! })) });
+      checked.push({ uid: statSync(join(dir, 'src', 'index.astro')).uid, dirUid: statSync(join(dir, 'src')).uid, reach: statSync(dirname(dir)).mode & 0o777, result, calls: readFileSync(log, 'utf-8').trim().split('\n').map((l) => ({ uid: l.split(' ')[0]!, home: l.split(' ')[1]! })) });
       return result;
     } finally { process.getuid = getuid; process.env.PATH = PATH; rmSync(join(bin, 'git')); }
   } });
@@ -988,7 +1100,7 @@ tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
   } finally { process.env.PATH = PATH; }
   assert.equal(checked.length, 2);
   for (const c of checked) {
-    assert.deepEqual([c.uid, c.reach, c.result], [uid, 0o700, null]);
+    assert.deepEqual([c.uid, c.dirUid, c.reach, c.result], [uid, dirUid, 0o700, null]);
     assert.ok(c.calls.length > 8);
     assert.deepEqual(c.calls.filter((x) => x.uid !== String(process.getuid?.()) || x.home === '/nonexistent'), [], 'git as the shell: the owner cannot get in');
   }

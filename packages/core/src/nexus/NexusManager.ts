@@ -12,6 +12,7 @@
  */
 import type { InstanceUpdater } from '../app-manager/maintenance.js';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { layout as releaseLayout } from '../release/paths.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
@@ -551,6 +552,8 @@ export class NexusManager {
           hint: 'The workspace changed while it was read, or its files are not its commits: commit or remove the changes, save the patch, then activate again.',
         });
       }
+      // A file keeps its modes and mostly its owner in the copy: no setuid file, and nobody but the owner writes to it.
+      execFileSync('/bin/chmod', ['-R', 'u-s,g-s,-t,go-w', stagingDir], { stdio: ['ignore', 'ignore', 'pipe'] });
       if (opts.action === 'app.patch.activate') rmSync(join(stagingDir, '.git'), { recursive: true, force: true });
       yield { type: 'fetch.done', stagingDir };
 

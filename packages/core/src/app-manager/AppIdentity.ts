@@ -16,7 +16,9 @@
  * key order, and the install-time classification of scenarios A–D.
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, constants, existsSync, fstatSync, ftruncateSync, openSync, readdirSync, readFileSync, statSync, writeFileSync, writeSync,
+} from 'node:fs';
 import { join, relative } from 'node:path';
 import { AppManifestSchema } from '../types/manifest.js';
 import { formatIssues, safeParse3 } from '../types/zodCompat.js';
@@ -71,16 +73,23 @@ export function readOriginId(manifestPath: string): string | null {
 export function setOriginIdInFile(
   manifestPath: string, opts: { mode: 'assign' | 'reassign'; originId?: string },
 ): { originId: string; previous: string | null; changed: boolean } {
-  const raw = readFileSync(manifestPath, 'utf-8');
-  const m = JSON.parse(raw) as Record<string, unknown>;
-  const previous = isOriginId(m['originId']) ? m['originId'] : null;
-  if (previous && opts.mode === 'assign') return { originId: previous, previous, changed: false };
-  const next = opts.originId ?? newOriginId();
-  if (!isOriginId(next)) throw new Error(`not a UUID: ${next}`);
-  if (next === previous) return { originId: next, previous, changed: false };
-  const want = withKeyAfterId({ ...m }, 'originId', next);
-  writeFileSync(manifestPath, insertOriginIdText(raw, m, next, previous) ?? JSON.stringify(want, null, 2) + '\n');
-  return { originId: next, previous, changed: true };
+  // The app's own directory: neither a link to another file nor a fifo is its manifest.
+  const fd = openSync(manifestPath, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${manifestPath} is not a file`);
+    const raw = readFileSync(fd, 'utf-8');
+    const m = JSON.parse(raw) as Record<string, unknown>;
+    const previous = isOriginId(m['originId']) ? m['originId'] : null;
+    if (previous && opts.mode === 'assign') return { originId: previous, previous, changed: false };
+    const next = opts.originId ?? newOriginId();
+    if (!isOriginId(next)) throw new Error(`not a UUID: ${next}`);
+    if (next === previous) return { originId: next, previous, changed: false };
+    const want = withKeyAfterId({ ...m }, 'originId', next);
+    const text = Buffer.from(insertOriginIdText(raw, m, next, previous) ?? JSON.stringify(want, null, 2) + '\n');
+    ftruncateSync(fd, 0);
+    for (let at = 0; at < text.length;) at += writeSync(fd, text, at, text.length - at, at);
+    return { originId: next, previous, changed: true };
+  } finally { closeSync(fd); }
 }
 
 /** The manifest text with originId set as a one-line edit, or null when the
