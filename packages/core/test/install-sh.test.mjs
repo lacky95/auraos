@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { ROOT, V, commitAll, git, makeRepo, release, throwawayKey, tmp, write } from './release-fixtures.mjs';
 import { CANARY, EXAMPLE, exampleFixture } from './infra-fixtures.mjs';
 import { auraSource, fakeDocker } from './release-builder-fixtures.mjs';
+import { lineSource } from './release-lines-fixtures.mjs';
 
 function fakeBin({ dockerVersion = '27.3.1', composeVersion = '2.29.7' } = {}) {
   // docker: the release builder tests' fake (records argv, simulates images and build containers).
@@ -537,12 +538,42 @@ test('D117.6/D117.7 Developer layout: --bind all --proot are recorded; a checkou
   assert.doesNotMatch(r2.calls, /docker compose .* up/);
 });
 
+test('--line: the line is verified, saved with the first pointer and used without --line through main; a contradiction is refused', () => {
+  const key = throwawayKey();
+  const src = auraSource(key, { version: '0.1.0-alpha.rc.10' });
+  const s = lineSource(key, src.dir);
+  const keyFile = join(tmp(), 'release.pub');
+  writeFileSync(keyFile, key.pem);
+  const go = (args, fake = fakeBin()) => ({ fake, ...install(['--source', `file://${src.dir}`, '--trusted-key', keyFile, ...args], { fake }) });
+  const before = go(['--line', 'rc10']);
+  assert.equal(before.status, 3, before.out);
+  assert.match(before.out, /refused \(line-unknown\)/);
+  s.line('rc10', { latest: '0.1.0-alpha.rc.10' });
+  s.main('0.1.0-alpha.rc.10');
+  for (const args of [['--line', 'rc10'], []]) {
+    const r = go(args);
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /release line rc10: updates stay in it/);
+    assert.match(r.calls, /builder\.mjs build .*--ref v0\.1\.0-alpha\.rc\.10 .*--line rc10 .*--first-install/);
+    assert.equal(JSON.parse(readFileSync(join(r.fake.data, 'aura/release/pointer.json'), 'utf8')).line, 'rc10');
+    assert.equal(JSON.parse(readFileSync(join(r.fake.data, 'aura/release/lines.json'), 'utf8')).lines.rc10.serial, 1);
+  }
+  const wrong = go(['--line', 'rc10', '--ref', 'v0.2.0-alpha.rc.11']);
+  assert.equal(wrong.status, 3, wrong.out);
+  assert.match(wrong.out, /refused \(line-mismatch\)/);
+  assert.equal(go(['--line', 'rc10', '--channel', 'main']).status, 64);
+  s.line('rc10', { latest: '0.1.0-alpha.rc.10', state: 'eol' });
+  const eol = go([]);
+  assert.equal(eol.status, 3, eol.out);
+  assert.match(eol.out, /refused \(line-eol\)/);
+});
+
 test('main channel: unsigned revisions only on explicit opt-in, shown as such', () => {
   const src = signedSource();
   const dir = join(tmp(), 'aura-main');
   const r = install(['--source', src.url, '--channel', 'main', '--developer', '--dir', dir]);
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /UNSIGNED development revision/);
+  assert.match(r.out, /UNSIGNED revision, the head of the branch main/);
   assert.equal(git(dir, 'rev-parse', 'HEAD'), git(src.dir, 'rev-parse', 'main'));
 });
 

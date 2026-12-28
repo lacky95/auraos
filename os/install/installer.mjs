@@ -12,7 +12,7 @@
 //                 writes DIR/ca.pem, DIR/curlrc, DIR/gitconfig (0600; proxy credentials only here)
 //   stage       --config F [--credentials-dir D] --state-dir S   seed, credentials, rendered files, compose overrides
 //   override    --state-dir S [--config F]                       (re)render S/compose.infra.yml only
-//   select      --repo R [--channel C] [--maturity M] [--ref REF] [--keys D]... [--key F]... [--pin ID]...   KEY=value lines
+//   select      --repo R [--channel C] [--maturity M] [--ref REF] [--line L] [--keys D]... [--key F]... [--pin ID]...   KEY=value lines
 //   tree        DIR                                              the git tree id of a directory
 //   fingerprint FILE...                                          key ids and fingerprints
 //   requirements --repo R [--config F]                           what to mirror (D94 §6.1.5)
@@ -40,7 +40,8 @@ import { composeBuild, composeSecrets } from '../infra/compose.mjs';
 import { renderTree, writeTree } from '../infra/render.mjs';
 import { CredentialError, bootstrapName, checkConfigCredentials, knownSecretValues, readBootstrapCredential, redactSecrets, renderBuildSecrets } from '../infra/secrets.mjs';
 import { importSeedIfAbsent, infraDir, readStore, stageConfig, writeSeed } from '../infra/store.mjs';
-import { ReleaseVerifyError, gitTreeOfDir, main as verifierMain, parseArgs, selectRelease, emptyTrust, trustFrom } from '../release-verify.mjs';
+import { ReleaseVerifyError, gitTreeOfDir, main as verifierMain, parseArgs, emptyTrust, trustFrom } from '../release-verify.mjs';
+import { LineError, selectForBuild } from '../release/lines.mjs';
 import { isMainModule } from '../main-module.mjs';
 
 const say = (s = '') => process.stdout.write(`${s}\n`);
@@ -259,15 +260,19 @@ function cmdSelect(a) {
   const channel = a.channel ?? 'signed';
   try {
     const trust = channel === 'main' ? emptyTrust() : trustFrom(a);
-    const r = selectRelease(a.repo, { channel, maturity: a.maturity ?? 'alpha', ref: typeof a.ref === 'string' ? a.ref : undefined, trust });
+    const { sel: r, line, notice } = selectForBuild(a.repo, {
+      channel, maturity: a.maturity ?? 'alpha', ref: typeof a.ref === 'string' ? a.ref : undefined, line: a.line === undefined ? undefined : String(a.line), trust, firstInstall: true,
+    });
+    if (notice) fail(`note: ${notice}`);
     envLines({
+      REL_LINE: line ?? '',
       REL_OK: 1, REL_CHANNEL: r.channel, REL_MATURITY: r.maturity ?? '', REL_REF: r.ref, REL_COMMIT: r.commit, REL_TREE: r.gitTree, REL_SIGNED: r.signed ? 1 : 0,
       REL_VERSION: r.meta?.version ?? '', REL_KEYID: r.keyId ?? '', REL_FINGERPRINT: r.fingerprint ?? '', REL_META_DIGEST: r.metaDigest ?? '',
       REL_SECURITY: r.meta?.securityUpdate ? r.meta.severity : '', REL_PROVENANCE: r.provenance, REL_CHAIN: (r.chain ?? []).map((c) => c.tag).join(','),
     });
     return 0;
   } catch (e) {
-    if (!(e instanceof ReleaseVerifyError)) throw e;
+    if (!(e instanceof ReleaseVerifyError || e instanceof LineError)) throw e;
     envLines({ REL_OK: 0, REL_CODE: e.code });
     fail(e.message);
     return 1;

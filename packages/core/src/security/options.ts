@@ -499,7 +499,7 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
     title: 'Update channel',
     description: 'Where release updates come from. signed (default): signed release tags only; a missing, invalid or '
       + 'untrusted signature is refused, and an update never falls back to an unsigned revision. main: the unsigned '
-      + 'development head; its releases are shown as unsigned and a security-update claim in them is ignored. Switching '
+      + 'head of the branch main; its releases are shown as unsigned and a security-update claim in them is ignored. Switching '
       + 'to main needs your password and is its own decision, never a side effect of an update. install.sh records the '
       + 'channel it installed from; release updates read this option (Phase 6, stream U).',
     type: 'enum', values: ['signed', 'main'], default: 'signed', source: 'policy',
@@ -1015,6 +1015,22 @@ export const SECURITY_OPTIONS: readonly SecurityOption[] = Object.freeze([
       + 'silently. An invariant: listed here, never toggled.',
     type: 'boolean', default: true, source: 'fixed',
     restartRequired: false, change: 'fresh', since: '2026-12-10', phase: 'alpha (D141)',
+  },
+  {
+    id: 'inv.release-line-authentic', class: 'invariant', decisions: ['owner 2026-12-28 release lines', 'D71'],
+    title: 'A release line counts only by its signed manifest',
+    description: 'What a release line announces, its state and which other lines may switch to it count only from its '
+      + 'release.yaml with a valid signature for exactly that commit of its branch, by a trusted release key, and naming a '
+      + 'version whose own release signature verifies. A missing, unsigned, altered or replayed manifest is shown as unknown, '
+      + 'and `aura update` refuses that line; there is no fallback to a branch head or a newer tag. `aura update` leaves '
+      + 'a line only for one whose signed manifest allows it, and refuses a signed version whose own line cannot be told. The '
+      + 'exception is the exact version an operator names: `aura release build <tag>` plus `aura release activate` checks the '
+      + 'signature and a downgrade and needs its own approval, but no line, and can so leave one. A '
+      + 'Developer checkout updated from main takes only the commit the manifest of main was signed for (a source without any '
+      + 'manifest is as before, with a notice). The unsigned channel main (update-channel) has no lines. An invariant: listed '
+      + 'here, never toggled.',
+    type: 'boolean', default: true, source: 'fixed',
+    restartRequired: false, change: 'fresh', since: '2026-12-28', phase: 'alpha (release lines)',
   },
   {
     id: 'asi-provider',

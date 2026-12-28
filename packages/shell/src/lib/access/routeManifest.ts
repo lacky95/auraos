@@ -303,6 +303,12 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/admin/release/build': {
     methods: { POST: ownerManages('Builds a release from the update channel: the owner decides (one click); the running release is untouched.') },
   },
+  '/api/admin/release/lines': {
+    methods: { GET: rule(OWNER, 'system', why('The release lines (`aura update --list`): reads the recorded release source over the network into a throwaway repository; it changes nothing here, and an update reads the source again.')) },
+  },
+  '/api/admin/release/update': {
+    methods: { POST: ownerManages('`aura update`: the approval system.release.activate on the exact version, commit and line (fresh for another line), then the build and the switch.') },
+  },
   '/api/admin/release/activate': {
     methods: { POST: ownerManages('Switches to a built release: the approval system.release.activate (forced) on the release binding, recomputed after it.') },
   },

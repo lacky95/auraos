@@ -35,6 +35,7 @@ import { registerSecret } from './commands/secret.js';
 import { registerRuntime } from './commands/runtime.js';
 import { registerRoot } from './commands/root.js';
 import { registerRelease } from './commands/release.js';
+import { registerUpdate, switchableLines } from './commands/update.js';
 import { addPurposeOption } from './lib/approval.js';
 import { LEGACY_GROUPS, markLegacy } from './lib/deprecate.js';
 import { color, visibleWidth } from './lib/format.js';
@@ -156,6 +157,9 @@ export const HELP_SECTIONS: Array<{ title: string; lines: Array<[string, string]
     ['aura nexus ...', 'Find, install, update, publish apps'],
     ['aura dev ...', 'Scaffold, validate, run apps standalone; rebuild/restart AuraOS'],
     ['aura mode ...', 'Developer Mode: show it, switch it (on asks for your password)'],
+    ['aura update', 'Update AuraOS itself within its release line'],
+    ['aura update --list', 'Release lines and available versions (-o wide | json | yaml)'],
+    ['aura update --line <name>', 'Switch to another release line (password)'],
     ['aura release ...', 'Normal Mode releases: status · ls · build · activate · rollback'],
   ] },
   { title: 'Settings', lines: [
@@ -201,13 +205,17 @@ function rootHelp(program: Command, helper: Help): string {
 
 /** Options whose next word is a value, not a positional — skipped when completing. */
 const VALUE_OPTS = new Set(['-o', '--output', '-a', '--app', '-i', '--instance', '-c', '--container', '-s', '--sidecar',
-  '--tail', '-d', '--data', '--tone', '--shell-url', '--registry', '--cwd']);
+  '--tail', '-d', '--data', '--tone', '--shell-url', '--registry', '--cwd', '--line']);
 
 /** Verbs whose second positional is an object name we can list live. */
 const NAMED_VERBS = new Set(['get', 'describe', 'stop', 'kill', 'pause', 'resume', 'restart', 'exec', 'logs',
   'enable', 'disable', 'delete', 'open', 'grant', 'revoke', 'start', 'set']);
 
 export async function completions(program: Command, rawWords: string[]): Promise<string[]> {
+  // `aura update --line <TAB>`: the value of the option just typed.
+  if (rawWords.at(-1) === '--line' && rawWords.find((w) => !w.startsWith('-')) === 'update') {
+    try { return await withTimeout(switchableLines(), 2000); } catch { return []; }
+  }
   const words: string[] = [];
   for (let i = 0; i < rawWords.length; i++) {
     const w = rawWords[i]!;
@@ -323,6 +331,7 @@ export function buildProgram(): Command {
   registerRoot(program);
   // Phase 6 Stage 1b: registered; streams U and L fill it in.
   registerRelease(program);
+  registerUpdate(program);
   // Pre-kubectl groups: registered so they keep working, then hidden.
   registerApp(program);
   registerInst(program);

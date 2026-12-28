@@ -57,7 +57,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
-import { layout, RELEASE_ID_RE } from '../release/paths.js';
+import { layout, LINE_NAME_RE, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
@@ -230,6 +230,10 @@ export interface UpdatePreflight {
    * revision updates only from its floor or later, and this checkout is below it (its message is also a blocker).
    */
   floor?: UpgradeFloorRefusal;
+  /** The release line refusal for `main` (os/release/lines.mjs `developer`: another line, an older version, a manifest that does not count); also a blocker. */
+  line?: { code: string; message: string };
+  /** Said with the result, no blocker: the source has no release line manifest yet. */
+  notice?: string;
 }
 
 /** The floor refusal os/release/floor.mjs reports (one check on every upgrade path). */
@@ -255,6 +259,8 @@ export interface StartOptions {
   infra?: { file: string; dir: string } | null;
   /** `release`: the built release to switch to. */
   releaseId?: string;
+  /** `release`: the release line the installation follows from this switch on (`aura update`; os/release/lines.mjs checks it again). */
+  line?: string;
   /** `release`: D35, Terminal sessions switch now or on their next start (default). */
   when?: 'now' | 'next-start';
   /** `rollback`: also restore the data snapshot of the switch into the current release (Q35). */
@@ -358,6 +364,55 @@ export function upgradeFloorCheck(ws: string, texts: { FROM_PKG: string; TO_PKG:
   return { code: r.code ?? 'min-from', message: r.message, from: r.from ?? null, minFrom: r.minFrom ?? null };
 }
 
+/** Where the shared release line rules live in a checkout (os/release/lines.mjs). */
+export const RELEASE_LINES_SCRIPT = 'os/release/lines.mjs';
+
+/**
+ * The release line rules for a Developer-Mode update from `main` (release lines, owner 2026-12-28): the one resolver of
+ * the checkout. `{ ok: true }` when it may go on; no answer refuses (fail closed).
+ */
+export function developerLineCheck(ws: string, dataDir: string, o: { url: string; to: string; fromPkg: string; fromManifest: string }): { ok: true; notice: string | null } | { ok: false; code: string; message: string } {
+  let stdout = '';
+  try {
+    stdout = execFileSync(process.execPath, [join(ws, RELEASE_LINES_SCRIPT), 'developer', '--data', dataDir, '--workspace', ws, '--url', o.url, '--to', o.to], {
+      env: { ...process.env, FROM_PKG: o.fromPkg, FROM_MANIFEST: o.fromManifest }, stdio: ['ignore', 'pipe', 'ignore'], timeout: 150_000, encoding: 'utf-8',
+    });
+  } catch (err) { stdout = String((err as { stdout?: unknown }).stdout ?? ''); }
+  try {
+    const r = JSON.parse(stdout) as { ok?: boolean; notice?: string | null; code?: string; message?: string };
+    if (r.ok === true) return { ok: true, notice: r.notice ?? null };
+    if (typeof r.message === 'string') return { ok: false, code: r.code ?? 'lines-failed', message: `Release line: ${r.message}` };
+  } catch { /* below */ }
+  return { ok: false, code: 'lines-failed', message: 'The release line check gave no answer: refused rather than update unchecked. Nothing was changed.' };
+}
+
+/** What code a tree is: its version and the data format it writes (os/release/persisted-format.json). */
+export interface CodeIdentity { version: string | null; persistedFormat: number | null }
+export function codeIdentity(ws: string): CodeIdentity {
+  const read = (f: string): Record<string, unknown> => { try { return JSON.parse(readFileSync(join(ws, f), 'utf8')) as Record<string, unknown>; } catch { return {}; } };
+  const { version } = read('package.json');
+  const { persistedFormat } = read('os/release/persisted-format.json');
+  return { version: typeof version === 'string' ? version : null, persistedFormat: typeof persistedFormat === 'number' ? persistedFormat : null };
+}
+/** The checkout's code as this process started with it: what has been writing the data, whatever the checkout is moved to later. */
+const STARTED_WITH = codeIdentity('/workspace');
+
+/**
+ * Developer → Normal must not start older code on newer data: the checkout may have been reset to a published version
+ * behind the code that runs. The version comparison is the shared one (os/release/floor.mjs, `upgradeFloorCheck`).
+ */
+function olderCodeRefusal(ws: string, running: CodeIdentity): string | null {
+  const to = codeIdentity(ws);
+  if (running.version && to.version !== running.version) {
+    const older = upgradeFloorCheck(ws, { FROM_PKG: JSON.stringify({ version: to.version }), TO_PKG: JSON.stringify({ version: running.version }), TO_FLOOR: JSON.stringify({ minFrom: running.version }) });
+    if (older) return `the checkout is ${to.version ?? 'of an unknown version'}, but AuraOS runs ${running.version} on this data`;
+  }
+  if (running.persistedFormat !== null && (to.persistedFormat ?? 0) < running.persistedFormat) {
+    return `the checkout reads data format ${to.persistedFormat ?? 'unknown'}, but AuraOS runs with format ${running.persistedFormat}`;
+  }
+  return null;
+}
+
 /** buildsWithoutInfra(), an unreadable config counted as needing its inputs (start() refuses, never throws). */
 const infraNotNeeded = (dataDir: string): boolean => { try { return buildsWithoutInfra(dataDir); } catch { return false; } };
 
@@ -423,7 +478,7 @@ export const UPDATE_BRANCH_RE = /^(?!-)[A-Za-z0-9._\/-]{1,120}$/;
  * (before it asks the owner for an approval) run, so an approval is never asked for a switch the updater refuses.
  * Each refusal says which condition failed (run 20261208-063314-vm3: a missing `main` read as "not a git checkout").
  */
-export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: true; head: string } | { ok: false; reason: string } {
+export function toNormalSource(ws = '/workspace', timeoutMs = 15_000, running: CodeIdentity = ws === '/workspace' ? STARTED_WITH : { version: null, persistedFormat: null }): { ok: true; head: string } | { ok: false; reason: string } {
   const git = (...args: string[]): { out: string; code: number | null; timedOut: boolean } => {
     try {
       return { out: execFileSync('git', ['-C', ws, '-c', `safe.directory=${ws}`, ...args], { stdio: ['ignore', 'pipe', 'ignore'], timeout: timeoutMs, encoding: 'utf-8' }).trim(), code: 0, timedOut: false };
@@ -451,6 +506,8 @@ export function toNormalSource(ws = '/workspace', timeoutMs = 15_000): { ok: tru
   if (main.out !== head.out) {
     return { ok: false, reason: `HEAD is not main: the first release is built from main (${main.out.slice(0, 12)}), and ${at}. Check out main, or move your work to a branch first.` };
   }
+  const older = olderCodeRefusal(ws, running);
+  if (older) return { ok: false, reason: `The first release would be older than what runs now: ${older}. Older code is never started on newer data: bring main to that version or a newer one, then switch again.` };
   return { ok: true, head: head.out };
 }
 
@@ -721,19 +778,27 @@ export class SelfUpdater {
       // check works the same whether or not this machine tracks the branch,
       // and it leaves the local refs untouched.
       git('fetch', '--quiet', remote.fetchUrl, branch);
-      out.latestRev = git('rev-parse', 'FETCH_HEAD');
-      const counts = git('rev-list', '--left-right', '--count', 'HEAD...FETCH_HEAD').split(/\s+/);
+      // Read once: FETCH_HEAD is one file for every fetch of this checkout (a running updater's too), so everything
+      // below is about this commit.
+      const to = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+      out.latestRev = to;
+      const counts = git('rev-list', '--left-right', '--count', `HEAD...${to}`).split(/\s+/);
       out.ahead  = Number(counts[0] ?? 0);
       out.behind = Number(counts[1] ?? 0);
       out.updateAvailable = out.behind > 0;
-      if (out.behind > 0) out.latestSubject = git('log', '-1', '--format=%s', 'FETCH_HEAD');
+      if (out.behind > 0) out.latestSubject = git('log', '-1', '--format=%s', to);
       // Developer Mode updates fast-forward only (D36: no rebase of local commits, owner question i).
       if (out.ahead > 0) out.blockers.push(developerAheadMessage(out.ahead, branch));
       // The supported upgrade floor of the fetched revision (owner D9 D #2): the one check in os/release/floor.mjs.
       if (out.behind > 0) {
         const show = (spec: string): string => { try { return git('show', spec); } catch { return ''; } };
-        const floor = upgradeFloorCheck(ws, { FROM_PKG: show('HEAD:package.json'), TO_PKG: show('FETCH_HEAD:package.json'), TO_FLOOR: show(`FETCH_HEAD:${UPGRADE_FLOOR_FILE}`) });
+        const floor = upgradeFloorCheck(ws, { FROM_PKG: show('HEAD:package.json'), TO_PKG: show(`${to}:package.json`), TO_FLOOR: show(`${to}:${UPGRADE_FLOOR_FILE}`) });
         if (floor) { out.floor = floor; out.blockers.push(floor.message); }
+        if (branch === 'main') {
+          const line = developerLineCheck(ws, this.dataDir, { url: remote.fetchUrl, to, fromPkg: show('HEAD:package.json'), fromManifest: show('HEAD:release.yaml') });
+          if (!line.ok) { out.line = { code: line.code, message: line.message }; out.blockers.push(line.message); }
+          else if (line.notice) out.notice = line.notice;
+        }
       }
     } catch (err) {
       out.blockers.push(`Could not reach ${remote.fetchUrl} (${branch}): ${(err as Error).message.split('\n')[0]}`);
@@ -785,6 +850,7 @@ export class SelfUpdater {
       // in between must not get rebuilt over.
       const pre = this.preflight(branch);
       if (pre.floor) return { ok: false, reason: pre.floor.message, code: pre.floor.code };
+      if (pre.line) return { ok: false, reason: pre.line.message, code: pre.line.code };
       if (pre.blockers.length) return { ok: false, reason: pre.blockers[0]! };
     }
 
@@ -861,6 +927,7 @@ export class SelfUpdater {
     if (!to || !RELEASE_ID_RE.test(to)) {
       return { ok: false, reason: mode === 'release' ? 'No release id to activate.' : 'There is no previous release to roll back to.' };
     }
+    if (opts.line !== undefined && !LINE_NAME_RE.test(opts.line)) return { ok: false, reason: `Not a release line: ${opts.line}` };
     if (to === from && !restoreOnly) return { ok: false, reason: `Release ${to} is already current.` };
     const toRec = readJsonFile<ReleaseRecordLite & { meta?: { signed?: boolean; securityUpdate?: boolean; severity?: string } }>(join(L.release(to), 'release.json'));
     const fromRec = readJsonFile<ReleaseRecordLite>(join(L.release(from), 'release.json'));
@@ -896,7 +963,7 @@ export class SelfUpdater {
     writeFileSync(this.jobFile(id), JSON.stringify(job, null, 2));
     const script = releaseScript({
       jobFile: `/data/aura/update/${id}.json`, logFile: `/data/aura/update/${id}.log`, jobId: id, mode,
-      from, to, restoreSnapshot, fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
+      from, to, restoreSnapshot, ...(mode === 'release' && opts.line ? { line: opts.line } : {}), fromImage: fromRec.images?.shell ?? '', toImage: toRec.images?.shell ?? '',
       project: probed.project, composeFiles: probed.composeFiles, workDir: probed.workDir, shellContainer: probed.container,
       confirmInsecure: opts.confirmInsecure ?? '', dataVolume: probed.appDataVolume,
     });
@@ -959,6 +1026,8 @@ export class SelfUpdater {
    */
   startBuild(opts: {
     fetchFrom: string; channel: 'signed' | 'main'; maturity?: string; ref?: string; composition: 'desktop' | 'server';
+    /** The release line the build follows and the commit it must be (`aura update`: what the owner approved). */
+    line?: string; expectCommit?: string;
     /**
      * D94: the build's infrastructure inputs (infra/build.ts `releaseBuildInfra`, prepared by the async
      * caller): `file` goes to the builder as `--infra`, `dir` (its secrets) is removed when the build ends.
@@ -974,6 +1043,8 @@ export class SelfUpdater {
     if (!pointer?.current || !RELEASE_ID_RE.test(pointer.current)) return { ok: false, reason: 'This install does not run from a release (Normal mode): the first release is built by install.sh.' };
     if (!/^(https:\/\/|\/)\S+$/.test(opts.fetchFrom)) return { ok: false, reason: 'The release source must be an https URL or a local path (aura/release/source.json).' };
     if (opts.ref !== undefined && !/^v?[0-9A-Za-z][0-9A-Za-z.+_-]{0,100}$/.test(opts.ref)) return { ok: false, reason: `Invalid release ref: ${opts.ref}` };
+    if (opts.line !== undefined && opts.line !== 'main' && !LINE_NAME_RE.test(opts.line)) return { ok: false, reason: `Not a release line: ${opts.line}` };
+    if (opts.expectCommit !== undefined && !/^[0-9a-f]{40,64}$/.test(opts.expectCommit)) return { ok: false, reason: 'Invalid commit.' };
     if (opts.maturity !== undefined && !['alpha', 'beta', 'stable'].includes(opts.maturity)) return { ok: false, reason: `Invalid maturity: ${opts.maturity}` };
     if (renderDigest(this.dataDir) !== null && !opts.infra) {
       return { ok: false, reason: 'An infrastructure configuration is set but its build inputs were not prepared: refused rather than building without them.' };
@@ -988,6 +1059,8 @@ export class SelfUpdater {
       ...(opts.channel === 'signed' ? ['--keys', `${trusted}/os/release-keys`, ...(existsSync(L.trustedKeys) ? ['--keys', '/data/aura/release/trusted-keys'] : [])] : []),
       ...(opts.maturity ? ['--maturity', opts.maturity] : []),
       ...(opts.ref ? ['--ref', opts.ref] : []),
+      ...(opts.line ? ['--line', opts.line] : []),
+      ...(opts.expectCommit ? ['--expect-commit', opts.expectCommit] : []),
       ...(opts.infra ? ['--infra', opts.infra.file] : []),
     ];
     const script = builderScript({ jobId, argv, infraDir: opts.infra?.dir ?? null });
@@ -1434,13 +1507,16 @@ fi
 step fetch running
 say pulling "fetching $BRANCH from $FETCH_URL"
 g fetch "$FETCH_URL" "$BRANCH" 2>&1 | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
-step fetch done
+# Read once: every fetch in this checkout writes the same FETCH_HEAD, and Settings (preflight) fetches while this runs.
+# From here on only this commit is counted, checked, merged and recorded.
+FETCHED=$(g rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null) || fail "the fetched revision cannot be read. Nothing was changed."
+step fetch done "\${FETCHED:0:12}"
 step forward running
 # Fast-forward only (D36, owner question i): local commits are the owner's
 # (Developer Mode: the owner manages git), so they are never replayed or reset
 # over. A local commit or a non-fast-forward upstream refuses and leaves the
 # checkout exactly as it was.
-LOCAL_AHEAD=$(g rev-list --count FETCH_HEAD..HEAD 2>/dev/null || echo 0)
+LOCAL_AHEAD=$(g rev-list --count "$FETCHED"..HEAD 2>/dev/null || echo 0)
 if [ "$LOCAL_AHEAD" != "0" ]; then
   step forward failed "$LOCAL_AHEAD local commit(s)"
   fail "Developer Mode: $LOCAL_AHEAD local commit(s) are not on $BRANCH; the owner manages git (push or move them, then update). Nothing was changed."
@@ -1448,20 +1524,38 @@ fi
 # The supported upgrade floor of the fetched revision (owner D9 D #2, D105 code min-from): the shared check
 # (os/release/floor.mjs, the same as the Normal activation and the D121 switch), on what was actually fetched.
 # A refusal, or a check that does not run, leaves the checkout exactly as it was. No bypass.
-if [ "$(g rev-parse HEAD)" != "$(g rev-parse FETCH_HEAD)" ]; then
-  FLOOR_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" TO_PKG="$(g show FETCH_HEAD:package.json 2>/dev/null)" \\
-    TO_FLOOR="$(g show FETCH_HEAD:${UPGRADE_FLOOR_FILE} 2>/dev/null)" node "$WS/${UPGRADE_FLOOR_SCRIPT}" check-env 2>/dev/null)
+if [ "$(g rev-parse HEAD)" != "$FETCHED" ]; then
+  FLOOR_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" TO_PKG="$(g show "$FETCHED":package.json 2>/dev/null)" \\
+    TO_FLOOR="$(g show "$FETCHED":${UPGRADE_FLOOR_FILE} 2>/dev/null)" node "$WS/${UPGRADE_FLOOR_SCRIPT}" check-env 2>/dev/null)
   if [ $? -ne 0 ]; then
     FLOOR_MSG=$(printf '%s' "$FLOOR_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{m=JSON.parse(s.trim().split("\\n").pop()).message||""}catch{}process.stdout.write(m||"The upgrade floor check gave no answer: refused rather than update unchecked. Nothing was changed.")})')
     step forward failed "min-from"
     fail "min-from: $FLOOR_MSG"
   fi
+  # The release line rules (os/release/lines.mjs) on what was actually fetched: main may recommend another line or an
+  # older version by now. A refusal, or a check that does not run, leaves the checkout exactly as it was.
+  if [ "$BRANCH" = main ]; then
+    LINE_OUT=$(FROM_PKG="$(g show HEAD:package.json 2>/dev/null)" FROM_MANIFEST="$(g show HEAD:release.yaml 2>/dev/null)" \\
+      node "$WS/${RELEASE_LINES_SCRIPT}" developer --data /data --workspace "$WS" --url "$FETCH_URL" --to "$FETCHED" 2>/dev/null)
+    LINE_RC=$?
+    LINE_MSG=$(printf '%s' "$LINE_OUT" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{let m="";try{const r=JSON.parse(s);m=r.ok?(r.notice||""):(r.code+": "+r.message)}catch{m="the release line check gave no answer"}process.stdout.write(m)})')
+    if [ $LINE_RC -ne 0 ]; then
+      step forward failed "release line"
+      fail "release line refused: $LINE_MSG. Nothing was changed."
+    fi
+    [ -n "$LINE_MSG" ] && say pulling "$LINE_MSG"
+  fi
 fi
-if ! g merge --ff-only FETCH_HEAD 2>&1 | tee -a "$LOGFILE" | tail -4; then
+# @security-control inv.release-line-authentic (only the checked commit is taken, never what a ref names by now)
+if ! g merge --ff-only "$FETCHED" 2>&1 | tee -a "$LOGFILE" | tail -4; then
   chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
   fail "$BRANCH cannot be fast-forwarded to the fetched revision; nothing was changed. Resolve it in git."
 fi
-TO_REV=$(g rev-parse HEAD)
+TO_REV=$FETCHED
+if [ "$(g rev-parse HEAD)" != "$TO_REV" ]; then
+  chown -R "$OWNER" "$WS/.git" 2>/dev/null || true
+  fail "the checkout is not at the checked revision \${TO_REV:0:12}: something else moved it during the update. Nothing was built."
+fi
 setrev toRev "$TO_REV"
 step forward done "\${FROM_REV:0:12} → \${TO_REV:0:12}"
 # git ran as root in here; hand the objects back to whoever owns the checkout
@@ -1783,6 +1877,8 @@ interface ReleaseScriptInput {
   project: string; composeFiles: string[]; workDir: string; confirmInsecure: string;
   /** The shell's container name (probe(); D121 aura-<scope>-shell), the script's docker handle; default the legacy aura-shell. */
   shellContainer?: string;
+  /** `release`: the release line that is saved with the switch. */
+  line?: string;
   /** The data volume by name (the builder's mounts; release-ctl.sh in a throwaway container). */
   dataVolume?: string;
   /** `to-normal`: the clean HEAD, the composition, the D94 build inputs. */
@@ -1790,7 +1886,7 @@ interface ReleaseScriptInput {
   /** `to-normal`: where later releases come from (source.json, written once the install is Normal). */
   sourceUrl?: string;
   /** Tests: the data root, the activation module, release-ctl, the builder, the shell's base URL, the health budget and poll (s). */
-  dataDir?: string; activate?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
+  dataDir?: string; activate?: string; lines?: string; releaseCtl?: string; builder?: string; shellUrl?: string; healthBudget?: number; poll?: number;
 }
 
 /** Render the release program (exported for tests, like renderUpdaterScript: it is generated shell). */
@@ -1811,6 +1907,7 @@ function releaseScript(o: ReleaseScriptInput): string {
   const trusted = o.mode === 'to-normal' ? o.workDir : `${data}/releases/${o.from}`;
   const act = o.activate ?? `${trusted}/os/release/activate.mjs`;
   const builder = o.builder ?? `${trusted}/os/release/builder.mjs`;
+  const lines = o.lines ?? `${trusted}/os/release/lines.mjs`;
   const url = o.shellUrl ?? 'http://aura-shell:3000';
   return `
 set -uo pipefail
@@ -1827,6 +1924,8 @@ TO_IMAGE=${JSON.stringify(o.toImage)}
 CONFIRM_INSECURE=${JSON.stringify(o.confirmInsecure)}
 TRUSTED=${JSON.stringify(trusted)}
 ACT=${JSON.stringify(act)}
+LINES=${JSON.stringify(lines)}
+LINE=${JSON.stringify(o.line ?? '')}
 BUILDER=${JSON.stringify(builder)}
 VOL=${JSON.stringify(o.dataVolume ?? '')}
 HEAD_COMMIT=${JSON.stringify(o.headCommit ?? '')}
@@ -2018,6 +2117,10 @@ if [ "$MODE" = "rollback" ] && [ "$FROM" != "$TO" ]; then
 fi
 if [ "$MODE" = "release" ]; then
   # D71 on every activation (8.SR M-B): an older release is a rollback for the same rule, re-checked on the trusted side.
+  if [ -n "$LINE" ]; then
+    # An update in or into a release line: the signed manifests are read again, after the approval and before anything stops.
+    CHECK=$(node "$LINES" check --data "$DATA" --trusted "$TRUSTED" --to "$TO" --line "$LINE" 2>>"$LOGFILE") || { step verify failed "release line"; fail "release line $LINE refused: $(printf '%s' "$CHECK" | field message)"; }
+  fi
   CHECK=$(act activation-check --to "$TO" --confirm-insecure "$CONFIRM_INSECURE") || { step verify failed "security rule"; fail "$(printf '%s' "$CHECK" | field reason)$(printf '%s' "$CHECK" | field error)"; }
 fi
 V=$(act verify --id "$TO" --trusted "$TRUSTED") || { step verify failed "$(printf '%s' "$V" | field error)"; fail "release $TO refused: $(printf '%s' "$V" | field error)"; }
@@ -2040,7 +2143,7 @@ if [ "$MODE" = "release" ] || [ "$MODE" = "to-normal" ]; then
     P=$(act adopt-first --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; the Developer layout keeps running: $(printf '%s' "$P" | field error)"; }
     printf 'normal\n' > "$MODE_FILE"
   else
-    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP") || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
+    P=$(act switch --to "$TO" --job "$ID" --snapshot "$SNAP" \${LINE:+--line "$LINE"}) || { step switch failed "$(printf '%s' "$P" | field error)"; act release-hold >/dev/null; docker start "$SHELL_CT" >/dev/null 2>&1; fail "the switch failed; $FROM keeps running: $(printf '%s' "$P" | field error)"; }
   fi
   step switch done "$FROM → $TO (writes held)"
   step restore skipped "a release activation keeps the data"

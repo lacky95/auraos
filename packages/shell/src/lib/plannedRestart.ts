@@ -25,6 +25,8 @@ export interface PlannedRestartOpts {
   mode?: RestartMode;
   /** `release` (Phase 6 U): the built release to switch to; D35 `when` for the Terminal. */
   releaseId?: string;
+  /** `release`: the release line that is saved with the switch (`aura update`). */
+  line?: string;
   when?: 'now' | 'next-start';
   /** `rollback`: also restore the data snapshot (Q35); the advisories a security rollback confirmed. */
   restoreData?: boolean;
@@ -127,6 +129,7 @@ async function restartWith(
   const res = updater.start({
     mode: opts.mode ?? 'restart', branch: opts.branch,
     ...(opts.releaseId ? { releaseId: opts.releaseId } : {}),
+    ...(opts.line ? { line: opts.line } : {}),
     ...(opts.when ? { when: opts.when } : {}),
     ...(opts.restoreData ? { restoreData: true } : {}),
     ...(opts.confirmInsecure ? { confirmInsecure: opts.confirmInsecure } : {}),

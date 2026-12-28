@@ -88,7 +88,7 @@ export const PURPOSE_COMMANDS: readonly string[] = [
   'admin access-report', 'admin contract-report', 'admin audit', 'admin security list', 'admin security set',
   'admin homes plan', 'admin homes ownership', 'admin homes import-report', 'admin homes import', 'admin homes reset',
   'admin identity check', 'admin apps privileges', 'admin apps run-as',
-  'shell mode', 'mode', 'secret ask', 'secret ls', 'secret rm', 'apikey create', 'apikey ls', 'apikey revoke',
+  'update', 'shell mode', 'mode', 'secret ask', 'secret ls', 'secret rm', 'apikey create', 'apikey ls', 'apikey revoke',
   'runtime set', 'runtime enable', 'runtime disable', 'runtime default', 'runtime override set', 'runtime override rm', 'runtime migrate',
   'jump', 'master', 'master ls', 'master end', 'root', 'root ls', 'root end',
   'admin app set-type-review', 'admin apps execution-seal report', 'admin context-key reinit', 'admin security reset', 'admin security reconfirm',

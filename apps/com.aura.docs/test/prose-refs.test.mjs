@@ -35,7 +35,7 @@ test('the resolvers (sanity)', () => {
   assert.equal(resolveCommand(['get', 'inst']), null);
   assert.equal(resolveCommand(['start|stop|restart', 'app']), null);
   assert.equal(resolveCommand(['restart', 'os']), null);
-  assert.match(resolveCommand(['update']), /no command 'aura update'/);
+  assert.match(resolveCommand(['upgrade']), /no command 'aura upgrade'/);
   assert.match(resolveCommand(['release', 'activat']), /no command 'aura release activat'/);
   assert.match(resolveCommand(['get', 'nope']), /no resource 'nope'/);
   const routes = shellRoutes();

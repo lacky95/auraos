@@ -37,7 +37,7 @@
 //
 // CLI (JSON result on stdout; progress on stderr; exit 0 ok, 1 failed, 3 refused, 64 usage):
 //   builder.mjs build --data-root D --data-volume V [--data-subpath P] --fetch-from URL|PATH
-//                     [--channel signed|main] [--maturity M] [--ref REF] [--expect-commit SHA]
+//                     [--channel signed|main] [--maturity M] [--ref REF] [--expect-commit SHA] [--line L]
 //                     [--keys DIR]... [--key FILE]... [--pin ID]... [--composition desktop|server]
 //                     [--infra FILE] [--first-install] [--job ID]
 //                     [--series-dir DIR | --series-store DIR --series-rev REV | --no-series]
@@ -65,13 +65,14 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync,
+  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  ReleaseVerifyError, gitTreeOfDir, parseArgs, provenanceOf, selectRelease, emptyTrust, trustFrom,
+  ReleaseVerifyError, gitTreeOfDir, parseArgs, provenanceOf, emptyTrust, trustFrom,
 } from '../release-verify.mjs';
 import { renameDurable, writeFileDurable, writeJsonDurable } from './durable.mjs';
+import { LineError, SOURCE_REFSPECS, acceptManifests, installedState, readAccepted, selectForBuild } from './lines.mjs';
 import { ACTIVATION_BUSY, LockError, acquireLock, lockStatus } from './lock.mjs';
 import { checkMain } from './check.mjs';
 import { throwawayArgs, volumeSubpath } from './container.mjs';
@@ -81,13 +82,13 @@ import { RELEASE_BUILD_LIMITS } from './limits.mjs';
 import {
   COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, assertReleaseId, layout, newJobId,
 } from './layout.mjs';
-import { readJson, removeTree, run } from './proc.mjs';
+import { infraGitEnv, infraInputs, mtlsKeys } from './infra-git.mjs';
+import { fetchFailure, localUploadPack, plainText, readJson, removeTree, run, shownUrl } from './proc.mjs';
 import {
   EMPTY_SERIES_DIGEST, SeriesSlotError, applyToStaging, dependencyInputPaths, imageInputPaths, importStore, markInstalled, readSeriesInput, seriesForBuild, seriesIdentity, touchedComponents,
 } from './series-slot.mjs';
 import * as infraPropagation from '../infra/propagate.mjs';
 import { checkResolver } from '../infra/config.mjs';
-import { splitKeys as splitMtlsKeys } from '../infra/adapters/mtls.mjs';
 import { isMainModule } from '../main-module.mjs';
 import { PERSISTED_FORMAT_FILE, diskShortfall, persistedFormatOf } from './activate.mjs';
 
@@ -159,13 +160,13 @@ function makeReadOnly(top) {
 // ── pointer (the first install writes it; switching is stream U's activate) ─
 
 /** The very first pointer of an install: there is no previous release, no data to snapshot. */
-export function writeFirstPointer(dataRoot, { id, jobId, now = new Date() }) {
+export function writeFirstPointer(dataRoot, { id, jobId, line = null, now = new Date() }) {
   const L = layout(dataRoot);
   assertReleaseId(id);
   if (existsSync(L.pointer)) refuse('pointer-exists', 'a release is already current: switching releases is an activation (stream U), not a first install');
   if (!existsSync(join(L.release(id), COMPLETE_MARKER))) refuse('incomplete', `release ${id} is not complete`);
   mkdirSync(dirname(L.pointer), { recursive: true });
-  const p = { v: 1, current: id, previous: null, switchedAt: now.toISOString(), jobId };
+  const p = { v: 1, current: id, previous: null, switchedAt: now.toISOString(), jobId, ...(line ? { line } : {}) };
   writeJsonDurable(L.pointer, p);
   return p;
 }
@@ -181,21 +182,6 @@ function newJob(id, opts) {
       composition: opts.composition, firstInstall: Boolean(opts.firstInstall),
     },
     log: [],
-  };
-}
-
-/** Normalised D94 build inputs (`--infra FILE`); no config = today's behaviour. */
-export function infraInputs(x) {
-  const i = x ?? {};
-  return {
-    digest: i.digest ?? null,
-    buildArgs: i.buildArgs ?? {},
-    env: i.env ?? {},
-    secrets: i.secrets ?? {},        // { id: file } BuildKit secret files (never args, env or layers)
-    publicContext: i.publicContext ?? null,
-    caBundle: i.caBundle ?? null,
-    gitConfig: i.gitConfig ?? null,
-    network: i.network ?? null,      // D94-DNS-1: { view, restricted, shares } (os/infra/config.mjs resolveNetwork)
   };
 }
 
@@ -276,74 +262,7 @@ export async function propagatedInfra({ dataRoot, jobDir, resolve }) {
   };
 }
 
-/**
- * A local source (a path, D80 to-normal: the host checkout mounted into the updater) usually belongs to another uid
- * than the builder (root in the updater container): git's upload-pack then refuses it as dubious ownership (run
- * 20261208-123031-vm3). A `-c` on the fetch does not reach the local upload-pack (git clears the config environment
- * for the other repository), so the exception goes on upload-pack's own command line, for this one path (worktree
- * and its .git) only, never `*`. An URL source gets nothing.
- */
-export function localUploadPack(fetchFrom) {
-  if (typeof fetchFrom !== 'string' || !fetchFrom.startsWith('/')) return [];
-  const dir = fetchFrom.replace(/\/+$/, '') || '/';
-  const q = (v) => `'${v.replace(/'/g, `'\\''`)}'`;
-  return [`--upload-pack=git -c safe.directory=${q(dir)} -c safe.directory=${q(`${dir}/.git`)} upload-pack`];
-}
-
-/** A failed fetch in one line: git's first `fatal:` (the cause) and its last lines (the advice). */
-export function fetchFailure(out) {
-  const lines = String(out ?? '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
-  const fatal = lines.find((l) => l.startsWith('fatal:'));
-  const tail = lines.slice(-2);
-  return [...(fatal && !tail.includes(fatal) ? [fatal] : []), ...tail].join(' / ');
-}
-
-/**
- * git's environment for the mirror fetch (D94): the render's git config, the credential-bearing
- * proxy (infra_proxy), the git credential store (infra_git) and the client certificates
- * (infra_mtls, keys split into `dir`, 0600) of this build only. Nothing of it reaches argv.
- */
-export function infraGitEnv(infra, dir, base = process.env) {
-  const env = { ...base, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1' };
-  if (infra.gitConfig) env.GIT_CONFIG_GLOBAL = infra.gitConfig;
-  if (infra.secrets.infra_proxy) {
-    const p = readFileSync(infra.secrets.infra_proxy, 'utf8').trim();
-    env.https_proxy = env.HTTPS_PROXY = p;
-    env.http_proxy = env.HTTP_PROXY = infra.secrets.infra_proxy_http ? readFileSync(infra.secrets.infra_proxy_http, 'utf8').trim() : p;
-  }
-  const cfg = [];
-  if (infra.secrets.infra_git) cfg.push(['credential.helper', `store --file=${infra.secrets.infra_git}`]);
-  const keys = mtlsKeys(infra, join(dir, 'mtls'));
-  for (const { host, cert, key } of keys) cfg.push([`http.https://${host}/.sslCert`, cert], [`http.https://${host}/.sslKey`, key]);
-  if (cfg.length) {
-    env.GIT_CONFIG_COUNT = String(cfg.length);
-    cfg.forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
-  }
-  return env;
-}
-
-/**
- * The client certificates of a build (IC-8): `[{ name, host, cert, key }]` with each key split out
- * of infra_mtls into `dir` (0600) and its public certificate from the render (mtls/<name>.crt).
- * `paths(name)` maps both to where a container sees them (default: these host paths).
- */
-export function mtlsKeys(infra, dir, paths = null) {
-  if (!infra.secrets.infra_mtls || !infra.publicContext) return [];
-  let clients = '';
-  try { clients = readFileSync(join(infra.publicContext, 'mtls', 'clients'), 'utf8'); } catch { return []; }
-  const keys = splitMtlsKeys(readFileSync(infra.secrets.infra_mtls, 'utf8'));
-  const out = [];
-  for (const line of clients.split('\n').filter(Boolean)) {
-    const [name, host] = line.split('\t');
-    if (!keys[name] || !host) continue;
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const key = join(dir, `${name}.key`);
-    if (!existsSync(key)) writeFileDurable(key, keys[name], { mode: 0o600 });
-    const p = paths ? paths(name) : { cert: join(infra.publicContext, 'mtls', `${name}.crt`), key };
-    out.push({ name, host, ...p });
-  }
-  return out;
-}
+export { fetchFailure, infraGitEnv, infraInputs, localUploadPack, mtlsKeys };
 
 /** pnpm's metadata cache, inside the store mount (aura/pnpm-store/metadata-cache): kept with the store across builds. */
 export const PNPM_METADATA_CACHE = '/pnpm-store/metadata-cache';
@@ -433,6 +352,31 @@ export function inputsDiff(want, got) {
   // Both ways: a base the approval doesn't name (an approval recorded without its bases) is a difference too.
   for (const ref of new Set([...Object.keys(want.from ?? {}), ...Object.keys(got.from ?? {})])) cmp(`base image ${ref}`, want.from?.[ref], got.from?.[ref]);
   return out;
+}
+
+/**
+ * Promotion (release lines, owner 2026-12-28): the same signed commit under another version, for example a candidate
+ * that became the release, whose build is already here. Its files are reused, not built again, but only when everything a build depends
+ * on is the same and the tree still has the digest its record names. `differs` says why a build of the commit was not used.
+ */
+export function promotableBuild(dataRoot, want) {
+  const differs = [];
+  for (const r of listReleases(dataRoot)) {
+    const rec = r.complete ? readJson(join(layout(dataRoot).release(r.id), RELEASE_RECORD)) : null;
+    if (!rec || rec.id !== r.id || rec.commit !== want.commit || rec.id === want.id || rec.meta?.signed !== true || !rec.version) continue;
+    const no = [];
+    const cmp = (k, a, b) => { if ((a ?? null) !== (b ?? null)) no.push(`${k} ${a ?? 'none'} → ${b ?? 'none'}`); };
+    cmp('tree', rec.gitTree, want.gitTree);
+    cmp('patch series', rec.series?.digest, want.seriesDigest);
+    cmp('composition', rec.composition, want.composition);
+    cmp('infrastructure', rec.infraDigest, want.infraDigest);
+    for (const k of ['base', 'shell', 'target']) cmp(`image ${k}`, rec.images?.[k], want.images[k]);
+    no.push(...inputsDiff(rec.inputs ?? {}, want.inputs));
+    if (!no.length && `sha256:${gitTreeOfDir(layout(dataRoot).release(rec.id), { algo: 'sha256', skip: [RELEASE_RECORD, COMPLETE_MARKER] })}` !== rec.treeDigest) no.push('its files are not the recorded ones');
+    if (!no.length) return { from: rec, differs };
+    differs.push(`${rec.id}: ${no.join('; ')}`);
+  }
+  return { from: null, differs };
 }
 
 const touchedNote = (series) => (series.touched?.length ? ` (system patches touch ${series.touched.map((t) => t.component).join(', ')})` : '');
@@ -557,22 +501,30 @@ export async function build(o) {
       if (r.code) throw new BuildError('mirror', `git init of the mirror failed: ${r.out.trim()}`);
     }
     const f = await run('git', ['-C', L.mirror, 'fetch', '--prune', '--force', '--tags', '--no-recurse-submodules', ...localUploadPack(o.fetchFrom), '--', o.fetchFrom,
-      '+refs/heads/main:refs/heads/main'], { env: gitEnv, timeoutMs: 15 * 60_000 });
-    if (f.code) throw new BuildError('fetch', `fetching ${o.fetchFrom} failed: ${fetchFailure(f.out)}`);
+      ...SOURCE_REFSPECS], { env: gitEnv, timeoutMs: 15 * 60_000 });
+    if (f.code) throw new BuildError('fetch', `fetching ${shownUrl(o.fetchFrom)} failed: ${fetchFailure(f.out)}`);
     done('source', `mirror ${L.mirror}`);
 
     // 3. verify (D71): before anything from the candidate runs or is even extracted
     begin('verify');
-    let sel;
+    // The release line, if the selection is a line's (lines.mjs): what its manifests say is accepted from here on.
+    let sel, line, manifests, notice;
     try {
-      sel = selectRelease(L.mirror, { channel, maturity: o.maturity ?? 'alpha', ref: o.ref ?? undefined, trust: channel === 'main' ? emptyTrust() : (o.trust ?? emptyTrust()) });
+      ({ sel, line, manifests, notice } = selectForBuild(L.mirror, {
+        channel, maturity: o.maturity ?? 'alpha', ref: o.ref ?? undefined, line: o.line ?? undefined, trust: channel === 'main' ? emptyTrust() : (o.trust ?? emptyTrust()),
+        firstInstall: Boolean(o.firstInstall), accepted: channel === 'main' ? {} : readAccepted(o.dataRoot), installed: installedState(o.dataRoot),
+      }));
     } catch (e) {
+      if (e instanceof LineError) throw new BuildError(`line-${e.code}`.replace(/^line-line-/, 'line-'), `release line refused (${e.code}): ${e.message}`, { exit: 3 });
       if (e instanceof ReleaseVerifyError) throw new BuildError(`verify-${e.code}`, `release verification refused (${e.code}): ${e.message}`, { exit: 3 });
       throw e;
     }
     if (o.expectCommit && sel.commit !== o.expectCommit) refuse('verify-moved', `the source moved: expected ${o.expectCommit}, the selection is ${sel.commit}`);
+    if (manifests.length) acceptManifests(o.dataRoot, manifests);
+    if (notice) job.log.push(`verify: ${notice}`);
     job.input.commit = sel.commit;
-    done('verify', channel === 'signed' ? `${sel.ref} ${sel.commit} signed by ${sel.keyId}` : `unsigned ${sel.ref} ${sel.commit}`);
+    job.input.line = line;
+    done('verify', channel === 'signed' ? `${sel.ref} ${sel.commit} signed by ${sel.keyId}${line ? `, line ${line}` : ''}` : `unsigned ${sel.ref} ${sel.commit}`);
 
     // 4. stage: git archive, then the staged files must BE the verified tree
     begin('stage');
@@ -663,7 +615,7 @@ export async function build(o) {
       for (const k of ['images', 'base-check', 'deps', 'build', 'check', 'manifest', 'finalize']) step(k, 'skipped', `release ${id} exists`);
       removeTree(staging);
       finalized = true;
-      if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId });
+      if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId, line });
       begin('gc');
       const g = await gc({ dataRoot: o.dataRoot, keep: [id], activeJob: jobId, docker, log, dataVolume: o.dataVolume, dataSubpath: o.dataSubpath, pruneStore: o.pruneStore ?? 'auto', limits: o.limits });
       done('gc', g.removed.length ? `removed ${g.removed.join(', ')}` : 'nothing to remove');
@@ -799,6 +751,11 @@ export async function build(o) {
       if (diff.length) refuse('build-inputs-moved', `the build resolved other inputs than the approved ones: ${diff.join('; ')}`);
     }
 
+    const same = o.validateOnly || sel.signed !== true ? { from: null, differs: [] }
+      : promotableBuild(o.dataRoot, { id, commit: sel.commit, gitTree: sel.gitTree, seriesDigest: series.digest, composition, infraDigest: infra.digest, images, inputs });
+    const promoted = same.from;
+    if (!promoted) for (const d of same.differs) { job.log.push(`build: the commit was built before, but not from the same inputs, so it is built again (${d})`); log(job.log[job.log.length - 1]); }
+
     // 8.–10. throwaway container: deps, build, check
     mkdirSync(L.pnpmStore, { recursive: true });
     // dataSubpath: where dataRoot sits inside the volume ('' = its root; a scratch dir in e2e checks).
@@ -827,6 +784,18 @@ export async function build(o) {
     const base = { image: images.shell, dataVolume: o.dataVolume, stagingSub: sub(staging), storeSub: sub(store), publicSub, renderSub, limits: o.limits };
     const shName = (s) => `aura-release-${s}-${jobId.toLowerCase()}`;
 
+    let apps = [];
+    if (promoted) {
+      const why = `the build of ${promoted.id}: same commit and inputs`;
+      for (const k of ['deps', 'build', 'check']) step(k, 'skipped', why);
+      log(`build: reuse ${why}`);
+      current = 'build';
+      removeTree(staging);
+      const cp = await run('cp', ['-a', L.release(promoted.id), staging], { timeoutMs: timeouts.build });
+      if (cp.code) throw new BuildError('build', `copying ${why} failed: ${cp.out.trim().split('\n').pop()}`);
+      chmodSync(staging, 0o755);
+      for (const n of [RELEASE_RECORD, COMPLETE_MARKER]) rmSync(join(staging, n), { force: true });
+    } else {
     begin('deps');
     const offline = await run(docker, [...buildContainerArgs({ ...base, name: shName('deps-offline'), network: 'none', env }), 'os/release/build.sh', 'deps', '--offline'],
       { timeoutMs: timeouts.deps, name: shName('deps-offline') });
@@ -890,7 +859,7 @@ export async function build(o) {
       { timeoutMs: timeouts.build, name: shName('build') });
     if (b.code) throw new BuildError('build', `the release build failed${touchedNote(series)}: ${b.out.trim().split('\n').slice(-8).join(' / ')}`);
     const appsLine = b.out.trim().split('\n').reverse().find((l) => l.startsWith('{"apps":'));
-    const apps = appsLine ? JSON.parse(appsLine).apps : [];
+    apps = appsLine ? JSON.parse(appsLine).apps : [];
     done('build', `${apps.filter((a) => a.built).length} system app build(s)`);
 
     begin('check');
@@ -898,6 +867,7 @@ export async function build(o) {
       { timeoutMs: timeouts.check, name: shName('check') });
     if (c.code) throw new BuildError('check', `server.mjs --check failed${touchedNote(series)}: ${c.out.trim().split('\n').slice(-6).join(' / ')}`);
     done('check', 'build loaded, servers attached');
+    }
 
     // D73: each touched component is built and deployed in this composition, or named as not deployed.
     const builtNames = new Set(apps.filter((a) => a.built).map((a) => a.id).concat(sourceComps.filter((x) => x.kind === 'package').map((x) => x.name)));
@@ -923,7 +893,7 @@ export async function build(o) {
     const signed = channel === 'signed' && sel.signed === true;
     const provenance = provenanceOf({ channel, signed, seriesLength: series.order.length });
     if (series.binding) series.binding = { ...series.binding, composition };
-    const builtComps = [
+    const builtComps = promoted ? promoted.components.built : [
       ...sourceComps.filter((x) => x.kind === 'package').map((x) => ({ name: x.name, kind: 'package' })),
       { name: 'shell-bundle', kind: 'shell', composition, outDir: 'packages/shell/dist-prod' },
       ...apps.filter((a) => a.built).map((a) => ({ name: a.id, kind: 'app', via: a.via, ...(a.fingerprint ? { fingerprint: a.fingerprint } : {}), ...(a.outputs ? { outputs: a.outputs } : {}) })),
@@ -955,7 +925,7 @@ export async function build(o) {
         built: builtComps,
         // What this composition serves; `server` drops the desktop pages once stream W splits them.
         deployed: builtComps,
-        skipped: apps.filter((a) => !a.built).map((a) => ({ name: a.id, reason: a.skipped ?? 'failed' })),
+        skipped: promoted ? promoted.components.skipped : apps.filter((a) => !a.built).map((a) => ({ name: a.id, reason: a.skipped ?? 'failed' })),
       },
       images,
       node,
@@ -968,15 +938,18 @@ export async function build(o) {
       ari: readVersionConst(staging, 'packages/core/src/runtimes/ari.ts', 'ARI_VERSION'),
       builtAt: new Date().toISOString(),
       builderJob: jobId,
+      // Promotion: this version was not built itself; the build it is, under the version it was built and signed as.
+      ...(promoted ? { builtFrom: { id: promoted.id, version: promoted.version, metaDigest: promoted.meta.metaDigest, builtAt: promoted.builtFrom?.builtAt ?? promoted.builtAt, builderJob: promoted.builtFrom?.builderJob ?? promoted.builderJob } } : {}),
       // git-tree-shaped sha256 of the finalized tree without release.json and .complete (diagnose/release recomputes it).
       treeDigest: `sha256:${gitTreeOfDir(staging, { algo: 'sha256', skip: [RELEASE_RECORD, COMPLETE_MARKER] })}`,
       // The explicit persisted-format declaration (persistedFormat, migrations[]) of the staged revision; a revision
       // without a valid one records none, and the crash-loop guard then holds instead of rolling back (absent ≠ none).
       ...(persistedFormatOf(readJson(join(staging, PERSISTED_FORMAT_FILE))) ?? {}),
     };
+    if (promoted && record.treeDigest !== promoted.treeDigest) refuse('promotion-mismatch', `the copy of ${promoted.id} is not the build it was made from`);
     if (!record.persistedFormat) log(`manifest: ${PERSISTED_FORMAT_FILE} missing or invalid: no persisted-format declaration (an automatic rollback after writes will be held)`);
     writeJsonDurable(join(staging, RELEASE_RECORD), record);
-    done('manifest', `${id} (${provenance})`);
+    done('manifest', `${id} (${provenance})${promoted ? `, the build of ${promoted.version}` : ''}`);
 
     // 12. finalize: read-only, atomic rename, `.complete` last
     begin('finalize');
@@ -987,7 +960,7 @@ export async function build(o) {
     writeFileDurable(join(L.release(id), COMPLETE_MARKER), `${jobId}\n`, { mode: 0o444 });
     chmodSync(L.release(id), 0o555);
     finalized = true;
-    if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId });
+    if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId, line });
     done('finalize', `releases/${id}${o.firstInstall ? ' (first install: current)' : ''}`);
 
     // 13. gc (Q34): current + previous, and the new release until U activates it
@@ -998,6 +971,7 @@ export async function build(o) {
   } catch (e) {
     const err = e instanceof BuildError ? e : new BuildError('internal', e.message);
     err.step ??= current;
+    err.message = plainText(err.message);
     step(current, 'failed', err.message);
     job.phase = 'failed';
     job.error = err.message;
@@ -1070,6 +1044,7 @@ export async function main(argv = process.argv.slice(2)) {
           dataRoot: a['data-root'], dataVolume: a['data-volume'], fetchFrom: a['fetch-from'],
           dataSubpath: typeof a['data-subpath'] === 'string' ? a['data-subpath'] : undefined,
           channel: a.channel ?? 'signed', maturity: a.maturity ?? 'alpha', ref: typeof a.ref === 'string' ? a.ref : undefined,
+          line: a.line === undefined ? undefined : String(a.line),
           expectCommit: typeof a['expect-commit'] === 'string' ? a['expect-commit'] : undefined,
           trust: (a.channel ?? 'signed') === 'main' ? emptyTrust() : trustFrom(a),
           composition: a.composition ?? 'desktop',

@@ -158,6 +158,42 @@ test('release: lock, verify, stop, snapshot, switch (held), start, health, accep
   assert.match(r.builderLog, new RegExp(`^gc --data-root ${data} --data-volume p_aura-app-data --held-by ${JOB}$`, 'm'), 'gc under this job\'s lock after the switch');
 });
 
+test('release with a line: checked before anything stops, saved with the release, restored with it at every failure', () => {
+  const lines = join(tmp('aura-relscript-lines-'), 'lines.mjs');
+  writeFileSync(lines, `const no = process.env.STUB_LINE_REFUSED;
+console.log(JSON.stringify(no ? { ok: false, code: 'line-eol', message: no } : { ok: true })); process.exitCode = no ? 3 : 0;\n`);
+  const from = (data) => { const p = LAYOUT.layout(data).pointer; writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p, 'utf8')), line: 'rc10' })); };
+  const lineOf = (data) => [pointer(data).current, pointer(data).line ?? null, pointer(data).previousLine ?? null];
+  const extra = { line: 'rc11', lines };
+
+  const good = setup(); from(good);
+  const r = run(good, { extra });
+  assert.equal(r.status, 0, r.log);
+  assert.deepEqual(lineOf(good), [BID, 'rc11', 'rc10']);
+  assert.match(r.dockerLog, /^stop/m);
+  assert.equal(run(good, { mode: 'rollback', from: BID, to: AID }).status, 0);
+  assert.deepEqual(lineOf(good), [AID, 'rc10', null]);
+
+  const refused = setup(); from(refused);
+  const n = run(refused, { extra, env: { STUB_LINE_REFUSED: 'rc11 has reached its end of life' } });
+  assert.equal(n.status, 1);
+  assert.match(n.step('verify').status + n.step('complete').detail, /failed.*rc11 has reached its end of life/);
+  assert.doesNotMatch(n.dockerLog, /^stop/m, 'nothing was stopped');
+  assert.deepEqual(lineOf(refused), [AID, 'rc10', null]);
+
+  const failing = setup(); from(failing);
+  assert.equal(run(failing, { extra, env: { FAIL_RELEASE: BID } }).job.phase, 'rolled-back');
+  assert.deepEqual(lineOf(failing), [AID, 'rc10', null]);
+
+  // Every step that fails before the switch leaves both as they were.
+  for (const step of ['snapshot', 'switch']) {
+    const data = setup(); from(data);
+    const s = run(data, { extra, edit: (x) => x.replace(`act ${step} `, 'act no-such-step ') });
+    assert.equal(s.step(step).status, 'failed', step);
+    assert.deepEqual(lineOf(data), [AID, 'rc10', null], step);
+  }
+});
+
 test('boot-fails-before-writes: automatic rollback, release AND data (the marker key is gone)', () => {
   const data = setup();
   const r = run(data, { env: { FAIL_RELEASE: BID } });

@@ -31,7 +31,8 @@ is useful today.
 |---|---|
 | `--developer` | The Developer layout: a git checkout at `--dir` that you change with git. Without it: the Normal layout, from a release. |
 | `--dir DIR` | Where the Developer layout's checkout goes (default `/opt/auraos`). |
-| `--channel signed\|main` | `signed` (default): signed release tags only. `main`: the unsigned development head (an opt-in). |
+| `--channel signed\|main` | `signed` (default): signed release tags only. `main`: the unsigned head of the branch `main` (an opt-in). |
+| `--line <name>` | The release line to install from (`rc10`), signed channel only. Default: the version `main` recommends. |
 | `--maturity alpha\|beta\|stable` | The lowest release maturity to install (default `alpha`). |
 | `--ref REF` | A specific release tag (`signed`) or ref or commit (`main`). |
 | `--source URL` | The AuraOS Git repository to install from. |

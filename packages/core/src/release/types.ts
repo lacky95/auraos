@@ -156,6 +156,8 @@ export interface ReleaseManifest {
   ari: number | null;
   builtAt: string;
   builderJob: string;
+  /** A promoted version (same signed commit and inputs as an earlier build here): the build it reuses, under that build's own version and signature. */
+  builtFrom?: { id: string; version: string; metaDigest: string; builtAt: string; builderJob: string };
   /** `sha256:` git-tree-shaped digest of the finalized tree without release.json and .complete. */
   treeDigest: string;
   /**
@@ -176,6 +178,12 @@ export interface ReleasePointer {
   previous: string | null;
   switchedAt: string;
   jobId: string;
+  /**
+   * The release line this installation follows (`rc10`), written in the same step as the release, and the line of
+   * `previous`, which a rollback restores. Absent on older pointers: the running signed version names its line.
+   */
+  line?: string;
+  previousLine?: string;
 }
 
 /** `aura/release/source.json`: where releases come from and what was installed (install.sh). */

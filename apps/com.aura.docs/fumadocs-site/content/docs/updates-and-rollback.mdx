@@ -10,10 +10,13 @@ How an installation changes version depends on its layout ([Configuration](/docs
 - **Normal layout** (the default install): AuraOS runs from **releases** kept in its data volume. An update
   builds a new release and switches to it; a rollback switches back.
 - **Developer layout** (`install.sh --developer`, or [Developer Mode](/docs/developer-mode)): AuraOS runs from
-  a git checkout. You change it with git; Settings → About fast-forwards the checkout and rebuilds.
+  a git checkout. You change it with git; Settings → About fast-forwards the checkout and rebuilds. It stays in
+  the checkout's release line: when `main` recommends another line or an older version, or its newest commit is not the
+  one the maintainer signed, the update is refused with the reason. A switch to the Normal layout is refused when the
+  checkout is older than the AuraOS that runs.
 
 <Callout type="warn" title="Known limitation">
-In this alpha, the switch between releases (`aura release build`, `activate`, `rollback`, `accept`), the
+In this alpha, the switch between releases (`aura update`, `aura release build`, `activate`, `rollback`, `accept`), the
 Developer-layout update from Settings → About, and the host recovery below are present but **have not passed
 their end-to-end validation** for this release. Do not rely on them to update an installation you cannot
 reinstall. Before trying one, keep a copy of the data volume. Installing a newer version fresh with
@@ -33,6 +36,7 @@ These only read, and are supported:
 aura release status     # current and previous release, channel, provenance, held state, the last job
 aura release ls         # the releases on disk
 aura release job <id>   # one build or activation job, step by step
+aura update --list      # every release line, its state and what is available (-o wide | json | yaml)
 ```
 
 Settings → About shows the same. In the Developer layout `aura release status` says that the installation runs
@@ -44,6 +48,32 @@ security option (`signed` by default: an unsigned or untrusted release is refuse
 release flagged as a security update follows the `security-update-policy` option ([Security
 options](/docs/security-options)).
 
+## Release lines
+
+Signed releases come in **release lines**: `rc10`, `rc11` and so on. An installation follows one line, and
+`aura update` never leaves it. The line is saved with the release and comes back with it on a rollback.
+
+| State | Meaning |
+|---|---|
+| `tracking` | The newest line: release candidates and releases. At most one line has this state. |
+| `frozen` | A newer line exists. Only what is needed to finish this line. |
+| `maintenance` | Released; receives fixes. |
+| `eol` | Ended. An installation on this line can still update to its final version, the one the list shows as latest, and no further. New installations and switches into it are refused. |
+
+An installation on an ended line is never moved to another one by itself: at the final version `aura update` says that the
+line has ended and names the command to switch (`aura update --line <name>`).
+
+`main` is no line of its own: it recommends one published version and the line that version belongs to. A line's
+state and its latest version come from a signed file in the source. When that file is missing, unsigned, altered or
+older than one already accepted, updates in that line are refused, and the list says `unknown` with the reason. An
+installation that runs a version of that line, but has not saved the line yet, cannot switch to another line either.
+
+The source is read with the same proxy, git mirror and certificates as a release build
+([Infrastructure configuration](/docs/infrastructure-configuration)).
+
+`aura update --list` reads the source over the network when you run it. It changes nothing: no saved line, no
+release, no fetched copy that an update would rely on.
+
 ## How the release switch works
 
 What the commands do, for when they are validated. Each one that changes the installation is the owner's: in
@@ -51,6 +81,8 @@ a Terminal it waits for your approval in the desktop.
 
 | Command | What it does |
 |---|---|
+| `aura update` | Updates to the newest version of this installation's release line. You approve the exact version, commit and line; then the release is built and AuraOS switches to it. Never to an older version. |
+| `aura update --line <name>` | Switches to another release line (`rc11`), or with `main` to the recommended one. Needs your password, and works only when that line accepts installations of yours. |
 | `aura release build [ref]` | Builds a release from the update channel (`--maturity alpha\|beta\|stable`: the signed channel's floor). |
 | `aura release activate <id>` | Switches to a built release. You approve the exact release; a release that is not maintainer-signed, or one that brings back a fixed vulnerability, needs your password. AuraOS restarts on it, holds changes until it is healthy, and rolls back on its own (data included) when it fails before that. `--now` ends active Terminal sessions now instead of at their next start. |
 | `aura release rollback` | Switches back to the previous release; your data is kept. `--restore-data` also restores the data snapshot taken before the switch: every change since then is lost. |

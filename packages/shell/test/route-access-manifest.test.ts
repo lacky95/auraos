@@ -352,11 +352,11 @@ test('every reserved Phase 5 row has moved into routes; J\'s root tab is an owne
 test('Phase 6 U moved the release rows into routes: owner reads, owner-managed changes, nothing public, nothing reserved', () => {
   const reserved = ROUTE_ACCESS_MANIFEST.reserved ?? {};
   assert.deepEqual(Object.keys(reserved), []);
-  for (const route of ['/api/admin/release', '/api/admin/release/jobs/[id]']) {
+  for (const route of ['/api/admin/release', '/api/admin/release/lines', '/api/admin/release/jobs/[id]']) {
     const r = effectiveRule(ROUTE_ACCESS_MANIFEST, { route, handlers: ['GET'] }, 'GET');
     assert.deepEqual(r?.allow, ['owner'], route);
   }
-  for (const route of ['/api/admin/release/build', '/api/admin/release/activate', '/api/admin/release/rollback', '/api/admin/release/accept-writes']) {
+  for (const route of ['/api/admin/release/build', '/api/admin/release/update', '/api/admin/release/activate', '/api/admin/release/rollback', '/api/admin/release/accept-writes']) {
     const r = effectiveRule(ROUTE_ACCESS_MANIFEST, { route, handlers: ['POST'] }, 'POST');
     assert.deepEqual(r?.allow, ['own-instance', 'owner'], route);
     assert.equal(r?.systemApp, 'com.aura.terminal', `${route}: only the System Terminal asks the owner`);

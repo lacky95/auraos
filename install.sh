@@ -24,7 +24,10 @@
 #   --state-dir DIR          installer state on the host (default /etc/auraos; outside any checkout)
 #   --dir DIR                where the Developer layout's checkout goes (default /opt/auraos)
 #   --source URL             the AuraOS Git repository (default https://github.com/lacky95/auraos.git)
-#   --channel signed|main    signed (default): signed release tags only; main: the unsigned development head (owner opt-in)
+#   --channel signed|main    signed (default): signed release tags only; main: the head of the branch main, not
+#                            signature-checked (owner opt-in)
+#   --line NAME              the release line to install and follow (rc10), or main (default): the version main
+#                            recommends, following that version's line from then on. Signed channel only
 #   --maturity alpha|beta|stable   the lowest release maturity to install (default alpha for now: the newest
 #                            signed release of any maturity; it rises once beta/stable releases exist; every
 #                            maturity is signed, owner Phase 8 decision 5)
@@ -64,6 +67,7 @@ SOURCE=https://github.com/lacky95/auraos.git
 CHANNEL=signed
 MATURITY=alpha
 REF=
+LINE=
 MODE=normal
 CONFIG=
 CRED_DIR=
@@ -97,6 +101,7 @@ while [ $# -gt 0 ]; do
     --source) SOURCE=${2:?}; shift ;;
     --channel) CHANNEL=${2:?}; shift ;;
     --ref) REF=${2:?}; shift ;;
+    --line) LINE=${2:?}; shift ;;
     --maturity) MATURITY=${2:?}; shift ;;
     --trusted-key) TRUSTED_KEYS="$TRUSTED_KEYS ${2:?}"; shift ;;
     --accept-shipped-key) ACCEPT_SHIPPED=1 ;;
@@ -119,6 +124,7 @@ done
 [ -t 0 ] || UNATTENDED=1
 case $CHANNEL in signed|main) ;; *) echo "install.sh: --channel must be signed or main" >&2; exit 64 ;; esac
 case $MATURITY in alpha|beta|stable) ;; *) echo "install.sh: --maturity must be alpha, beta or stable" >&2; exit 64 ;; esac
+[ -n "$LINE" ] && [ "$CHANNEL" = main ] && { echo "install.sh: --line is for the signed channel only; the main channel has no release lines" >&2; exit 64; }
 if [ -n "$PATCHES" ]; then
   [ "$MODE" = developer ] && { echo "install.sh: --patches is for Normal Mode installs; a Developer install changes AuraOS with git (D68)" >&2; exit 64; }
   case $PATCHES in
@@ -483,7 +489,7 @@ if [ "$CHANNEL" = signed ]; then
     fi
   fi
 else
-  say "WARNING: channel main installs an UNSIGNED development revision (owner opt-in; provenance upstream-unsigned)."
+  say "WARNING: channel main installs an UNSIGNED revision, the head of the branch main (owner opt-in; provenance upstream-unsigned)."
   say "         Nothing is signature-checked on this channel; security-update flags are ignored (D71)."
   if [ "$UNATTENDED" = 0 ]; then
     printf 'Install an unsigned revision? [y/N] ' >/dev/tty
@@ -500,14 +506,14 @@ release_trust() {
 MIRROR="$STATE_DIR/source.git"
 [ -d "$MIRROR" ] || git init -q --bare "$MIRROR"
 say "Fetching $SOURCE (channel $CHANNEL${REF:+, ref $REF}$([ "$CHANNEL" = signed ] && [ -z "$REF" ] && echo ", maturity $MATURITY or later"))"
-logged git_net -C "$MIRROR" fetch --prune --force --tags --no-recurse-submodules "$SOURCE" '+refs/heads/main:refs/heads/main' \
+logged git_net -C "$MIRROR" fetch --prune --force --tags --no-recurse-submodules "$SOURCE" '+refs/heads/main:refs/heads/main' '+refs/heads/release/rc*:refs/heads/release/rc*' \
   || die 1 "fetching $SOURCE failed (see the log)"
 hmount "$MIRROR" ro
 # shellcheck disable=SC2086
-helper select --repo "$MIRROR" --channel "$CHANNEL" --maturity "$MATURITY" ${REF:+--ref "$REF"} $KEYARGS > "$TMP/select" 2>"$TMP/select.err" || true
-REL_OK=0 REL_CODE= REL_MATURITY= REL_COMMIT= REL_TREE= REL_VERSION= REL_SIGNED=0 REL_KEYID= REL_PROVENANCE= REL_REF= REL_META_DIGEST= REL_SECURITY= REL_CHAIN= REL_FINGERPRINT=
+helper select --repo "$MIRROR" --channel "$CHANNEL" --maturity "$MATURITY" ${REF:+--ref "$REF"} ${LINE:+--line "$LINE"} $KEYARGS > "$TMP/select" 2>"$TMP/select.err" || true
+REL_OK=0 REL_CODE= REL_MATURITY= REL_COMMIT= REL_TREE= REL_VERSION= REL_SIGNED=0 REL_KEYID= REL_PROVENANCE= REL_REF= REL_META_DIGEST= REL_SECURITY= REL_CHAIN= REL_FINGERPRINT= REL_LINE=
 while IFS='=' read -r k v; do
-  case $k in REL_OK|REL_CODE|REL_COMMIT|REL_TREE|REL_VERSION|REL_SIGNED|REL_KEYID|REL_PROVENANCE|REL_REF|REL_META_DIGEST|REL_SECURITY|REL_CHAIN|REL_FINGERPRINT|REL_CHANNEL|REL_MATURITY)
+  case $k in REL_OK|REL_CODE|REL_COMMIT|REL_TREE|REL_VERSION|REL_SIGNED|REL_KEYID|REL_PROVENANCE|REL_REF|REL_META_DIGEST|REL_SECURITY|REL_CHAIN|REL_FINGERPRINT|REL_CHANNEL|REL_MATURITY|REL_LINE)
     eval "$k=\$v" ;; esac
 done < "$TMP/select"
 if [ "$REL_OK" != 1 ]; then
@@ -517,6 +523,8 @@ fi
 if [ "$CHANNEL" = signed ]; then
   say "Verified $REL_MATURITY release ${REL_VERSION} ($REL_REF): commit $REL_COMMIT, tree $REL_TREE"
   say "  signed by key $REL_KEYID${REL_FINGERPRINT:+ (fingerprint $REL_FINGERPRINT)}${REL_CHAIN:+, key chain via $REL_CHAIN}"
+  [ -n "$REL_LINE" ] && say "  release line $REL_LINE: updates stay in it (aura update; another one only with aura update --line)"
+  redact < "$TMP/select.err" | tee -a "$LOG"
   [ -n "$REL_SECURITY" ] && say "  this is a security update (severity $REL_SECURITY)"
 else
   say "Selected unsigned revision $REL_COMMIT ($REL_REF), tree $REL_TREE"
@@ -751,7 +759,7 @@ if [ "$MODE" = normal ]; then
       -v "$SOCK:/var/run/docker.sock" -v "$VOL:/data" -v "$INSTALLER_ROOT:$INSTALLER_ROOT:ro" \
       -v "$STATE_DIR:$STATE_DIR:ro" -v "$TMP:$TMP:ro" $BKEYMOUNTS "$RUNNER_TAG" \
       node "$BUILDER" build --data-root /data --data-volume "$VOL" --fetch-from "$MIRROR" \
-      --channel "$CHANNEL" --maturity "$MATURITY" --ref "$BREF" --expect-commit "$REL_COMMIT" $KEYARGS \
+      --channel "$CHANNEL" --maturity "$MATURITY" --ref "$BREF" --expect-commit "$REL_COMMIT" ${REL_LINE:+--line "$REL_LINE"} $KEYARGS \
       --infra "$TMP/infra.json" --first-install $SERIES_ARGS 2>&1 >"$TMP/build.json" || brc=$?; echo "$brc" > "$TMP/.brc"; } | redact | sed 's/^/  /' | tee -a "$LOG"
   rm -rf "$STATE_DIR/rendered/secrets" "$STATE_DIR/compose.secrets.yml"
   brc=$(cat "$TMP/.brc")

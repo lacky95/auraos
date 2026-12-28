@@ -62,15 +62,15 @@ esac`);
 case "$*" in
   *"rev-parse --git-dir"*)     echo .git ;;
   *"show HEAD:package.json"*)  cat "$STUB_WORK/stub-from-pkg.json" ;;   # the upgrade floor (owner D9 D #2)
-  *"show FETCH_HEAD:package.json"*) cat "$STUB_WORK/stub-to-pkg.json" ;;
-  *"show FETCH_HEAD:os/release/upgrade-floor.json"*) [ -f "$STUB_WORK/stub-floor.json" ] && cat "$STUB_WORK/stub-floor.json" || exit 128 ;;
+  *"show bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:package.json"*) cat "$STUB_WORK/stub-to-pkg.json" ;;
+  *"show bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb:os/release/upgrade-floor.json"*) [ -f "$STUB_WORK/stub-floor.json" ] && cat "$STUB_WORK/stub-floor.json" || exit 128 ;;
   *"status --porcelain"*)      : ;;                       # clean tree
   *"rev-parse --abbrev-ref"*)  echo main ;;
   *"rev-parse HEAD"*)          [ -f /tmp/rebased ] && echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb || echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
-  *"rev-parse FETCH_HEAD"*)    echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+  *"rev-parse --verify FETCH_HEAD^{commit}"*) echo bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
   *fetch*)                     : ;;
   *"rev-list --count"*)        echo "\${STUB_AHEAD:-0}" ;;
-  *"merge --ff-only"*)         touch /tmp/rebased ;;
+  *"merge --ff-only bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"*) touch /tmp/rebased ;;
   *rebase*)                    echo "a rebase must never run" >&2; exit 99 ;;
   *)                           : ;;
 esac`);
@@ -82,7 +82,7 @@ esac`);
   return dir;
 }
 
-function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false } = {}) {
+function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml', 'docker-compose.override.yml'], missing = [], shellContainer, devEnv = null, from = '0.0.72', floor = '0.0.70', floorCheck = true, infra = false, killWhenBuilding = false, lines = { ok: true, notice: null } } = {}) {
   const work = mkdtempSync(join(tmpdir(), 'aura-updater-'));
   // The checkout's shared upgrade floor check (owner D9 D #2): os/release/floor.mjs and what it imports, and the
   // texts the stub git shows for HEAD and the fetched revision (`floor` null: the fetched revision has no floor file).
@@ -92,6 +92,9 @@ function runMode(mode, { dryRun = false, env = {}, files = ['docker-compose.yml'
     copyFileSync(new URL('../../../os/release-verify.mjs', import.meta.url), join(work, 'os/release-verify.mjs'));
     // release-verify.mjs imports ./main-module.mjs (D94 IC-5, 57a14c29): the closure a real checkout has.
     copyFileSync(new URL('../../../os/main-module.mjs', import.meta.url), join(work, 'os/main-module.mjs'));
+    // The release line rules (os/release/lines.mjs) answer `lines` here; null: a checkout without them. The rules
+    // themselves: release-main-head.test.mjs.
+    if (lines) writeFileSync(join(work, 'os/release/lines.mjs'), `console.log(${JSON.stringify(JSON.stringify(lines))}); process.exitCode = ${lines.ok ? 0 : 3};\n`);
   }
   writeFileSync(join(work, 'stub-from-pkg.json'), JSON.stringify({ name: 'aura', ...(from ? { version: from } : {}) }));
   writeFileSync(join(work, 'stub-to-pkg.json'), JSON.stringify({ name: 'aura', version: '0.1.0-alpha.2' }));
@@ -244,6 +247,19 @@ test('Developer Mode update: the floor check fails closed (a checkout without it
   assert.equal(r.status, 1);
   assert.match(r.job.log.join('\n'), /upgrade floor is unreadable/);
   assert.equal(r.job.toRev, undefined);
+});
+
+test('Developer Mode update: the release line rules run on the fetched revision, before the fast-forward; a refusal or no answer changes nothing', () => {
+  for (const [lines, why] of [[{ ok: false, code: 'switch-not-allowed', message: 'main now recommends rc11' }, /release line refused: switch-not-allowed: main now recommends rc11\. Nothing was changed/], [null, /release line check gave no answer/]]) {
+    const r = runMode('update', { lines });
+    assert.equal(r.status, 1);
+    assert.equal(r.step('forward').status, 'failed');
+    assert.match(r.job.log.join('\n'), why);
+    assert.equal(r.job.toRev, undefined, 'never fast-forwarded');
+  }
+  const n = runMode('update', { lines: { ok: true, notice: 'no manifest yet' } });
+  assert.equal(n.step('forward').status, 'done');
+  assert.match(n.job.log.join('\n'), /no manifest yet/);
 });
 
 // ── access-enforcement incident (2026-11-30): every compose file, and the gate ──
@@ -501,4 +517,47 @@ test('infra: a SIGTERM during the build removes the secrets at once (docker stop
   assert.equal(r.status, 143);
   assert.equal(r.infraLeft, false);
   assert.ok(r.tookMs < 8_000, `${r.tookMs} ms`);
+});
+
+test('the commit that is checked is the one that is installed: a second fetch during the line check changes nothing (real git)', () => {
+  const work = mkdtempSync(join(tmpdir(), 'aura-updater-race-'));
+  const src = join(work, 'src'), ws = join(work, 'ws');
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf-8' }).trim();
+  mkdirSync(join(src, 'os/release'), { recursive: true });
+  for (const f of ['os/release/floor.mjs', 'os/release-verify.mjs', 'os/main-module.mjs']) copyFileSync(new URL(`../../../${f}`, import.meta.url), join(src, f));
+  // The line check says yes to what it is given. While it runs, main moves on and Settings fetches (preflight).
+  writeFileSync(join(src, 'os/release/lines.mjs'), `import { execFileSync } from 'node:child_process'; import { writeFileSync } from 'node:fs';
+const { RACE_SRC, RACE_WS, RACE_TO, RACE_SAW } = process.env;
+writeFileSync(RACE_SAW, process.argv[process.argv.indexOf('--to') + 1]);
+execFileSync('git', ['-C', RACE_SRC, 'update-ref', 'refs/heads/main', RACE_TO]);
+execFileSync('git', ['-C', RACE_WS, 'fetch', '-q', RACE_SRC, 'main']);
+console.log('{"ok":true,"notice":null}');\n`);
+  const commit = (version) => { writeFileSync(join(src, 'package.json'), JSON.stringify({ version })); git(src, 'add', '-A'); git(src, 'commit', '-qm', version); return git(src, 'rev-parse', 'HEAD'); };
+  git(work, 'init', '-q', '-b', 'main', src);
+  commit('0.0.72');
+  git(work, 'clone', '-q', src, ws);
+  const checked = commit('0.1.0-alpha.2'), later = commit('0.1.0-alpha.3');
+  git(src, 'checkout', '-q', '--detach'); git(src, 'update-ref', 'refs/heads/main', checked);
+  const bin = join(work, 'bin'), jobFile = join(work, 'job.json'), saw = join(work, 'saw');
+  stubBin(bin);
+  for (const real of ['git', 'stat']) rmSync(join(bin, real));
+  writeFileSync(jobFile, JSON.stringify({ id: 'test', phase: 'queued', mode: 'update', branch: 'main', dryRun: true, steps: UPDATE_STEPS.map((s) => ({ ...s, status: 'pending' })), log: [] }));
+  writeFileSync(join(work, 'run.sh'), renderUpdaterScript({ jobFile, logFile: join(work, 'job.log'), fetchUrl: src, mode: 'update', branch: 'main', dryRun: true, workDir: ws, composeFiles: [join(ws, 'docker-compose.yml')] }));
+  execFileSync('bash', [join(work, 'run.sh')], { stdio: 'ignore', timeout: 60_000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RACE_SRC: src, RACE_WS: ws, RACE_TO: later, RACE_SAW: saw } });
+  const job = JSON.parse(readFileSync(jobFile, 'utf-8'));
+  assert.equal(git(ws, 'rev-parse', 'FETCH_HEAD'), later, 'the second fetch did happen');
+  assert.equal(readFileSync(saw, 'utf-8'), checked);
+  assert.equal(git(ws, 'rev-parse', 'HEAD'), checked, 'installed = checked');
+  assert.equal(job.toRev, checked);
+  assert.equal(job.phase, 'done');
+  rmSync(work, { recursive: true, force: true });
+});
+
+test('FETCH_HEAD is read once, right after the fetch: in the script and in the preflight', () => {
+  const uses = (text) => text.split('\n').filter((l) => /FETCH_HEAD/.test(l) && !/^\s*(#|\/\/|\*)/.test(l)).map((l) => l.trim());
+  const script = renderUpdaterScript({ jobFile: '/j', logFile: '/l', fetchUrl: 'https://example.invalid/x', mode: 'update', branch: 'main', dryRun: true });
+  assert.equal(uses(script).length, 1);
+  assert.match(uses(script)[0], /^FETCHED=\$\(g rev-parse --verify 'FETCH_HEAD\^\{commit\}'/);
+  const src = readFileSync(new URL('../dist/updater/SelfUpdater.js', import.meta.url), 'utf8');
+  assert.deepEqual(uses(src.slice(src.indexOf('preflight(branch'), src.indexOf('async prepareBuild'))), ["const to = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');"]);
 });
