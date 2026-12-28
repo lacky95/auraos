@@ -35,7 +35,7 @@ import type { AppManifest } from '../types/manifest.js';
 import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './PublishFiles.js';
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
-import { assertGitUrl, GIT_PROTOCOLS, gitEnv, withAuthorGit } from '../patches/index.js';
+import { assertGitUrl, GIT_PROTOCOLS, gitEnv, withAuthorGit, type AuthorRepo } from '../patches/index.js';
 
 /** Marker written into every published bundle (git work tree and OCI tarball). */
 export const PUBLISH_MARKER = '.nexus-published.json';
@@ -90,21 +90,16 @@ export function cloneUrl(s: string): string {
 export function readAppSource(appPath: string, manifest: AppManifest): AppSourceInfo {
   const out: AppSourceInfo = {};
   const declared = manifest.repository?.url;
-  // The author's tree may belong to the author (5-main) or to root: withAuthorGit has git read it safely either way.
   withAuthorGit(appPath, (as, repo) => {
-    const inTree = tryGit(as, ['rev-parse', '--is-inside-work-tree']) === 'true';
-    const origin = !inTree ? null : repo ? repo.origin : tryGit(as, ['remote', 'get-url', 'origin']);
-    const url = declared ?? origin;
+    const url = declared ?? repo.origin;
     if (url) out.repository = cloneUrl(url);
     // The branch actually published from; the declared one when detached.
-    const branch = (!inTree ? null : repo ? repo.branch : tryGit(as, ['symbolic-ref', '--short', '-q', 'HEAD']))
-      ?? manifest.repository?.branch;
+    const branch = repo.branch ?? manifest.repository?.branch;
     if (branch) out.branch = branch;
-    const commit = inTree ? tryGit(as, ['rev-parse', '-q', '--verify', 'HEAD']) : null;
-    if (commit) {
-      out.commit = commit;
+    if (repo.commit) {
+      out.commit = repo.commit;
       // Only this app's part of the tree counts (monorepo apps). Of a submodule, which no release carries, only its commit.
-      const status = tryGit(as, ['status', '--porcelain', ...(repo ? ['--ignore-submodules=dirty'] : []), '--', '.']);
+      const status = tryGit(as, ['status', '--porcelain', '--ignore-submodules=dirty', '--', '.']);
       if (status) out.dirty = true;
     }
   });
@@ -155,7 +150,9 @@ export function readPublishMarker(appDir: string): PublishMarker | null {
  * ignored ones and those git was told not to look at), commits no
  * remote-tracking ref has, stashes, anything in a submodule. `clean` only when
  * all of it is known to be empty; a git that fails (no work tree, no commit
- * yet) is never clean. Remote-tracking refs are not fetched first: a stale one
+ * yet) is never clean. Asked before the owner approves the replacement, so
+ * nothing the tree names is started (withAuthorGit): a file a clean filter
+ * changes (Git LFS) can count as changed. Remote-tracking refs are not fetched first: a stale one
  * can only over-report unpushed commits, never hide them.
  */
 export interface CheckoutSafety {
@@ -172,8 +169,6 @@ export interface CheckoutSafety {
   stashes:  number | null;
   /** Tags on commits no branch has, local or remote: whether the remote has them is not known here. Only when there are some. */
   tags?:    string[];
-  /** Why git was not asked at all (everything else is then null). */
-  reason?:  string;
 }
 
 /** Ignored names a build or a package install makes again. */
@@ -191,26 +186,21 @@ function isReplaceable(path: string, appId: string): boolean {
 
 export function checkoutSafety(appDir: string): CheckoutSafety {
   const unknown: CheckoutSafety = { clean: false, changes: null, unpushed: null, stashes: null };
-  // An installed app dir belongs to its owner (5-main): git runs as that owner, as
-  // readAppSource does, or the root shell's git refuses it as dubious ownership.
-  const as = authorGitOptions(appDir);
-  // A root-owned tree has no other owner to run git as, and its .git/config (fsmonitor, clean filters) may be an
-  // app's: as root it would run that app's commands.
-  if (process.getuid?.() === 0 && !as.uid) return { ...unknown, reason: 'it belongs to root, so its git state is not read' };
-  const lines = (args: string[]): string[] | null => {
-    const r = spawnSync('git', ['-C', appDir, '-c', 'core.fsmonitor=false', ...args],
-      { ...as, encoding: 'utf-8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: { ...as.env, LC_ALL: 'C' } });
+  let root: string;
+  try { root = realpathSync(appDir); } catch { return unknown; }
+  // The answers must be about this tree: from a broken .git the search goes on above it.
+  return withAuthorGit(root, (as, repo) => (repo.top === root ? safetyOf(root, as, repo) : unknown));
+}
+
+function safetyOf(root: string, as: GitOptions, repo: AuthorRepo): CheckoutSafety {
+  const lines = (args: string[], input?: string): string[] | null => {
+    const r = spawnSync('git', args, { ...as, input, encoding: 'utf-8', timeout: 60_000, maxBuffer: 256 * 1024 * 1024, env: { ...as.env, LC_ALL: 'C' } });
     // Git only warns about a directory it cannot read, and leaves it out.
     if (r.status !== 0 || /could not open directory/.test(r.stderr)) return null;
     return r.stdout.split('\n').filter(Boolean);
   };
-  // The answers must be about this tree: git walks up from a broken .git, and core.worktree can name another one.
-  let root: string;
-  try { root = realpathSync(appDir); } catch { return unknown; }
-  if (lines(['rev-parse', '--show-toplevel'])?.[0] !== root) return unknown;
-
   // Every option is given, so the tree's own config cannot hide files.
-  const status = lines(['status', '--porcelain', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=none']);
+  const status = lines(['status', '--porcelain', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=dirty']);
   // `<tag> <mode> <object> <stage>\t<file>`: lower case = assume-unchanged, S = skip-worktree, mode 160000 = a submodule.
   const index = lines(['ls-files', '-v', '-s']);
   let changes: string[] | null = null;
@@ -223,19 +213,27 @@ export function checkoutSafety(appDir: string): CheckoutSafety {
       if (tag && !status.some((c) => c.slice(3) === file)) changes.push(`${tag}  ${file}`);
     }
     // A submodule of another branch, or one taken out again, keeps its commits here.
-    if (existsSync(join(appDir, '.git', 'modules')) && !index.some((l) => l.slice(2).startsWith('160000 '))) changes.push('m  .git/modules');
+    if (existsSync(join(root, '.git', 'modules')) && !index.some((l) => l.slice(2).startsWith('160000 '))) changes.push('m  .git/modules');
   }
-  const count = lines(['rev-list', '--count', 'HEAD', '--exclude=refs/stash', '--exclude=refs/tags/*', '--all', '--not', '--remotes']);
+  // The view has no refs: git gets the objects they name.
+  const read = repo.refs();
+  const known = read !== null;
+  const refs = [...(read ?? [])];
+  const ids = (not: '' | '^', ...prefixes: string[]) => refs.filter(([n]) => prefixes.some((p) => n.startsWith(p))).map(([, id]) => `${not}${id}\n`).join('');
+  const remotes = ids('^', 'refs/remotes/');
+  const local = refs.filter(([n]) => n !== 'refs/stash' && !/^refs\/(?:tags|remotes)\//.test(n)).map(([, id]) => `${id}\n`).join('');
+  const count = lines(['rev-list', '--count', 'HEAD', '--stdin'], local + remotes);
   // Tags on none of those commits. The remote may have them (a fetch brings every tag), but only asking it would tell.
-  const tagged = lines(['rev-list', '--tags', '--not', 'HEAD', '--branches', '--remotes']);
-  const refs = lines(['for-each-ref', '--format=%(objectname) %(*objectname) %(refname:strip=2)', 'refs/tags']);
-  const off = new Set(tagged);
-  const tags = (refs ?? []).filter((l) => l.split(' ', 2).some((o) => off.has(o))).map((l) => l.split(' ').slice(2).join(' '));
-  // A tag git lists no commit for by name (a tag of a tag, in an older git) leaves the answer unknown.
-  const unpushed = tagged && refs && !(off.size && !tags.length) && count && /^\d+$/.test(count[0] ?? '') ? Number(count[0]) : null;
-  const stashes = lines(['stash', 'list'])?.length ?? null;
+  const branches = `^HEAD\n${ids('^', 'refs/heads/')}${remotes}`;
+  const off = lines(['rev-list', '--stdin'], ids('', 'refs/tags/') + branches);
+  // One by one only when there are some. `<id>^{}`: what the tag names in the end, a tag of a tag too.
+  const tags = !off?.length ? [] : refs.filter(([n, id]) => n.startsWith('refs/tags/') && lines(['rev-list', '-n1', '--stdin'], `${id}^{}\n${branches}`)?.length !== 0)
+    .map(([n]) => n.slice('refs/tags/'.length));
+  // Off every branch and in no tag's name: unknown.
+  const unpushed = known && off && !(off.length && !tags.length) && count && /^\d+$/.test(count[0] ?? '') ? Number(count[0]) : null;
+  const stashes = known ? Math.max(repo.stashes(), refs.some(([n]) => n === 'refs/stash') ? 1 : 0) : null;
   return {
-    clean: changes !== null && changes.length === 0 && unpushed === 0 && off.size === 0 && stashes === 0,
+    clean: changes !== null && changes.length === 0 && unpushed === 0 && tags.length === 0 && stashes === 0,
     changes: changes ? changes.slice(0, 50) : null,
     unpushed,
     stashes,
@@ -251,13 +249,12 @@ const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 /** Why a dev checkout is not replaced, naming the work a replace would put in trash. */
 export function checkoutRefusal(appId: string, s: CheckoutSafety, force: string): string {
   const work: string[] = [];
-  if (s.reason) work.push(s.reason);
-  else if (s.changes === null) work.push('its git state could not be read');
+  if (s.changes === null) work.push('its git state could not be read');
   else if (s.changes.length) {
     const names = s.changes.slice(0, 3).map((l) => l.slice(3) + (CHANGE_KIND[l[0]!] ? ` (${CHANGE_KIND[l[0]!]})` : '')).join(', ');
     work.push(`${plural(s.changes.length, 'changed file')} (${names}${s.changes.length > 3 ? ', …' : ''})`);
   }
-  if (s.unpushed === null) { if (!s.reason) work.push('unpushed commits unknown'); }
+  if (s.unpushed === null) work.push('unpushed commits unknown');
   else if (s.unpushed) work.push(plural(s.unpushed, 'unpushed commit'));
   if (s.stashes) work.push(plural(s.stashes, 'stash'));
   const tags = s.tags?.length
@@ -289,12 +286,11 @@ export interface CheckoutStatus {
 
 /** `as`: git options of a checkout not in place yet; else the tree's own (withAuthorGit). */
 function checkoutStatus(appDir: string, as?: GitOptions): CheckoutStatus {
-  if (!as) return withAuthorGit(appDir, (own, repo) => ({ ...checkoutStatus(appDir, own), ...(repo ? { repository: repo.origin, branch: repo.branch } : {}) }));
+  if (!as) return withAuthorGit(appDir, (own, repo) => ({ ...checkoutStatus(appDir, own), repository: repo.origin, branch: repo.branch }));
   let porcelain = '';
-  // Not into a submodule as root: it has a config of its own, which could start a program.
-  const subs = process.getuid?.() === 0 && !as.uid ? ['--ignore-submodules=dirty'] : [];
+  // Not into a submodule: it has a config of its own, which could start a program.
   // Untrimmed: porcelain's first column is often a space (` M file`).
-  try { porcelain = gitRaw(as, ['status', '--porcelain', ...subs], 60_000); } catch { /* not a work tree */ }
+  try { porcelain = gitRaw(as, ['status', '--porcelain', '--ignore-submodules=dirty'], 60_000); } catch { /* not a work tree */ }
   const changes = porcelain.split('\n').filter(Boolean);
   return {
     repository: tryGit(as, ['remote', 'get-url', 'origin']),

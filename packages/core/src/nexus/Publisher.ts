@@ -150,11 +150,7 @@ function resolveTargetRepo(appPath: string, flag: string | undefined, manifest: 
   if (manifest.publish?.repo) return normaliseRepo(manifest.publish.repo);
   // Try to read `git remote get-url origin` for the LOCAL repo containing
   // this app. Works for monorepo apps + standalone repos alike.
-  let url: string | null = null;
-  try {
-    url = withAuthorGit(appPath, (as, repo) => (repo ? repo.origin
-      : execFileSync('git', ['-C', appPath, 'remote', 'get-url', 'origin'], { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString().trim()));
-  } catch { /* not a git repo */ }
+  const url = withAuthorGit(appPath, (_, repo) => repo.origin);
   if (url) return normaliseRepo(url);
   throw new Error(
     '[NexusPublish] no target repo configured. Pass --repo or set ' +

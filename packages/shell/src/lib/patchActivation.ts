@@ -43,7 +43,7 @@ interface Repo { dir: string; view: string }
 function git({ dir, view }: Repo, args: string[], input?: string): string {
   const as = core.authorGitOptions(dir);
   const r = spawnSync('git', args, {
-    ...as, env: { ...as.env, LC_ALL: 'C', GIT_DIR: view, GIT_WORK_TREE: dir },
+    ...as, env: { ...as.env, LC_ALL: 'C', GIT_DIR: view, GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(view, core.VIEW_INDEX) },
     timeout: 60_000, maxBuffer: 64 * 1024 * 1024, encoding: 'utf-8', ...(input !== undefined ? { input } : {}),
   });
   // Git only warns about a directory it cannot read, and leaves it out.
@@ -158,7 +158,7 @@ export function preparedSeries(opts: {
   try {
     at = core.withGitView(repo, (view) => {
       const rev = tryGit({ dir: repo, view }, ['rev-parse', '-q', '--verify', `${opts.rev as string}^{commit}`]);
-      return rev ? { rev, loaded: core.loadSeries(view, rev) } : null;
+      return rev ? { rev, loaded: core.loadSeries(repo, rev, view) } : null;
     });
   } catch (err) { return { error: 'invalid-series', message: (err as Error).message, status: 422 }; }
   if (!at) return { error: 'invalid-revision', message: `'${opts.rev}' is not a revision of the patch repository`, status: 404 };

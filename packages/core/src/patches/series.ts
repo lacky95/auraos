@@ -133,12 +133,12 @@ export function parseSeries(text: string): Series {
 /** The series file text: always v2, written as JSON (which is YAML): seriesFile.ts. */
 export const formatSeries = (s: Series): string => formatSeriesText(s);
 
-/** The series in a patch repo, at `rev` (a commit) or in the work tree. null: no series yet. */
-export function readSeries(repoDir: string, rev?: string): Series | null {
+/** The series in a patch repo, at `rev` (a commit; `gitDir`: read in a view of the repo, withGitView) or in the work tree. null: no series yet. */
+export function readSeries(repoDir: string, rev?: string, gitDir?: string): Series | null {
   // aura-patches.json (7b on); before the one-time migration, the old aura-patches.yaml (full YAML parser).
   for (const name of [SERIES_FILE, LEGACY_SERIES_FILE]) {
     if (rev) {
-      const text = tryGitRaw(repoDir, ['show', `${rev}:${name}`]);
+      const text = tryGitRaw(repoDir, ['show', `${rev}:${name}`], gitDir);
       if (text !== null) return parseSeries(text);
       continue;
     }
@@ -148,8 +148,8 @@ export function readSeries(repoDir: string, rev?: string): Series | null {
   return null;
 }
 
-function tryGitRaw(cwd: string, args: string[]): string | null {
-  try { return git(cwd, args); } catch { return null; }
+function tryGitRaw(cwd: string, args: string[], gitDir?: string): string | null {
+  try { return git(cwd, args, gitDir ? { env: { ...localEnv(), GIT_DIR: gitDir } } : {}); } catch { return null; }
 }
 
 export type LoadedPatch = SeriesPatch & { content: string; sha256: string; enabled: boolean };
@@ -159,9 +159,9 @@ export type LoadedPatch = SeriesPatch & { content: string; sha256: string; enabl
  * tree), each with its sha256. A recorded sha256 that does not match the file
  * is refused: the series was changed outside `saveSeries`.
  */
-export function readPatches(repoDir: string, series: Series, rev?: string): LoadedPatch[] {
+export function readPatches(repoDir: string, series: Series, rev?: string, gitDir?: string): LoadedPatch[] {
   return series.patches.map((p) => {
-    const content = rev ? tryGitRaw(repoDir, ['show', `${rev}:${p.file}`]) : readFileOr(join(repoDir, p.file));
+    const content = rev ? tryGitRaw(repoDir, ['show', `${rev}:${p.file}`], gitDir) : readFileOr(join(repoDir, p.file));
     if (content === null) throw new SeriesError(`${p.file} is listed in ${SERIES_FILE} but missing${rev ? ` at ${rev.slice(0, 12)}` : ''}`);
     const sha256 = sha256Hex(content);
     if (p.sha256 && p.sha256 !== sha256) throw new SeriesError(`${p.file} does not match its sha256 in ${SERIES_FILE}`);
@@ -169,11 +169,11 @@ export function readPatches(repoDir: string, series: Series, rev?: string): Load
   });
 }
 
-/** A series at `rev` with its patches and digest: what an activation of `rev` binds. */
-export function loadSeries(repoDir: string, rev: string): { series: Series; patches: LoadedPatch[]; digest: string } | null {
-  const series = readSeries(repoDir, rev);
+/** A series at `rev` with its patches and digest: what an activation of `rev` binds. `gitDir`: read in a view of the repo (withGitView). */
+export function loadSeries(repoDir: string, rev: string, gitDir?: string): { series: Series; patches: LoadedPatch[]; digest: string } | null {
+  const series = readSeries(repoDir, rev, gitDir);
   if (!series) return null;
-  const patches = readPatches(repoDir, series, rev);
+  const patches = readPatches(repoDir, series, rev, gitDir);
   return { series, patches, digest: seriesDigest({ target: series.target, base: series.base, patches }) };
 }
 
