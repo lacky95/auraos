@@ -148,23 +148,24 @@ test('D121 O11 migration acceptance (D124): checked before asking, then the owne
   assert.equal((await postMigrationAccept(ctx(body), allowing)).status, 409);
 });
 
-test('D121 migration acceptance dialog: names what is not back, from the verified report only; an old report displays; a report that does not match its digest is refused before asking', async () => {
-  const J = 'd121-0123456789ab';
-  const ask = async (extra: Record<string, unknown>, o: { tamper?: Record<string, unknown>; request?: Record<string, unknown> } = {}) => {
-    const { d } = deps();
-    const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
-    const body = { v: 1, journalId: J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true, checks: [{ id: 'ownership', ok: true, detail: '' }], ambiguous: [], ...extra };
-    const reportDigest = core.runtimeOwnershipDigest(body);
-    const report = { ...body, reportDigest, ...o.tamper } as unknown as core.RuntimeMigrationReport;
-    group.migrations = async () => [{ journalId: J, state: 'applied', planDigest: 'p'.repeat(32), steps: [], report, acceptance: null }];
-    group.acceptMigration = async () => { throw new Error('not reached'); };
-    const asked: Array<{ details: string[] }> = [];
-    const asking = { ...d, ownerAction: async (_c: unknown, req: { details: string[] }) => { asked.push(req); return new Response('{}', { status: 202 }); }, audit: async () => {} } as unknown as OwnershipDeps;
-    const res = await postMigrationAccept(ctx({ journalId: J, reportDigest, decisions: {}, ...o.request }), asking);
-    return { status: res.status, lines: asked[0]?.details ?? null };
-  };
-  const notBack = (l: string[] | null) => (l ?? []).filter((x) => x.startsWith('Not back'));
+const DIALOG_J = 'd121-0123456789ab';
+/** Asks for the acceptance of a report with `extra`: the answer, and the dialog's lines (null: the owner was not asked). */
+const ask = async (extra: Record<string, unknown>, o: { tamper?: Record<string, unknown>; request?: Record<string, unknown>; status?: Record<string, unknown> } = {}) => {
+  const { d } = deps();
+  const group = (d.mgr.runtimes.list() as unknown as Array<{ ownership?: core.RuntimeOwnership }>)[0]!.ownership!;
+  const body = { v: 1, journalId: DIALOG_J, planDigest: 'p'.repeat(32), inventoryId: 'i', systemId: OWN, release: 'r2', generatedAt: 't', ok: true, checks: [{ id: 'ownership', ok: true, detail: '' }], ambiguous: [], ...extra };
+  const reportDigest = core.runtimeOwnershipDigest(body);
+  const report = { ...body, reportDigest, ...o.tamper } as unknown as core.RuntimeMigrationReport;
+  group.migrations = async () => [{ journalId: DIALOG_J, state: 'applied', planDigest: 'p'.repeat(32), steps: [], report, acceptance: null, ...(o.status?.['accepted'] ? { acceptance: { reportDigest } } : {}), ...o.status } as unknown as core.RuntimeMigrationStatus];
+  group.acceptMigration = async () => { throw new Error('not reached'); };
+  const asked: Array<{ details: string[] }> = [];
+  const asking = { ...d, ownerAction: async (_c: unknown, req: { details: string[] }) => { asked.push(req); return new Response('{}', { status: 202 }); }, audit: async () => {} } as unknown as OwnershipDeps;
+  const res = await postMigrationAccept(ctx({ journalId: DIALOG_J, reportDigest, decisions: {}, ...o.request }), asking);
+  return { status: res.status, lines: asked[0]?.details ?? null, error: ((await res.json()) as { error?: string }).error };
+};
+const notBack = (l: string[] | null) => (l ?? []).filter((x) => x.startsWith('Not back'));
 
+test('D121 migration acceptance dialog: names what is not back, from the verified report only; an old report displays; a report that does not match its digest is refused before asking', async () => {
   const full = await ask({
     notRunning: [{ app: 'io.x.gone', have: 0, want: 1 }], undetermined: [{ app: 'com.aura.terminal', have: 0, want: 1, unsure: 1 }],
     notRecreated: [{ id: 'c1', name: 'aura-io.x.odd-1', reason: 'app unknown: x' }],
@@ -189,4 +190,30 @@ test('D121 migration acceptance dialog: names what is not back, from the verifie
   // Changed on the volume after it was written: the owner is not asked on it.
   const bad = await ask({ notRunning: [{ app: 'io.x.gone', have: 0, want: 1 }] }, { tamper: { notRunning: [] } });
   assert.deepEqual([bad.status, bad.lines], [409, null]);
+});
+
+test('D121 dialog A2, A4: whose instance is missing, and that PRoot apps are not known', async () => {
+  // A4: whose instance it was. A2: PRoot apps that nobody recorded.
+  const owned = await ask({ notRunning: [{ app: 'com.aura.terminal', have: 2, want: 2, owners: ['u-2'] }], prootUnknown: true });
+  assert.deepEqual(notBack(owned.lines), ['Not back after the switch: com.aura.terminal for u-2. Their data is kept.']);
+  assert.ok(owned.lines!.some((l) => /in PRoot before the switch is not known/.test(l)));
+});
+
+test('D121 dialog A7: a name that is no plain id is never quoted', async () => {
+  // A name that is no plain id is never quoted, and a malformed entry is no server error.
+  const odd = await ask({ notRunning: [{ app: 'io.x\u200d.a' }, { app: 'io.x\u2060.b' }, { app: '' }, { app: 7 }, null, { app: 'io.x.ok' }], undetermined: 'x', notRecreated: [{ name: `${'a'.repeat(159)}\u{1f600}` }] });
+  assert.equal(odd.status, 202);
+  assert.deepEqual(notBack(odd.lines), [`Not back after the switch: ${Array(5).fill('(unreadable name)').join(', ')}, io.x.ok, (unreadable name). Their data is kept.`]);
+});
+
+test('D121 dialog A8: a report or job that cannot be accepted is refused before the owner is asked; an accepted one again is not', async () => {
+  // Nothing is asked for what the runtime refuses anyway; an accepted report asked again still goes through.
+  const FAILED = { ok: false, checks: [{ id: 'rollback-available', ok: false, detail: '' }] };
+  for (const [extra, status] of [[FAILED, {}], [{ ok: false }, {}], [{}, { state: 'failed' }], [{}, { state: 'rolled-back' }]] as const) {
+    const r = await ask(extra, { status });
+    assert.deepEqual([r.status, r.error, r.lines], [409, 'runtime-migration-not-ready', null]);
+  }
+  assert.equal((await ask({}, { status: { state: 'finalized', accepted: true } })).status, 202);
+  const other = await ask({}, { status: { acceptance: { reportDigest: 'e'.repeat(32) } } });
+  assert.deepEqual([other.status, other.error, other.lines], [409, 'runtime-migration-accepted', null]);
 });

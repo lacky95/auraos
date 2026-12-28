@@ -35,7 +35,6 @@
 import * as core from '@aura/core';
 import type { ownerAction } from './approvals/admin.ts';
 import { json } from './approvals/service.ts';
-import { visibleText } from './approvals/visibleText.ts';
 import { failureResponse } from './appResponse.ts';
 import { liveRuntimesDeps, type RuntimesDeps } from './runtimes.ts';
 
@@ -171,21 +170,30 @@ const MIGRATION_ERRORS: Record<string, number> = {
 /** The names a dialog line holds before it says "and N more" (the dialog clips a line at 400 characters, unmarked). */
 const NOT_BACK_CHARS = 240;
 
+/** App ids, container names and user ids are plain ASCII; anything else in the report is not shown to the owner as a name. */
+const plainName = (v: unknown): string => (typeof v === 'string' && /^[A-Za-z0-9._-]{1,160}$/.test(v) ? v : '(unreadable name)');
+
 /**
  * The accept dialog's line on what is not back after the switch, or none. Only from the verified report (never the
  * requester's text); a report from before these fields has none.
  */
 export function notBackLines(report: core.RuntimeMigrationReport): string[] {
+  const list = (v: unknown): Array<Record<string, unknown>> => (Array.isArray(v) ? v.map((x) => (x && typeof x === 'object' ? x as Record<string, unknown> : {})) : []);
+  const missing = (x: Record<string, unknown>) => {
+    const owners = Array.isArray(x['owners']) ? x['owners'].map(plainName) : [];
+    return `${plainName(x['app'])}${owners.length ? ` for ${owners.join(' and ')}` : ''}`;
+  };
+  const unknown = report.prootUnknown ? ['Whether apps ran in PRoot before the switch is not known. Look for missing apps before you accept.'] : [];
   const names = [
-    ...(report.notRunning ?? []).map((x) => x.app),
-    ...(report.undetermined ?? []).map((x) => `${x.app} (not certain)`),
-    ...(report.notRecreated ?? []).map((x) => x.name),
-  ].map((n) => visibleText(n).replace(/\s+/g, ' ').slice(0, 160));
-  if (!names.length) return [];
+    ...list(report.notRunning).map(missing),
+    ...list(report.undetermined).map((x) => `${missing(x)} (not certain)`),
+    ...list(report.notRecreated).map((x) => plainName(x['name'])),
+  ].map((n) => (n.length > NOT_BACK_CHARS ? `${n.slice(0, NOT_BACK_CHARS)}...` : n));
+  if (!names.length) return unknown;
   let shown = 1;
   while (shown < names.length && names.slice(0, shown + 1).join(', ').length <= NOT_BACK_CHARS) shown++;
   const more = names.length - shown;
-  return [`Not back after the switch: ${names.slice(0, shown).join(', ')}${more ? ` and ${more} more (aura runtime migration lists all)` : ''}. Their data is kept.`];
+  return [`Not back after the switch: ${names.slice(0, shown).join(', ')}${more ? ` and ${more} more (aura runtime migration lists all)` : ''}. Their data is kept.`, ...unknown];
 }
 
 /**
@@ -212,6 +220,13 @@ export async function postMigrationAccept(ctx: Ctx, deps: OwnershipDeps = liveRu
   // The dialog quotes the report, so it must be the bytes its digest names before the owner is asked (the runtime checks again).
   const { reportDigest: _digest, ...reportBody } = st.report;
   if (core.runtimeOwnershipDigest(reportBody) !== reportDigest) return json({ error: 'runtime-migration-report-changed', message: 'the acceptance report does not match its digest: run the switch job\'s report again and review it' }, 409);
+  // Not asked for what the runtime would refuse anyway. An accepted migration stays as it was: the same report again
+  // returns its record, whatever the journal says since (finalized).
+  if (st.acceptance && st.acceptance.reportDigest !== reportDigest) return json({ error: 'runtime-migration-accepted', message: `migration ${journalId} is already accepted with another report` }, 409);
+  const failed = st.report.checks.filter((c) => !c.ok).map((c) => c.id);
+  if (!st.acceptance && (st.state !== 'applied' || !st.report.ok || failed.length)) {
+    return json({ error: 'runtime-migration-not-ready', message: st.state !== 'applied' ? `migration ${journalId} is ${st.state}, not applied` : `the report has failed checks: ${failed.join(', ') || 'ok=false'}. Fix them and run the switch job's report again, or roll back` }, 409);
+  }
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.change', level: 'fresh',
     payload: { runtimeMigration: { permission: core.RUNTIME_OWNERSHIP_PERMISSIONS.migrationAccept, journalId, reportDigest, decisions: decided } },
