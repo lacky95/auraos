@@ -33,6 +33,7 @@ import type { CallerPrincipal } from '../access/identify.ts';
 import { auditOwner, ownerAction, type AdminRequest, type OwnerActor } from '../approvals/admin.ts';
 import { json } from '../approvals/service.ts';
 import { failureResponse } from '../appResponse.ts';
+import { hostCommand } from '../hostCommand.ts';
 import { isDeveloperMode } from '../systemMode.ts';
 import { TERMINAL_APP_ID } from '../../../server/session-hosts.mjs';
 
@@ -539,7 +540,8 @@ export async function postAcceptWrites(ctx: RouteCtx, deps: ReleaseAdminDeps, bo
  * Normal layout (plan §5 L, owner question f). The clean HEAD of /workspace becomes the first release; the
  * updater (`to-normal`) recreates aura-shell from it and falls back to the Developer layout with the data
  * if it is not healthy. Never automatic (owner answer d: live stays Developer): the password, every time.
- * The way back is the host's (no checkout inside a release): `docker compose up` of the checkout (D12).
+ * The way back starts on the host (no checkout inside a release): `docker compose up -d` in the checkout (D12).
+ * The recorded mode stays normal then: only the owner turns Developer Mode on, as the second step.
  */
 /** The updater's own precondition of the convert (core toNormalSource), checked before the approval (the updater checks again under its lock). */
 function convertSourceRefused(source: ReturnType<ReleaseAdminDeps['convertSource']>, shownHead: string): Response | null {
@@ -566,7 +568,7 @@ export async function postConvert(ctx: RouteCtx, deps: ReleaseAdminDeps, tree: {
     details: [
       `Builds ${tree.head.slice(0, 12)} (the clean checkout) as the first locked release, then restarts AuraOS from it: no /workspace bind, system code read-only.`,
       'Your data, users and apps stay. Changes are held until the release is healthy; if it does not come up, AuraOS goes back to the Developer layout with its data.',
-      'Going back to Developer Mode later is a host command (docker compose up of the checkout).',
+      `Going back to Developer Mode later takes two steps: docker compose up -d in the checkout on the host, then Developer Mode on (Settings → System, or on the host: ${hostCommand('aura mode developer')}).`,
       ...(source.ok && source.sourceUrl ? [`Updates come from ${source.sourceUrl} afterwards (from the checkout's git remote).`] : []),
       ...restartNotice,
     ],

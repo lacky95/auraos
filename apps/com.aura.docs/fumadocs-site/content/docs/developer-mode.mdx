@@ -43,6 +43,32 @@ Terminal sessions end. App data is kept, and the host is not rebooted.
   With no remote, an `http` address or a directory of the host, the switch is
   refused before anything stops.
 
+### Back to Developer Mode after converting
+
+A release has no checkout, so the way back starts on the host and takes two
+steps:
+
+```bash
+cd auraos                 # your checkout
+docker compose up -d      # 1. AuraOS runs from the checkout again
+docker exec -it aura-<scope>-shell aura mode developer   # 2. Developer Mode on
+```
+
+Step 1 keeps your data, users and apps, but the recorded mode stays `normal`:
+only you turn Developer Mode on. Do step 2 right after it, as shown or in
+Settings → System ([find the container](/docs/troubleshooting#find-the-auraos-container-on-the-host)).
+System apps that kept running use the release's code until you restart them.
+
+Before step 1, bring the checkout to the version AuraOS runs (`aura status`
+shows it) or a newer one. Older code must not start on newer data, and
+`docker compose` does not check that.
+
+In this version the way back is final: a second `aura mode normal --convert` is
+refused with `already-normal`, because the record of the first release stays in
+the data volume.
+
+### Turning it off without converting
+
 Turning Developer Mode off **without** converting (Settings → System → TURN
 OFF, or `aura mode normal`) keeps the same guarantee in this checkout install.
 The install stays a checkout install: nothing is converted and your checkout is not changed. But Normal mode
