@@ -13,6 +13,7 @@ const realTmux = spawnSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf8' }
 const skip = !realTmux && 'tmux not installed';
 const dir = mkdtempSync(join(tmpdir(), 'session-size-'));
 const SOCKET = `session-size-${process.pid}`;
+for (const k of Object.keys(process.env)) if (k.startsWith('AURA_') || k === 'OS_API_BASE') delete process.env[k]; // nothing of the Terminal it may run in
 process.env.AURA_TERM_TMUX_SOCKET = SOCKET;
 process.env.AURA_DATA_DIR = dir;
 process.env.HOME = dir;
