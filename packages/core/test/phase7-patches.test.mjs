@@ -22,6 +22,7 @@ import {
   safeDirectoryArgs, saveSeries, SeriesError,
 } from '../dist/patches/series.js';
 import { patchBinding, seriesDigest, sha256Hex } from '../dist/patches/digest.js';
+import { changedFiles } from '../dist/patches/apply.js';
 import { patchFiles, touchedPaths, validatePatch } from '../dist/patches/validate.js';
 import { ActivationBusyError, acquireActivation, activationHolder, activationLockPath, heldAppActivations } from '../dist/release/lock.js';
 import { Installer, InstallAtomicityError } from '../dist/nexus/Installer.js';
@@ -286,6 +287,72 @@ test('apply checks what a patch changed: --3way may not put it into a file with 
   const link = mail('---\ndiff --git a/deep/er/link b/up\nsimilarity index 100%\nrename from deep/er/link\nrename to up\n');
   assert.match(applySeries(w.dir, [{ ...patch, content: link }]).message ?? '', /up: a symlink to \.\.\/\.\.\/a\.txt, outside the tree/);
   assert.equal(git(w.dir, 'rev-parse', 'HEAD'), w.base);
+});
+
+test('validatePatch: no input makes it slow, and a patch over the limit is not read', () => {
+  const add = (n, line) => `diff --git a/x b/x\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/x\n@@ -0,0 +1,${n} @@\n${line.repeat(n)}`;
+  const link = (to) => `diff --git a/l b/l\nnew file mode 120000\nindex 0000000..1111111\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+${to}\n\\ No newline at end of file\n`;
+  const M = 1024 * 1024;
+  const cases = {
+    'spaces in a header': mail(`---\n${SECTION}`, `X: a${' '.repeat(M)}b\n`),
+    'spaces in a content header': mail(`---\n${SECTION}`, `Content-Type: text/plain;${' '.repeat(M)}b\n`),
+    'a header in many lines': mail(`---\n${SECTION}`, `X: a\n${' \n'.repeat(M / 2)}`),
+    'many headers': mail(`---\n${SECTION}`, 'X: a\n'.repeat(M / 5)),
+    'a From line in the message': mail(`From ${'11:11'.repeat(M / 5)}:\n---\n${SECTION}`),
+    'a From line without an end': mail(`From 11:11${' '.repeat(M)}\n---\n${SECTION}`),
+    'a quoted name': `diff --git "a/${'\\\\'.repeat(M / 2)}" "b/x"\n`,
+    'a name of escapes': `diff --git "a/${'\\303'.repeat(M / 4)}" "b/x"\n`,
+    'many files': 'diff --git a/x b/x\nold mode 100644\nnew mode 100755\n'.repeat(M / 50),
+    'many bad files': 'diff --git a/x b/y\n'.repeat(M / 19),
+    'many hunks': `diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n${'@@ -1 +1 @@\n-a\n+b\n'.repeat(M / 18)}`,
+    'many lines': add(M / 2, '+\n'),
+    'a long line': add(1, `+${'x'.repeat(M)}\n`),
+    'a link up and down': link(`${'x'.repeat(M / 2)}${'/y/..'.repeat(M / 10)}`),
+    'a link of slashes': link('/'.repeat(M)),
+    'a binary line': `diff --git a/x b/x\nindex 1..2 100644\nBinary files ${' differ'.repeat(M / 7)}x\n`,
+  };
+  for (const [what, content] of Object.entries(cases)) {
+    const at = performance.now();
+    validatePatch(content, { target: APP });
+    assert.ok(performance.now() - at < 1000, `${what}: ${Math.round(performance.now() - at)} ms`);
+  }
+  const over = validatePatch(cases['many files'], { target: APP, limits: { maxPatchBytes: 1000 } });
+  assert.deepEqual([over.ok, over.refused.map((f) => f.code), over.files], [false, ['patch-too-large'], []]);
+});
+
+test('apply: a patch the tree has already makes no commit, and nothing is taken back for it', () => {
+  const u = upstreamWithPatches();
+  const [a, b] = u.patches.map((p, i) => ({ ...p, enabled: true, file: `patches/${i}.patch` }));
+  // The release takes the first patch over, and changes something that no local patch may.
+  put(join(u.repo, 'a.txt'), 'one patched\n');
+  put(join(u.repo, '.gitmodules'), '[submodule "s"]\n\tpath = s\n\turl = ./s\n');
+  git(u.repo, 'add', '-A'); git(u.repo, 'commit', '-qm', 'upstream has patch a');
+  const head = git(u.repo, 'rev-parse', 'HEAD');
+  for (const [what, patches, commits] of [['alone', [a], 0], ['before another', [a, b], 1], ['after another', [b, a], 1]]) {
+    const dir = join(u.root, what.replace(' ', '-'));
+    execFileSync('git', ['clone', '-q', u.repo, dir]);
+    const r = applySeries(dir, patches, { target: APP });
+    assert.deepEqual([r.ok, r.applied], [true, patches.length], `${what}: ${r.message}`);
+    assert.equal(git(dir, 'rev-parse', `HEAD~${commits}`), head, `${what}: the last upstream commit is kept`);
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one patched\n');
+    assert.equal(readFileSync(join(dir, 'b.txt'), 'utf8'), commits ? 'two patched\n' : 'two\n');
+  }
+});
+
+test('changedFiles: git\'s list with where each link points, in two git calls', () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-p7-links-'));
+  put(join(root, 'a'), 'x');
+  initRepo(root, 'base');
+  const target = 'two\nlines \u00e9';
+  for (const [name, to] of [['l1', 'a'], ['l2', target], ['l3', 'a']]) symlinkSync(to, join(root, name));
+  put(join(root, 'b'), 'y');
+  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'links');
+  let calls = 0;
+  const run = (args, input = '') => { calls++; return execFileSync('git', ['-C', root, ...args], { input }); };
+  assert.deepEqual(changedFiles(run, 'HEAD~1', 'HEAD'), [
+    { path: 'b', mode: '100644' }, { path: 'l1', mode: '120000', link: 'a' }, { path: 'l2', mode: '120000', link: target }, { path: 'l3', mode: '120000', link: 'a' },
+  ]);
+  assert.equal(calls, 2);
 });
 
 test('safeDirectoryArgs trusts the system patch store root (7b)', () => {

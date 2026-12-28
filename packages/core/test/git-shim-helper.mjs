@@ -118,9 +118,9 @@ export async function exchangeDuringRemoval(parent, name) {
     mkdirSync(join(doomed, `k${i}`), { recursive: true });
   }
   symlinkSync(elsewhere, link);
-  // renameat2(RENAME_EXCHANGE).
+  // renameat2(RENAME_EXCHANGE), by a process inside the tree: moving it away first changes nothing.
   const child = spawn('perl', ['-e', '$|=1; ($a, $b, $n) = @ARGV; print "go"; while (opendir(D, $a)) { $c = () = readdir(D); closedir D; '
-    + `if ($c < ${COUNT + 2}) { syscall($n + 0, -100, $a, -100, $b, 2); last } }`, doomed, link, process.arch === 'arm64' ? '276' : '316'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    + `if ($c < ${COUNT + 2}) { syscall($n + 0, -100, $a, -100, $b, 2); last } }`, 'd', link, process.arch === 'arm64' ? '276' : '316'], { cwd: join(parent, name), stdio: ['ignore', 'pipe', 'inherit'] });
   const done = new Promise((r) => { child.on('exit', r); });
   await new Promise((r) => { child.stdout.once('data', r); });
   return { lost: async () => { await done; rmSync(link, { recursive: true, force: true }); return COUNT - readdirSync(elsewhere).filter((k) => existsSync(join(elsewhere, k, 'f'))).length; } };

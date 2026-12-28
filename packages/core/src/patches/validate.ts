@@ -8,12 +8,11 @@
  * Refused: a line that is no part of what git format-patch writes, a path that leaves the tree (`..`, absolute), anything under
  * `.git/`, `.gitmodules` or a gitlink (mode 160000), the series' own files at
  * the tree root, a symlink pointing out of the tree, a file or patch over the
- * limits, and for the system target the release trust anchor (D71: keys and
+ * limits (a patch over them is not read at all), and for the system target the release trust anchor (D71: keys and
  * verifier are never changed locally).
  * Flagged: binary hunks, mode changes, image inputs (`Dockerfile`, new files
  * under `os/`), dependency manifests and lockfiles.
  */
-import { posix } from 'node:path';
 import type { PatchFinding, PatchLimits, PatchTarget } from './types.js';
 
 export const DEFAULT_PATCH_LIMITS: PatchLimits = { maxFileBytes: 2 * 1024 * 1024, maxPatchBytes: 8 * 1024 * 1024 };
@@ -105,7 +104,8 @@ function parsePatch(content: string): { files: PatchFile[]; problems: string[] }
       const at = i;
       let header = lines[i++]!;
       while (/^[ \t]/.test(lines[i] ?? '')) header += lines[i++]!;
-      const [, name = '', value = ''] = /^([^:]+):\s*([^]*?)\s*$/.exec(header) ?? [];
+      const colon = header.indexOf(':');
+      const name = header.slice(0, colon), value = header.slice(colon + 1).trim();
       const plain = { 'content-type': /^text\/plain(?:;\s*charset="?(?:utf-8|us-ascii|iso-8859-\d+)"?)?$/i, 'content-transfer-encoding': /^(?:7bit|8bit)$/i }[name.toLowerCase()];
       if (/^content-/i.test(name) && !plain?.test(value)) problem(at, 'the mail is encoded');
     }
@@ -273,8 +273,8 @@ function refusedPath(p: string, target: PatchTarget): PatchFinding[] {
 function refusedLink(path: string, to: string): PatchFinding[] {
   const parts = to.split('/').filter((s) => s && s !== '.');
   const down = parts.findIndex((s) => s !== '..');
-  const resolved = posix.normalize(posix.join(posix.dirname(path), to));
-  const out = to.startsWith('/') || resolved === '..' || resolved.startsWith('../') || (down >= 0 && parts.includes('..', down));
+  const up = down < 0 ? parts.length : down;
+  const out = to.startsWith('/') || up > path.split('/').length - 1 || parts.includes('..', up);
   return out ? [{ severity: 'refuse', code: 'symlink-escape', message: `${path}: a symlink to ${to}, outside the tree`, path }] : [];
 }
 
@@ -310,7 +310,10 @@ export function validatePatch(content: string, ctx: { target: PatchTarget; limit
   const flag = (code: PatchFinding['code'], message: string, path?: string) => flags.push({ severity: 'flag', code, message, ...(path ? { path } : {}) });
 
   const bytes = Buffer.byteLength(content, 'utf8');
-  if (bytes > limits.maxPatchBytes) refuse('patch-too-large', `the patch is ${bytes} bytes (limit ${limits.maxPatchBytes})`);
+  if (bytes > limits.maxPatchBytes) {
+    refuse('patch-too-large', `the patch is ${bytes} bytes (limit ${limits.maxPatchBytes})`);
+    return { ok: false, refused, flags, files: [] };
+  }
   const { files, problems } = parsePatch(content);
   for (const p of problems.slice(0, 3)) refuse('unreadable', `not a patch git format-patch writes: ${p}`);
   for (const f of files) {

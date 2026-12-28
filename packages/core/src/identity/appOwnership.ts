@@ -33,11 +33,10 @@
  * and a regular file with more than one link is skipped and reported (a hard
  * link made while the app ran as root must not hand it another file).
  */
-import { execFileSync } from 'node:child_process';
 import {
-  closeSync, constants, fchmodSync, fchownSync, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, statSync,
+  closeSync, constants, fchmodSync, fchownSync, fstatSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync,
 } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { OwnershipRowSpec } from './ownershipReport.js';
 import type { LinuxIdentity } from './types.js';
 
@@ -312,18 +311,4 @@ function walk(dirFd: number, shown: string, dev: number, t: LinuxIdentity, opts:
       try { lchownSync(p, to.uid, to.gid); out.changed++; } catch { out.skipped.push(`${join(shown, name)}: cannot change its owner`); }
     }
   }
-}
-
-/**
- * Remove `dir`, in a directory an app or a user can write. `rmSync` walks by path: a directory exchanged for a link
- * on the way makes a root shell delete elsewhere. `rm` walks by directory handles, and runs as the owner of the
- * directory `dir` is in; only what that user could not remove (files of another user) is then removed as the caller.
- */
-export function removeTree(dir: string): void {
-  const gone = (): boolean => { try { lstatSync(dir); return false; } catch { return true; } };
-  if (gone()) return;
-  const rm = (as: { uid?: number; gid?: number }): void => { execFileSync('/bin/rm', ['-rf', '--', resolve(dir)], { ...as, env: { PATH: '/usr/bin:/bin' }, cwd: '/', stdio: ['ignore', 'ignore', 'pipe'] }); };
-  const { uid, gid } = statSync(dirname(resolve(dir)));
-  if (process.getuid?.() === 0 && uid !== 0) try { rm({ uid, gid }); } catch { /* the rest below */ }
-  if (!gone()) rm({});
 }
