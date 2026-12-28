@@ -19,6 +19,7 @@
  * `--experimental-strip-types`, where a bare package import would not resolve.
  */
 import { execFile, spawnSync } from 'node:child_process';
+import type { ExecFileException } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -176,6 +177,19 @@ export function tmuxName(sessionId: string): string {
   return `aura-${sessionId.replace(/[^A-Za-z0-9_-]/g, '_')}`;
 }
 
+/**
+ * The target of a tmux command (its -t). tmux takes a bare name as a PREFIX when no session has
+ * exactly that name: with #a1 gone, `kill-session -t …_a1` ends #a10. `=` asks
+ * for the exact name. Never use a bare `tmuxName()` as target (test/tmux-targets).
+ *
+ * - `sessionTarget`: only for commands whose target is a session (kill-session,
+ *   has-session). Pane commands refuse it, and with the session gone
+ *   resize-window and list-panes quietly take another one (tmux 3.3a).
+ * - `paneTarget`: the active pane or window of the session, for all others.
+ */
+export const sessionTarget = (sessionId: string): string => `=${tmuxName(sessionId)}`;
+export const paneTarget = (sessionId: string): string => `=${tmuxName(sessionId)}:`;
+
 /** Names of the tmux sessions on our private socket; empty when tmux is absent. */
 export function liveTmuxSessions(): Set<string> {
   if (!tmuxBin) return new Set();
@@ -200,7 +214,7 @@ export async function liveTmuxSessionsAsync(): Promise<Set<string>> {
 export function tmuxKill(sessionId: string): boolean {
   if (!tmuxBin) return false;
   try {
-    const r = spawnSync(tmuxBin, [...TMUX_SOCKET_ARGS, 'kill-session', '-t', tmuxName(sessionId)], { stdio: 'ignore' });
+    const r = spawnSync(tmuxBin, [...TMUX_SOCKET_ARGS, 'kill-session', '-t', sessionTarget(sessionId)], { stdio: 'ignore' });
     return r.status === 0;
   } catch { /* no server / no such session — nothing to clean up */ }
   return false;
@@ -236,6 +250,24 @@ export function requireTmux(): string {
     'screen reading and input are unavailable here.');
 }
 
+/** The tmux command in `args`, after tmux's own options (`-f <conf>`, `-u`). */
+function subcommand(args: string[]): string {
+  let i = 0;
+  while (args[i]?.startsWith('-')) i += args[i] === '-f' ? 2 : 1;
+  return args[i] ?? '';
+}
+
+/**
+ * Why a tmux command failed, for messages and logs. Never `err.message`: Node
+ * puts the whole command line there, and `new-session -e` carries the
+ * session's hook token, `send-keys -l` what was typed.
+ */
+function failure(err: ExecFileException, stderr: string, timeoutMs: number): string {
+  if (typeof err.code === 'string') return err.code;   // ENOENT, output too large …
+  if (err.killed) return `timed out after ${timeoutMs} ms`;
+  return stderr.trim() || (err.signal ? `ended by ${err.signal}` : `exit status ${err.code}`);
+}
+
 /**
  * Run one tmux command on our socket and return its stdout.
  *
@@ -248,19 +280,20 @@ export function tmux(
   opts: { input?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string> {
   const bin = requireTmux();
+  const timeoutMs = opts.timeoutMs ?? 5_000;
   return new Promise((resolve, reject) => {
     const child = execFile(
       bin, [...TMUX_SOCKET_ARGS, ...args],
-      { encoding: 'utf-8', timeout: opts.timeoutMs ?? 5_000, maxBuffer: 16 * 1024 * 1024, env: opts.env },
+      { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024, env: opts.env },
       (err, stdout, stderr) => {
         if (!err) return resolve(stdout);
-        const msg = (stderr || err.message).trim();
+        const msg = failure(err, stderr, timeoutMs);
         // "error connecting to <socket> (No such file or directory)" is how a
         // socket with no server behind it fails — same meaning as "no server running".
         if (/can't find (pane|session|window)|no server running|error connecting to|session not found/i.test(msg)) {
           return reject(new TmuxError('no-such-session', msg));
         }
-        reject(new TmuxError('tmux-failed', `tmux ${args.find((a) => !a.startsWith('-')) ?? ''} failed: ${msg}`));
+        reject(new TmuxError('tmux-failed', `tmux ${subcommand(args)} failed: ${msg}`));
       },
     );
     // Always end stdin: with nothing to read tmux would otherwise wait on it
@@ -320,7 +353,7 @@ export function parsePaneState(line: string): PaneState {
 }
 
 export async function paneState(sessionId: string): Promise<PaneState> {
-  return parsePaneState(await tmux(['display-message', '-p', '-t', tmuxName(sessionId), PANE_FORMAT]));
+  return parsePaneState(await tmux(['display-message', '-p', '-t', paneTarget(sessionId), PANE_FORMAT]));
 }
 
 /** Every pane on our socket in one call, keyed by tmux session name. Empty
@@ -331,8 +364,10 @@ export async function paneState(sessionId: string): Promise<PaneState> {
  * the process spawns per poll matters.
  */
 export async function snapshot(sessionId: string): Promise<{ state: PaneState; lines: string[] }> {
-  const t = tmuxName(sessionId);
-  const out = await tmux(['display-message', '-p', '-t', t, PANE_FORMAT, ';', 'capture-pane', '-p', '-N', '-t', t]);
+  const out = await tmux([
+    'display-message', '-p', '-t', paneTarget(sessionId), PANE_FORMAT,
+    ';', 'capture-pane', '-p', '-N', '-t', paneTarget(sessionId),
+  ]);
   const nl = out.indexOf('\n');
   const state = parsePaneState(nl < 0 ? out : out.slice(0, nl));
   const lines = nl < 0 ? [] : out.slice(nl + 1).replace(/\n$/, '').split('\n');
@@ -433,11 +468,10 @@ export function shellCwd(env: NodeJS.ProcessEnv = process.env, appRoot: string =
  * command again in the same pane. Returns whether it did, with the exit status.
  */
 export async function respawnIfDead(sessionId: string): Promise<{ respawned: boolean; deadStatus: number | null }> {
-  const t = tmuxName(sessionId);
-  const st = parsePaneState(await tmux(['display-message', '-p', '-t', t, PANE_FORMAT]));
+  const st = await paneState(sessionId);
   if (!st.dead) return { respawned: false, deadStatus: null };
   try {
-    await tmux(['respawn-pane', '-t', t]);
+    await tmux(['respawn-pane', '-t', paneTarget(sessionId)]);
   } catch (err) {
     // Someone else (a window's heartbeat, a parallel read) respawned it first.
     if (!(err instanceof TmuxError && /still active/i.test(err.message))) throw err;
@@ -466,6 +500,15 @@ export async function newSession(sessionId: string, cols: number, rows: number):
     ...sessionEnvArgs(sessionId),
     ...shellArgv(shell),
   ], { env: sessionEnv() });
+  // tmux (`window-size latest`) gives a new detached session the size of a view
+  // attached to ANOTHER session and ignores -x/-y. Set the size once more, then
+  // drop the fixed size `resize-window` leaves, so a window attached later
+  // still sizes the session. The session exists by now: a failure here costs
+  // its size, never the session.
+  await tmux([
+    'resize-window', '-t', paneTarget(sessionId), '-x', String(cols), '-y', String(rows),
+    ';', 'set-option', '-wu', '-t', paneTarget(sessionId), 'window-size',
+  ]).catch((err: Error) => console.warn(`[terminal] ${sessionId}: opened, but not at ${cols}x${rows}: ${err.message}`));
 }
 
 /**
@@ -474,7 +517,7 @@ export async function newSession(sessionId: string, cols: number, rows: number):
  * lines would break the row-for-row correspondence with the screen.
  */
 export async function captureScreen(sessionId: string): Promise<string[]> {
-  const text = await tmux(['capture-pane', '-p', '-N', '-t', tmuxName(sessionId)]);
+  const text = await tmux(['capture-pane', '-p', '-N', '-t', paneTarget(sessionId)]);
   return text.replace(/\n$/, '').split('\n');
 }
 
@@ -486,7 +529,7 @@ export async function captureScreen(sessionId: string): Promise<string[]> {
 export async function captureScrollback(sessionId: string, lines: number, historySize: number): Promise<string[]> {
   const n = Math.min(lines, historySize);
   if (n <= 0) return [];
-  const text = await tmux(['capture-pane', '-p', '-J', '-t', tmuxName(sessionId), '-S', `-${n}`, '-E', '-1']);
+  const text = await tmux(['capture-pane', '-p', '-J', '-t', paneTarget(sessionId), '-S', `-${n}`, '-E', '-1']);
   return text.replace(/\n$/, '').split('\n');
 }
 
@@ -495,9 +538,8 @@ const LITERAL_CHUNK = 4096;
 
 /** Type `text` as-is — `-l` means no key-name lookup, `--` guards a leading `-`. */
 export async function sendLiteral(sessionId: string, text: string): Promise<void> {
-  const target = tmuxName(sessionId);
   for (let i = 0; i < text.length; i += LITERAL_CHUNK) {
-    await tmux(['send-keys', '-t', target, '-l', '--', text.slice(i, i + LITERAL_CHUNK)]);
+    await tmux(['send-keys', '-t', paneTarget(sessionId), '-l', '--', text.slice(i, i + LITERAL_CHUNK)]);
   }
 }
 
@@ -509,13 +551,13 @@ export async function sendLiteral(sessionId: string, text: string): Promise<void
 export async function pasteText(sessionId: string, text: string): Promise<void> {
   const buf = `aura-mcp-${process.pid}-${Date.now()}`;
   await tmux(['load-buffer', '-b', buf, '-'], { input: text });
-  await tmux(['paste-buffer', '-d', '-p', '-b', buf, '-t', tmuxName(sessionId)]);
+  await tmux(['paste-buffer', '-d', '-p', '-b', buf, '-t', paneTarget(sessionId)]);
 }
 
 /** Send already-mapped tmux key names (see `mapKey`), in order. */
 export async function sendKeys(sessionId: string, tmuxKeys: string[]): Promise<void> {
   if (tmuxKeys.length === 0) return;
-  await tmux(['send-keys', '-t', tmuxName(sessionId), ...tmuxKeys]);
+  await tmux(['send-keys', '-t', paneTarget(sessionId), ...tmuxKeys]);
 }
 
 // ── Key names ───────────────────────────────────────────────────────────────

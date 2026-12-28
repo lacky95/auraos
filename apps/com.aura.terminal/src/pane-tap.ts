@@ -27,7 +27,7 @@ import { Socket } from 'node:net';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TMUX_CONF, TMUX_SOCKET_ARGS, sessionEnvArgs, sessionLauncher, shellArgv, tmuxBin, tmuxName } from './tmux-control.ts';
+import { TMUX_CONF, TMUX_SOCKET_ARGS, sessionEnvArgs, sessionLauncher, paneTarget, shellArgv, sessionTarget, tmuxBin, tmuxName } from './tmux-control.ts';
 
 /**
  * Where the FIFOs live. Under the session launcher (stream T2) the pane's
@@ -51,7 +51,7 @@ function tmuxSync(args: string[]): { ok: boolean; out: string } {
 }
 
 export function tmuxHasSession(sessionId: string): boolean {
-  return tmuxSync(['has-session', '-t', `=${tmuxName(sessionId)}`]).ok;
+  return tmuxSync(['has-session', '-t', sessionTarget(sessionId)]).ok;
 }
 
 /**
@@ -86,7 +86,7 @@ export function openPaneTap(
 
   // No `-o`: an existing pipe (left by a previous pty-server) is replaced,
   // which closes it and lets its `cat` exit.
-  const pipe = ['pipe-pane', '-O', '-t', `=${name}:`, `exec cat > '${fifo}'`];
+  const pipe = ['pipe-pane', '-O', '-t', paneTarget(sessionId), `exec cat > '${fifo}'`];
   const args = create && !tmuxHasSession(sessionId)
     ? ['new-session', '-d', '-s', name,
        '-x', String(create.cols), '-y', String(create.rows),
@@ -106,7 +106,7 @@ export function openPaneTap(
     close() {
       if (closed) return;
       closed = true;
-      tmuxSync(['pipe-pane', '-t', `=${name}:`]);   // no command ⇒ stop piping
+      tmuxSync(['pipe-pane', '-t', paneTarget(sessionId)]);   // no command ⇒ stop piping
       sock.destroy();
       try { rmSync(fifo, { force: true }); } catch { /* ignore */ }
     },
@@ -122,8 +122,7 @@ export function openPaneTap(
  * no saved replay of its own.
  */
 export function paneRepaint(sessionId: string, withHistory: boolean): string {
-  const t = `=${tmuxName(sessionId)}:`;
-  const st = tmuxSync(['display-message', '-p', '-t', t, '#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{history_size}']);
+  const st = tmuxSync(['display-message', '-p', '-t', paneTarget(sessionId), '#{cursor_x}\t#{cursor_y}\t#{alternate_on}\t#{history_size}']);
   if (!st.ok) return '';
   const [cx, cy, alt, hist] = st.out.trim().split('\t').map(Number);
   // No screen clear: printing the grid row by row scrolls whatever the viewer
@@ -131,10 +130,10 @@ export function paneRepaint(sessionId: string, withHistory: boolean): string {
   // (blank ones too), so the last row lands on the bottom line.
   let out = '\x1b[0m\r\n';
   if (withHistory && !alt && hist! > 0) {
-    const h = tmuxSync(['capture-pane', '-p', '-e', '-J', '-t', t, '-S', `-${Math.min(hist!, 5000)}`, '-E', '-1']);
+    const h = tmuxSync(['capture-pane', '-p', '-e', '-J', '-t', paneTarget(sessionId), '-S', `-${Math.min(hist!, 5000)}`, '-E', '-1']);
     if (h.ok && h.out) out += h.out.replace(/\n$/, '').split('\n').join('\r\n') + '\r\n';
   }
-  const screen = tmuxSync(['capture-pane', '-p', '-e', '-t', t]);
+  const screen = tmuxSync(['capture-pane', '-p', '-e', '-t', paneTarget(sessionId)]);
   if (!screen.ok) return '';
   if (alt) out += '\x1b[?1049h\x1b[H';
   out += screen.out.replace(/\n$/, '').split('\n').join('\r\n');

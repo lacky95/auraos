@@ -14,7 +14,7 @@ import {
 import type { SessionInfo } from './pty-server.ts';
 import {
   TmuxError, captureScrollback, inspectPanes, liveTmuxSessionsAsync, mapKey, newSession,
-  padScreen, paneState, pasteText, requireTmux, respawnIfDead, sendKeys, sendLiteral, snapshot, tmux, tmuxName,
+  padScreen, paneState, paneTarget, pasteText, requireTmux, respawnIfDead, sendKeys, sendLiteral, snapshot, tmux, tmuxName,
 } from './tmux-control.ts';
 import { isReadyState, settleKey, summarizeScreen } from './screen-summary.ts';
 import type { PaneState } from './tmux-control.ts';
@@ -259,7 +259,7 @@ export async function screenLocal(id: string, opts: ScreenOptions = {}): Promise
 export async function styledLocal(id: string): Promise<string[]> {
   requireTmux();
   await ensureExists(id);
-  const out = await tmux(['capture-pane', '-p', '-e', '-N', '-t', tmuxName(id)]);
+  const out = await tmux(['capture-pane', '-p', '-e', '-N', '-t', paneTarget(id)]);
   return out.replace(/\n$/, '').split('\n');
 }
 
