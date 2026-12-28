@@ -67,7 +67,7 @@
 # release modules (/os/release/{layout,lock,durable}.mjs), never from a
 # release tree.
 set -eu
-[ $# -ge 1 ] || { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
+[ $# -ge 1 ] || { sed -n '2,55p' "$0" | sed 's/^# \{0,1\}//'; exit 64; }
 # /workspace becomes release $1 (as release-entry.sh does) so the release's absolute paths resolve.
 link_release() {
   REL="$DATA/releases/$1"
