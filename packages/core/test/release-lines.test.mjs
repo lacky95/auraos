@@ -202,7 +202,6 @@ test('selection stays in the line, never goes back, and a switch needs the targe
   assert.equal(code(() => pick(s, { choice: 'rc10', from: 'rc10', version: RC11 })), 'line-mismatch');
   assert.equal(code(() => pick(s, { choice: 'rc10', from: 'rc10', version: RC10_1 })), 'not-announced');
   s.line('rc10', { latest: RC10, state: 'eol', successor: 'rc11' });
-  assert.equal(code(() => pick(s, { from: 'rc10', current: '0.1.0-alpha.rc.9' })), 'line-eol');
   assert.equal(LINES.installedLine(s.resolve(), { version: RC10, signed: true }), 'rc10');
   assert.equal(LINES.installedLine(s.resolve(), { version: RC10, signed: false }), null);
   assert.equal(LINES.installedLine(s.resolve(), { version: '0.0.72', signed: true }), null);
@@ -545,4 +544,52 @@ test('list and plan fetch with the D94 inputs as the builder does: mirror, proxy
   } finally { proxy.close(); }
   writeFileSync(join(dir, 'inputs.json'), '{');
   assert.equal((await cli(['list'])).r.code, 'infra-inputs', 'unreadable inputs: refused, never a direct connection');
+});
+
+test('an ended line: an installation on it goes to exactly the final version of its signed manifest, and nowhere by itself', () => {
+  const s = rc10Source(key);
+  s.publish('rc10', RC10_1); s.publish('rc10', REL); s.publish('rc11', RC11);
+  s.line('rc10', { latest: REL, state: 'eol', successor: 'rc11' });
+  s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  s.main(RC11);
+  // A newer signed tag and an unsigned commit on the ended branch change nothing.
+  s.publish('rc10', MAINT);
+  checkout(s.dir, 'rc10'); write(s.dir, 'later', 'x\n'); commitAll(s.dir, 'unsigned, later');
+  const at = (current, o = {}) => pick(s, { choice: 'rc10', from: 'rc10', current, ...o });
+  const below = at(RC10);
+  assert.deepEqual([below.version, below.commit, below.line, below.state, below.successor, below.upToDate], [REL, git(s.dir, 'rev-parse', `v${REL}^{commit}`), 'rc10', 'eol', 'rc11', false]);
+  for (const v of [REL, MAINT]) assert.deepEqual([at(v).upToDate, at(v).line], [true, 'rc10'], `${v}: never back, never further`);
+  for (const version of [RC10_1, MAINT]) assert.equal(code(() => at(RC10, { version })), 'line-eol', `${version} is not the final version`);
+  assert.equal(at(RC10, { version: REL }).version, REL);
+  assert.deepEqual([pick(s, { choice: 'rc11', from: 'rc10', current: REL }).version, pick(s, { choice: 'main', from: 'rc10', current: REL }).line], [RC11, 'rc11'], 'the explicit switch away');
+  // Nobody enters it, not even with its own consent.
+  s.line('rc10', { latest: REL, state: 'eol', successor: 'rc11', switchFrom: ['rc11', 'rc9'] });
+  for (const from of ['rc11', 'rc9', null]) assert.equal(code(() => at('0.0.72', { from })), 'line-eol', String(from));
+  const view = (inst) => { const v = LINES.listView(s.resolve(), { savedLine: 'rc10', version: RC10, signed: true, releaseId: null, ...inst }).lines.find((l) => l.line === 'rc10'); return [v.state, v.latest, v.update, v.updateVersion, v.reason?.code ?? null]; };
+  assert.deepEqual(view({}), ['eol', REL, 'available', REL, null]);
+  assert.deepEqual(view({ version: REL }), ['eol', REL, 'none', null, null]);
+  assert.deepEqual(view({ savedLine: 'rc11', version: RC11 }), ['eol', REL, 'refused', null, 'line-eol']);
+  const sel = (installed, o = {}) => LINES.selectForBuild(s.dir, { trust: trustOf(key), installed, ...o });
+  assert.deepEqual([sel({ savedLine: 'rc10', version: RC10, signed: true }).sel.ref, code(() => sel({}, { line: 'rc10', firstInstall: true }))], [`v${REL}`, 'line-eol']);
+  // Main may lead to it only for an installation that is on it, and only to the final version.
+  s.main(REL);
+  assert.equal(pick(s, { choice: 'main', from: 'rc10', current: RC10 }).version, REL);
+  s.main(RC10_1);
+  assert.equal(code(() => pick(s, { choice: 'main', from: 'rc10', current: RC10 })), 'line-eol');
+  // Tampered, then missing: nothing, also for the installation on it.
+  putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: MAINT, state: 'eol' }));
+  assert.equal(code(() => at(RC10)), 'manifest-unsigned');
+  git(s.dir, 'rm', '-q', 'release.yaml'); commitAll(s.dir, 'gone');
+  assert.equal(code(() => at(RC10)), 'no-manifest');
+});
+
+test('lineCheck on an ended line: the final version may be switched to, any other build may not', () => {
+  const s = rc10Source(key);
+  s.publish('rc10', RC10_1); s.publish('rc10', REL);
+  s.line('rc10', { latest: REL, state: 'eol' });
+  const { data } = installation({ line: 'rc10' });
+  const mirror = LAYOUT.layout(data).mirror;
+  git(data, 'init', '-q', '--bare', mirror); git(mirror, 'fetch', '-q', '--force', '--tags', s.dir, ...LINES.SOURCE_REFSPECS);
+  const check = (id, version) => { putRelease(data, id, version, { commit: git(s.dir, 'rev-parse', `v${version}^{commit}`) }); return LINES.lineCheck(data, { to: id, line: 'rc10', trust: trustOf(key) })?.code ?? 'ok'; };
+  assert.deepEqual([check(IDS.c, REL), check(IDS.b, RC10_1)], ['ok', 'line-eol']);
 });

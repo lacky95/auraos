@@ -8,7 +8,7 @@ import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ROOT, SIGN, V, commitAll, git, makeRepo, throwawayKey, tmp, write } from './release-fixtures.mjs';
-import { LINES, TOOL, lineSource } from './release-lines-fixtures.mjs';
+import { LINES, TOOL, lineSource, putManifest } from './release-lines-fixtures.mjs';
 import { developerLineCheck, toNormalSource } from '../dist/updater/SelfUpdater.js';
 
 const MH = await import(join(ROOT, 'tools/release/main-head.mjs'));
@@ -281,4 +281,32 @@ test('Developer update: the lines are read with the checkout\'s own git config (
     assert.ok(seen.some((q) => q.url.startsWith(url)), 'through the proxy of the checkout');
     assert.doesNotMatch(r.out + p.out, /CANARY/);
   } finally { server.close(); }
+});
+
+test('Developer update on an ended line: to its final version only, from main\'s signed head only; never into the next line by itself', () => {
+  const s = lineSource(throwawayKey());
+  git(s.dir, 'checkout', '-q', 'main');
+  write(s.dir, 'package.json', '{ "version": "0.1.0-alpha.1" }\n'); commitAll(s.dir, 'alpha.1');
+  const update = developer(s), late = developer(s);
+  s.publish('rc10', RC10); s.publish('rc10', REL);
+  const ended = (o = {}) => s.line('rc10', { latest: REL, state: 'eol', successor: 'rc11', ...o });
+  ended();
+  moveMain(s, RC10);
+  assert.equal(update().code, 'line-eol', 'main recommends another version than the final one');
+  const { commit: signed } = moveMain(s, REL);
+  const onTop = git(s.dir, 'commit-tree', `${signed}^{tree}`, '-p', signed, '-m', 'unsigned');
+  git(s.dir, 'update-ref', 'refs/heads/main', onTop);
+  assert.equal(update().code, 'manifest-unsigned');
+  git(s.dir, 'update-ref', 'refs/heads/main', signed);
+  assert.deepEqual(update(), { ok: true, notice: null });
+  // The ended line's manifest is altered, then gone: main's recommendation has nothing to stand on.
+  const good = git(s.dir, 'rev-parse', 'release/rc10');
+  putManifest(s.dir, 'rc10', s.manifest('rc10', { latest: REL, state: 'maintenance' }));
+  assert.equal(late().ok, false);
+  git(s.dir, 'rm', '-q', 'release.yaml'); commitAll(s.dir, 'gone');
+  assert.equal(late().ok, false);
+  git(s.dir, 'reset', '-q', '--hard', good);
+  s.publish('rc11', RC11); s.line('rc11', { latest: RC11, switchFrom: ['rc10'] });
+  moveMain(s, RC11);
+  for (const u of [update, late]) assert.equal(u().code, 'switch-not-allowed');
 });

@@ -179,6 +179,7 @@ const S = {
       <div style={S.row}><span style={S.k}>RELEASE</span><span id="rel-current" style={S.v}>—</span></div>
       <div style={S.row}><span style={S.k}>PREVIOUS</span><span id="rel-previous" style={S.v}>—</span></div>
       <div style={S.row}><span style={S.k}>CHANNEL</span><span id="rel-channel" style={S.v}>—</span></div>
+      <div id="rel-ended" style={S.note} hidden></div>
       <ul id="rel-built" style={S.steps}></ul>
       <div style="display:flex;gap:6px;margin-top:8px;">
         <button id="rel-build-btn" type="button" style={S.btn}>Build latest release</button>
@@ -595,6 +596,18 @@ const S = {
       return { ok: r.ok, status: r.status, body: b };
     }
     let relSigned = false;
+    // Whether this installation's line has ended, from what the last build fetched (no network; `Update` reads the source).
+    async function relEnded() {
+      try {
+        const r = await fetch(osUrl('/api/admin/release/lines?stored=1'));
+        if (!r.ok) return;
+        const v = await r.json();
+        const own = (v.lines || []).find((l) => l.type === 'release' && l.line === v.installed.line);
+        const el = document.getElementById('rel-ended');
+        el.hidden = own?.state !== 'eol';
+        if (!el.hidden) el.textContent = `Release line ${own.line}: ended. Final version: ${own.latest || 'none'}.${own.successor ? ` Successor: aura update --line ${own.successor}` : ''}`;
+      } catch { /* not known: nothing is said */ }
+    }
     async function loadRelease() {
       let s;
       try { const r = await fetch(osUrl('/api/admin/release')); if (!r.ok) return; s = await r.json(); } catch { return; }
@@ -605,6 +618,7 @@ const S = {
       document.getElementById('rel-previous').textContent = relLabel(s.previous);
       document.getElementById('rel-channel').textContent = `${s.channel}${s.channel === 'main' ? ' (unsigned)' : ''}${s.pointer.line ? ` · release line ${s.pointer.line}` : ''} · security updates: ${s.securityPolicy}`;
       relSigned = s.channel === 'signed';
+      if (relSigned) relEnded();
       relBuildBtn.textContent = relSigned ? 'Update' : 'Build latest release';
       if (s.update && s.update.state === 'stopped') relSay(`The update to ${s.update.version} stopped: ${s.update.message}`);
       relRollbackBtn.disabled = !s.previous || s.running;
@@ -648,6 +662,7 @@ const S = {
         const up = await relSend('/api/admin/release/update', {});
         if (!(up.status === 409 && up.body.error === 'no-lines')) {
           relSay(!up.ok ? (up.body.message || up.body.error || `Could not update (HTTP ${up.status}).`)
+            : up.body.upToDate && up.body.state === 'eol' ? `Up to date. Release line ${up.body.line} has ended: ${up.body.version} stays. To go on, switch to another line: aura update --line ${up.body.successor || '<name>'}`
             : up.body.upToDate ? `Nothing newer in release line ${up.body.line}.${up.body.successor ? ` It has a successor: aura update --line ${up.body.successor}` : ''}`
               : `Building ${up.body.version} (job ${up.body.job}). AuraOS restarts on it when it is ready.`);
           if (!up.ok || up.body.upToDate) relBuildBtn.disabled = false;

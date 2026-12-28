@@ -334,8 +334,13 @@ export function chooseTarget(res, { choice, from = null, current = null, version
   if (row.error) refuse(row.error.code, row.error.message);
   if (!row.latest) refuse('no-release', `${choice} has no published version`);
   const line = row.type === 'default' ? res.rows.find((r) => r.line === row.originLine) : row;
-  if (line.state === 'eol') refuse('line-eol', `${line.line} has reached its end of life${line.successor ? `: its successor is ${line.successor}` : ''}`);
   const target = version ?? row.latest.version;
+  // An ended line (owner 2026-12-28): an installation already on it may go to its final version, the `latest` of its
+  // signed manifest, and to no other; nobody enters it.
+  if (line.state === 'eol' && (from !== line.line || target !== line.latest?.version)) {
+    const final = line.latest ? `its final version ${line.latest.version}` : 'no version';
+    refuse('line-eol', `${line.line} has reached its end of life: only an installation already on it may update, to ${final}${line.successor ? `. Its successor is ${line.successor}` : ''}`);
+  }
   if (!fits(line, target)) refuse('line-mismatch', `${target} does not belong to ${line.line} (${line.series})`);
   if (compareSemver(target, row.latest.version) > 0) refuse('not-announced', `${target} is not announced by ${choice} (its latest is ${row.latest.version})`);
   // @security-control inv.release-line-authentic (the target's consent)
@@ -536,6 +541,8 @@ export async function developerCheck({ dataRoot, workspace, url, to, fromPkg, fr
     // @security-control inv.release-line-authentic
     // Only the signed commit was checked: one on top of it may carry any tree under the same release.yaml.
     if (main.commit !== to) refuse('manifest-unsigned', `the head of main ${to.slice(0, 12)} is not signed: its manifest was signed for ${main.commit.slice(0, 12)}, and only that commit can be installed`);
+    const origin = res.rows.find((r) => r.line === main.originLine);
+    if (origin?.state === 'eol' && main.latest.version !== origin.latest?.version) refuse('line-eol', `${origin.line} has reached its end of life: its final version is ${origin.latest?.version}, and main recommends ${main.latest.version}`);
     let from = packageVersion(fromPkg);
     try { from = parseManifest(Buffer.from(fromManifest ?? ''), DEFAULT_LINE).latest?.version ?? from; } catch { /* a checkout from before the manifests, or on a line's branch: its package.json says it */ }
     const version = main.latest.version;

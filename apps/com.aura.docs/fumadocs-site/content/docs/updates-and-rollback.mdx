@@ -53,7 +53,10 @@ Signed releases come in **release lines**: `rc10`, `rc11` and so on. An installa
 | `tracking` | The newest line: release candidates and releases. At most one line has this state. |
 | `frozen` | A newer line exists. Only what is needed to finish this line. |
 | `maintenance` | Released; receives fixes. |
-| `eol` | End of life: no more updates, and `aura update` refuses it. The list names the successor. |
+| `eol` | Ended. An installation on this line can still update to its final version, the one the list shows as latest, and no further. New installations and switches into it are refused. |
+
+An installation on an ended line is never moved to another one by itself: at the final version `aura update` says that the
+line has ended and names the command to switch (`aura update --line <name>`).
 
 `main` is no line of its own: it recommends one published version and the line that version belongs to. A line's
 state and its latest version come from a signed file in the source. When that file is missing, unsigned, altered or

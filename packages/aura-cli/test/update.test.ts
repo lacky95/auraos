@@ -114,10 +114,12 @@ test('--list -o json | yaml: only the document on stdout, the same facts, null w
 });
 
 test('an end of life and nothing published are said', () => {
-  const v: LinesView = { ...VIEW, lines: [row({ state: 'eol', successor: 'rc11', installed: true, update: 'refused', latest: '0.1.0-alpha.release', qualification: 'release', reason: { code: 'line-eol', message: 'rc10 has reached its end of life' } }), row({ line: 'rc11', update: 'none' })] };
+  const v: LinesView = { ...VIEW, lines: [row({ state: 'eol', successor: 'rc11', installed: true, update: 'available', updateVersion: '0.1.0-alpha.release', latest: '0.1.0-alpha.release', qualification: 'release', reason: null }), row({ line: 'rc9', state: 'eol', update: 'refused', latest: '0.0.90', reason: { code: 'line-eol', message: 'rc9 has reached its end of life' } }), row({ line: 'rc11', update: 'none' })] };
   const t = renderLines(v, 'table');
   assert.match(t, /refused \(line-eol\)/);
-  assert.match(t, /no updates; continue with aura update --line rc11/);
+  assert.match(t, /^rc10 \* +release +eol +0\.1\.0-alpha\.release +release +0\.1\.0-alpha\.release available *$/m);
+  assert.match(t, /^rc10 has ended: 0\.1\.0-alpha\.release is its final version\. Continue with aura update --line rc11$/m);
+  assert.match(t, /^rc9 has ended: 0\.0\.90 is its final version\.$/m);
   assert.match(t, /^rc11 +release +tracking +none +none +nothing published *$/m);
 });
 
@@ -177,4 +179,17 @@ test('the tree: update is top-level with these options; apps keep theirs, and th
   assert.match(at('update')!.description(), /aura nexus app update/);
   assert.ok(at('nexus app update'));
   assert.equal(at('install')?.options.some((o) => o.long === '--line') ?? false, false);
+});
+
+test('an ended line: at its final version it says so and names the explicit switch; the update to it says that it is the last one', async () => {
+  let answer: unknown = { ok: true, upToDate: true, version: '0.1.0-alpha.release', line: 'rc10', state: 'eol', successor: 'rc11' };
+  await shell(() => [200, answer]);
+  const at = await run('update');
+  assert.equal(at.error, null);
+  assert.match(at.out, /Up to date: 0\.1\.0-alpha\.release\. Release line rc10 has ended\./);
+  assert.match(at.out, /aura update --line rc11/);
+  answer = { ok: true, upToDate: true, version: '0.1.0-alpha.release', line: 'rc10', state: 'eol', successor: null };
+  assert.match((await run('update')).out, /aura update --line <name> \(aura update --list shows them\)/);
+  answer = { ok: true, upToDate: false, job: 'J', version: '0.1.0-alpha.release', line: 'rc10', fromLine: 'rc10', state: 'eol', successor: 'rc11' };
+  assert.match((await run('update')).out, /Update: 0\.1\.0-alpha\.release is being built[\s\S]*rc10 has ended: 0\.1\.0-alpha\.release is its final version\. Continue with aura update --line rc11/);
 });

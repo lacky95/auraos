@@ -103,7 +103,7 @@ test('an update: one approval on version, commit and line; the build is bound to
   f.src.line('rc10', { latest: RC10_1 });
   const r = await postUpdate(ctx, f.deps, {});
   assert.equal(r.status, 202, await r.clone().text());
-  assert.deepEqual(await bodyOf(r), { ok: true, upToDate: false, job: JOB, version: RC10_1, line: 'rc10', fromLine: 'rc10' });
+  assert.deepEqual(await bodyOf(r), { ok: true, upToDate: false, job: JOB, version: RC10_1, line: 'rc10', fromLine: 'rc10', state: 'tracking', successor: null });
   await f.settled();
   assert.equal(updateState.run?.state, 'switching', String(updateState.run?.message));
   assert.equal(f.asked.length, 1, 'one approval');
@@ -185,9 +185,9 @@ test('after the approval: a build that is not the approved commit, local changes
   const cases: Array<[string, (f: Fake, b: any) => void, RegExp]> = [
     ['another commit', (f) => putRelease(f.data, NEW, RC10, f.src), /not the approved version and commit|not newer|already/],
     ['local changes', (f, b) => putRelease(f.data, NEW, b.ref.slice(1), f.src, { provenance: 'locally-modified' }), /local modifications/],
-    ['ended', (f, b) => {
+    ['ended before that version', (f, b) => {
       putRelease(f.data, NEW, b.ref.slice(1), f.src);
-      f.src.line('rc10', { latest: RC10_1, state: 'eol' });
+      f.src.line('rc10', { latest: RC10, state: 'eol' });
       FX.git(join(f.data, 'aura/release/mirror.git'), 'fetch', '-q', '--force', '--tags', f.src.dir, ...LF.LINES.SOURCE_REFSPECS);
     }, /end of life/],
     ['failed', () => { throw new Error('compile error'); }, /compile error/],
@@ -350,4 +350,34 @@ test('the source is read with the build\'s infrastructure inputs (list and updat
   f.deps.buildInfra = async () => { throw Object.assign(new Error('credential system:x can\'t be resolved'), { code: 'infra-credential-unresolved' }); };
   for (const r of [await getLines(ctx, f.deps), await postUpdate(ctx, f.deps, {})]) assert.deepEqual([r.status, (await bodyOf(r)).error], [409, 'infra-inputs']);
   assert.equal(read, 0, 'never a direct connection instead');
+});
+
+test('an ended line: from below to its final version, at it "up to date" with the state; the switch away is explicit, the way in refused, a broken manifest refuses', async () => {
+  const at = async (f: Fake, body = {}) => { const r = await postUpdate(ctx, f.deps, body); return { status: r.status, ...(await bodyOf(r)) }; };
+  const f = fake({ line: 'rc10' });
+  f.src.publish('rc10', RC10_1);
+  f.src.line('rc10', { latest: RC10_1, state: 'eol', successor: 'rc11' });
+  f.src.publish('rc11', RC11); f.src.line('rc11', { latest: RC11, switchFrom: ['rc10'] }); f.src.main(RC11);
+  f.src.publish('rc10', '0.1.0-alpha.rc.10.2');   // signed, newer, not announced
+  const up = await at(f);
+  assert.deepEqual([up.status, up.version, up.line, up.state, up.successor], [202, RC10_1, 'rc10', 'eol', 'rc11']);
+  assert.match(f.asked[0]!.details!.join('\n'), /Release line rc10 has ended: 0\.1\.0-alpha\.rc\.10\.1 is its final version/);
+  await f.settled();
+  assert.deepEqual(f.restarts.map((x) => [x.releaseId, x.line]), [[NEW, 'rc10']], String(updateState.run?.message));
+
+  const done = fake({ line: 'rc10', approve: false });
+  done.src.line('rc10', { latest: RC10, state: 'eol', successor: 'rc11' });
+  done.src.publish('rc11', RC11); done.src.line('rc11', { latest: RC11, switchFrom: ['rc10'] }); done.src.main(RC11);
+  assert.deepEqual(await at(done), { status: 200, ok: true, upToDate: true, line: 'rc10', version: RC10, state: 'eol', successor: 'rc11' });
+  assert.equal(done.asked.length, 0);
+  await at(done, { line: 'rc11' });
+  assert.match(done.asked[0]!.highRisk![0]!.item, /follow rc11 instead of rc10/);
+  LF.putManifest(done.src.dir, 'rc10', done.src.manifest('rc10', { latest: RC10, state: 'maintenance' }));
+  assert.deepEqual([(await at(done)).error, done.asked.length], ['manifest-unsigned', 1]);
+
+  const other = fake({ line: 'rc11' });
+  other.src.line('rc10', { latest: RC10, state: 'eol', switchFrom: ['rc11'] });
+  other.src.publish('rc11', RC11); other.src.line('rc11', { latest: RC11 }); other.src.main(RC11);
+  const into = await at(other, { line: 'rc10' });
+  assert.deepEqual([into.status, into.error, other.asked.length], [409, 'line-eol', 0]);
 });

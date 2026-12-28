@@ -93,6 +93,7 @@ export async function postUpdate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { 
     title: switching ? `Switch AuraOS to release line ${t.line} (${t.version})` : `Update AuraOS to ${t.version}`,
     details: [
       `${from ?? 'the running release'} → ${t.version} (${t.commit!.slice(0, 12)}), signed upstream ${t.qualification}, release line ${t.line}${t.state ? ` (${t.state})` : ''}`,
+      ...(t.state === 'eol' ? [`Release line ${t.line} has ended: ${t.version} is its final version.`] : []),
       ...(t.securityUpdate ? [`Signed security update${t.severity ? ` (${t.severity})` : ''}${t.advisories?.length ? `: ${t.advisories.join(', ')}` : ''}`] : []),
       'The release is built first; then AuraOS restarts on it. Changes are held until it is healthy, and a failure before that rolls back automatically, data and release line included.',
       ...(local ? ['Your system patches are applied to the new version.'] : []),
@@ -115,7 +116,7 @@ export async function postUpdate(ctx: RouteCtx, deps: ReleaseAdminDeps, body: { 
   if (!r.ok) return errorResponse(409, { error: 'build-refused', message: r.reason });
   updateState.run = { state: 'building', job: r.jobId, version: t.version, line: t.line, message: null };
   void follow(deps, actor, { ...t, commit: t.commit!, job: r.jobId, level });
-  return json({ ok: true, upToDate: false, job: r.jobId, version: t.version, line: t.line, fromLine: t.from }, 202);
+  return json({ ok: true, upToDate: false, job: r.jobId, version: t.version, line: t.line, fromLine: t.from, state: t.state, successor: t.successor }, 202);
 }
 
 /** Waits for the build, then switches; anything that stops it is said (status, audit, notification) and changes nothing. */

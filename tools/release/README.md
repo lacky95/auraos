@@ -81,8 +81,11 @@ serial: 1
 latest: <the same six fields>
 ```
 
-- `state`: `tracking` (at most one line), `frozen`, `maintenance` or `eol` (no install, no update). `successor` is another
+- `state`: `tracking` (at most one line), `frozen`, `maintenance` or `eol`. `successor` is another
   line or `null`; `switchFrom` lists the lines `aura update --line` may come from. `latest: null` = nothing published yet.
+- `eol`: the line has ended, and `latest` in its signed manifest is its **final version**. An installation already on the line
+  may update to exactly that version and no further; nobody installs from it or switches into it, and nobody is moved off it
+  by itself. Publish the final version first, then the manifest with `state: eol` that names it.
 - `latest` describes an earlier, already published commit, never the one that contains the file. It is a claim: it counts
   only when the signed release tag verifies and says the same. A qualification is `candidate` for `…rc.N[.M]` and `release`
   for `…release`. No qualification receipt exists in this repository that a verifier could check, so none is referenced.

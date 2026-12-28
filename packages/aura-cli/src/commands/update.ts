@@ -42,6 +42,10 @@ function latestText(l: LineView): string {
   return l.qualification === 'candidate' && l.latestRelease ? `${l.latest} (release: ${l.latestRelease})` : l.latest;
 }
 
+/** An ended line: its final version (`latest` of its signed manifest), and the way on, which is always the owner's explicit choice. */
+const endedText = (line: string, final: string | null, successor: string | null | undefined, installed = true): string =>
+  `${line} has ended${final ? `: ${final} is its final version` : ''}.${!installed ? '' : successor ? ` Continue with aura update --line ${successor}` : ' aura update --list shows the other lines, aura update --line <name> switches to one'}`;
+
 /** The table and the notes below it. */
 export function renderLines(v: LinesView, output: OutputFormat): string {
   if (output === 'json' || output === 'yaml') return renderDocument(v, output);
@@ -51,8 +55,8 @@ export function renderLines(v: LinesView, output: OutputFormat): string {
     ...(wide ? { ORIGIN: l.type === 'default' ? l.originLine ?? UNKNOWN : '-', SUCCESSOR: l.state === null ? UNKNOWN : l.successor ?? 'none', 'NOT ANNOUNCED': l.notAnnounced ?? '-' } : {}),
   }));
   const notes = v.lines.flatMap((l) => [
-    ...(l.reason ? [`${l.line}: ${l.reason.message}`] : []),
-    ...(l.type === 'release' && l.state === 'eol' ? [`${l.line} has reached its end of life: no updates${l.successor ? `; continue with aura update --line ${l.successor}` : ''}`]
+    ...(l.reason && !(l.type === 'release' && l.reason.code === 'line-eol') ? [`${l.line}: ${l.reason.message}`] : []),
+    ...(l.type === 'release' && l.state === 'eol' ? [endedText(l.line, l.latest, l.successor, l.installed)]
       : l.installed && l.successor ? [`${l.line} has a successor: ${l.successor} (aura update --line ${l.successor})`] : []),
   ]);
   const inst = v.installed;
@@ -85,12 +89,18 @@ async function run(o: { list?: boolean; line?: string; output?: string }): Promi
   const r = await api.post<UpdateAnswer>('/api/admin/release/update', o.line === undefined ? {} : { line: o.line });
   // The source moved between the approval and its use: the server asks again for what it is now; nothing was started.
   if (r.needsApproval) refuse('the release line changed after the approval: nothing was changed. Run the command again', EXIT.notApproved);
+  if (r.upToDate && r.state === 'eol') {
+    ok(`Up to date: ${r.version}. Release line ${r.line} has ended.`);
+    console.log(color.dim(`  ${r.successor ? `Its successor: aura update --line ${r.successor}` : 'Another line: aura update --line <name> (aura update --list shows them)'}`));
+    return;
+  }
   if (r.upToDate) {
     ok(`Nothing newer in release line ${r.line}: ${r.version} stays.`);
     if (r.successor) console.log(color.dim(`  ${r.line} has a successor: aura update --line ${r.successor}`));
     return;
   }
   ok(`${r.fromLine === r.line ? 'Update' : `Switch to release line ${r.line}`}: ${r.version} is being built (job ${r.job}). Then AuraOS restarts on it; a failure rolls back automatically.`);
+  if (r.state === 'eol') console.log(color.dim(`  ${endedText(r.line, r.version, r.successor)}`));
   console.log(color.dim(`  The running version keeps working until then; \`aura release status\` shows the progress and the result.`));
 }
 
