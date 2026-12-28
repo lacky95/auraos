@@ -8,9 +8,11 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, chmodSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import * as core from '@aura/core';
 import type { ApprovalClaim, ApprovalDecider, ApprovalRecord, ApprovalRequest, ApprovalResult, AuraMount } from '@aura/core';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
@@ -18,6 +20,9 @@ import { mountedSourcePath } from '../src/lib/appSource.ts';
 import {
   activatePrepared, appSourceStatus, startPreview, stopPreviews, cleanWorkspaces, mountAppVolume, setSourceMode, type AppSourceDeps, type ScopedApp,
 } from '../src/lib/appSource.ts';
+import { isSeriesError, preparedSeries, verifyPreparedTree } from '../src/lib/patchActivation.ts';
+// @ts-expect-error TS7016: a plain .mjs helper
+import { envFaults, plantPrograms, signHead, withGitShim } from '../../core/test/git-shim-helper.mjs';
 import { exchangeHelper } from '../../core/test/rename-exchange-helper.mjs';
 
 class MemoryStore {
@@ -640,4 +645,371 @@ test('Track P v1: no writable patch path of a built-in app — neither a patch r
   assert.equal(kernel.filter((m) => m.kind === 'work' || m.kind === 'patches').length, 0, 'nothing bound');
   assert.equal(existsSync(join(root, 'root', 'aura', 'workspaces', 'default', 'inst-system-com-aura-terminal')), false, 'no workspace dir');
   assert.equal(existsSync(join(root, 'root', 'aura', 'patches', 'inst-system-com-aura-terminal')), false, 'no patch repo');
+});
+
+test('checking a prepared tree gives git no secret of the shell: the tree and its git config are the author\'s', async () => {
+  const tree = mkdtempSync(join(tmpdir(), 'aura-prepared-'));
+  const g = (...args: string[]) => execFileSync('git', ['-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  writeFileSync(join(tree, 'a.js'), '1\n');
+  g('init', '-q', '-b', 'main'); g('add', '-A'); g('commit', '-qm', 'base');
+  const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: g('rev-parse', 'HEAD') }, patches: [] } as unknown as core.Series;
+  const { result, calls } = await withGitShim(() => verifyPreparedTree(tree, series, []));
+  assert.equal(result, null);
+  assert.deepEqual(envFaults(calls), []);
+  rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: before the approval, no program of the workspace\'s or the patch repository\'s git config runs in the shell', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const repo = join(root, 'root', core.patchRepoSubpath('inst-global-io-shop-app'));
+  const planted = [plantPrograms(ws), plantPrograms(repo)];
+  signHead(ws);
+  // Touched: git has to compare the content, which is what runs a clean filter.
+  put(join(ws, 'src', 'index.astro'), 'patched\n');
+  planted.forEach((p) => p.reset());
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  assert.deepEqual(planted.map((p) => p.ran()), [[], []]);
+  assert.deepEqual([asked.status, asked.body.error], [202, 'needs-approval'], JSON.stringify(asked.body));
+  // A revision that is not there: git would fetch it in a partial clone.
+  const missing = 'a'.repeat(40);
+  assert.equal((await read(await activatePrepared(req('POST', { workspace: 1, rev: missing }), 'io.shop.app', deps()))).status, 404);
+  assert.deepEqual(planted[1]!.ran(), []);
+  for (const saved of [rev, missing]) {
+    const r = await appSourceStatus(req('POST', { app: 'io.shop.app', saved }), 'com.aura.terminal', deps(), true);
+    assert.equal(r.status, saved === rev ? 200 : 422);
+  }
+  assert.deepEqual(planted[1]!.ran(), [], 'nor when a save is recorded');
+});
+
+test('activate: a change the workspace\'s own git state hides is found', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const g = (...args: string[]) => execFileSync('git', ['-C', ws, ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  g('update-index', '--assume-unchanged', 'src/index.astro');
+  put(join(ws, 'src', 'index.astro'), 'something else\n');
+  assert.equal(g('status', '--porcelain'), '', 'git status there shows nothing');
+  const r = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  assert.deepEqual([r.status, r.body.error], [422, 'tree-mismatch']);
+  assert.match(r.body.message, /src\/index\.astro/);
+});
+
+test('activate: the copy that is installed is checked, not only the workspace, which stays writable the whole time', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const appDir = join(scopes[1]!.appsDir, 'io.shop.app');
+  // The Terminal writes after the shell checked the workspace and before the install copies it.
+  const racing = (change: () => void): AppSourceDeps => {
+    const d = deps();
+    const late = Object.create(nexus) as core.NexusManager;
+    late.install = (opts) => { change(); return nexus.install(opts); };
+    return { ...d, nexus: late };
+  };
+  const changes: Array<[string, () => void, () => void]> = [
+    ['another content', () => put(join(ws, 'src', 'index.astro'), 'evil\n'), () => put(join(ws, 'src', 'index.astro'), 'patched\n')],
+    ['one more file', () => put(join(ws, 'src', 'more.astro'), 'evil\n'), () => rmSync(join(ws, 'src', 'more.astro'))],
+    ['a repository inside', () => put(join(ws, 'src', '.git', 'x.astro'), 'evil\n'), () => rmSync(join(ws, 'src', '.git'), { recursive: true })],
+    ['no repository', () => renameSync(join(ws, '.git'), `${ws}.git`), () => renameSync(`${ws}.git`, join(ws, '.git'))],
+  ];
+  for (const [name, change, undo] of changes) {
+    const r = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', racing(change)));
+    assert.deepEqual([r.status, r.body.error], [400, 'tree-mismatch'], `${name}: ${JSON.stringify(r.body)}`);
+    undo();
+  }
+  assert.equal(store.records.size, 0, 'the owner was never asked');
+
+  // The same after the approval.
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  assert.equal(asked.status, 202, JSON.stringify(asked.body));
+  await store.approve(asked.body.approvalId, DECIDER);
+  const header = { 'x-aura-approval': asked.body.approvalId as string };
+  const late = await read(await activatePrepared(req('POST', { workspace: 1, rev }, header), 'io.shop.app', racing(changes[0]![1])));
+  assert.deepEqual([late.status, late.body.error], [400, 'tree-mismatch']);
+  assert.equal(readFileSync(join(appDir, 'src', 'index.astro'), 'utf-8'), 'v1\n', 'nothing installed');
+  changes[0]![2]();
+  assert.equal((await activatePrepared(req('POST', { workspace: 1, rev }, header), 'io.shop.app', deps())).status, 200, 'the approval still fits the checked tree');
+});
+
+test('activate: the install\'s copy leaves tracked build output out; that is no change, any other missing file is', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'aura-copy-'));
+  const g = (...args: string[]) => execFileSync('git', ['-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  for (const f of ['a.js', 'b.js', 'dist/x.js', 'sub/dist/y.js']) put(join(tree, f), '1\n');
+  g('init', '-q', '-b', 'main'); g('add', '-A'); g('commit', '-qm', 'base');
+  const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: g('rev-parse', 'HEAD') }, patches: [] } as unknown as core.Series;
+  for (const d of ['dist', 'sub/dist']) rmSync(join(tree, d), { recursive: true });
+  assert.match(verifyPreparedTree(tree, series, []) ?? '', /dist\/x\.js/);
+  assert.equal(verifyPreparedTree(tree, series, [], true), null);
+  rmSync(join(tree, 'b.js'));
+  assert.match(verifyPreparedTree(tree, series, [], true) ?? '', /b\.js/);
+  rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: objects forged under the base\'s ids are found: the base commit is its content, not its name', () => {
+  for (const path of ['', 'apps/one']) {
+    const tree = mkdtempSync(join(tmpdir(), 'aura-forged-'));
+    const g = (args: string[], input?: string) => execFileSync('git', ['-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { ...(input !== undefined ? { input } : {}), stdio: ['pipe', 'pipe', 'pipe'] }).toString().trim();
+    const files = join(tree, path);
+    put(join(files, 'src', 'a.js'), 'good\n');
+    g(['init', '-q', '-b', 'main']); g(['add', '-A']); g(['commit', '-qm', 'upstream']);
+    const base = g(['rev-parse', 'HEAD']);
+    // The workspace of an app in a subdirectory holds only that directory.
+    const appTree = (rev: string) => g(['rev-parse', path ? `${rev}:${path}` : `${rev}^{tree}`]);
+    const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: base, ...(path ? { path } : {}) }, patches: [] } as unknown as core.Series;
+    const workspace = (of: string) => {
+      g(['checkout', '-q', '--detach', g(['commit-tree', of, '-m', 'workspace'])]);
+      g(['clean', '-qfdx']);
+    };
+    workspace(appTree(base));
+    assert.equal(verifyPreparedTree(tree, series, []), null, 'the honest tree');
+
+    // Other content, and a tree of the upstream commit replaced by one that names it. (Git hashes a commit and its top tree when it reads them, no tree below.)
+    const blob = g(['hash-object', '-w', '--stdin'], 'evil\n');
+    const evilSrc = g(['mktree'], `100644 blob ${blob}\ta.js\n`);
+    const evil = g(['mktree'], `040000 tree ${evilSrc}\tsrc\n`);
+    const entry = (mode: string, name: string, to: string) => Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(to, 'hex')]);
+    const id = g(['rev-parse', `${base}:${path ? 'apps' : 'src'}`]);
+    const body = path ? entry('40000', 'one', evil) : entry('100644', 'a.js', blob);
+    const file = join(tree, '.git', 'objects', id.slice(0, 2), id.slice(2));
+    rmSync(file);
+    writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`tree ${body.length}\0`), body])));
+    workspace(path ? evil : appTree(base));
+    put(join(tree, 'src', 'a.js'), 'evil\n');
+    g(['read-tree', 'HEAD']);
+    assert.equal(g(['status', '--porcelain']), '', 'git itself takes the forged tree');
+    assert.equal(appTree(base), g(['rev-parse', 'HEAD^{tree}']));
+    assert.match(verifyPreparedTree(tree, series, []) ?? 'accepted', /is not the series' base|could not be read/, path);
+    rmSync(tree, { recursive: true, force: true });
+  }
+});
+
+/** Activate workspace 1 at `rev`: the refusal, or what the owner saw and what was then installed. */
+async function activateFully(rev: string): Promise<{ refused: string } | { diff: string; lines: string[]; dir: string }> {
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  if (asked.status !== 202) { assert.deepEqual([asked.status, asked.body.error], [422, 'tree-mismatch'], JSON.stringify(asked.body)); return { refused: asked.body.message }; }
+  await store.approve(asked.body.approvalId, DECIDER);
+  const done = await read(await activatePrepared(req('POST', { workspace: 1, rev }, { 'x-aura-approval': asked.body.approvalId }), 'io.shop.app', deps()));
+  assert.equal(done.status, 200, JSON.stringify(done.body));
+  return { diff: asked.body.display.diff, lines: asked.body.display.details, dir: join(scopes[1]!.appsDir, 'io.shop.app') };
+}
+const amend = (ws: string) => execFileSync('git', ['-C', ws, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qa', '--amend', '--no-edit']);
+const BLOCK = 'a\nb\nc\nd\n';
+const FILLER = Array.from({ length: 12 }, (_, i) => `m${i}\n`).join('');
+/** An upstream file with the same block twice. */
+const twice = (first: string, second: string) => `${BLOCK}${first}x\n${BLOCK}${FILLER}${BLOCK}${second}x\n${BLOCK}`;
+function twiceUpstream(): void {
+  const up = join(root, 'upstream');
+  writeApp(up, { id: 'io.shop.app', originId: O1, name: 'Shop', version: '1.0.0' }, twice('', ''));
+  core.initRepo(up, 'release 1.0.0');
+}
+
+test('activate: a commit that is not exactly the approved patch is refused: another line break, another place, hidden by an attribute', async () => {
+  const index = (ws: string) => join(ws, 'src', 'index.astro');
+  const a = seriesWorkspace('default', 1, (d) => put(index(d), 'v1\n// total = a +evil()\n'));
+  put(index(a.ws), 'v1\n// total = a\nevil()\n'); amend(a.ws);
+  assert.match((await activateFully(a.rev) as { refused?: string }).refused ?? 'installed', /commit 1 of the prepared tree is not patches\/0001/);
+
+  const b = seriesWorkspace('default', 1, (d) => { put(join(d, '.gitattributes'), '*.astro -diff\n'); put(index(d), 'v1\nshown\n'); });
+  put(index(b.ws), 'v1\nevil\n'); amend(b.ws);
+  assert.match((await activateFully(b.rev) as { refused?: string }).refused ?? 'installed', /commit 1 of the prepared tree is not/);
+  assert.equal(store.records.size, 0, 'the owner was never asked');
+});
+
+test('activate: a hunk in another place than the approved one is refused, and the dialog names the line that changes, not the one a patch file claims', async () => {
+  twiceUpstream();
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), twice('NEW\n', '')));
+  put(join(ws, 'src', 'index.astro'), twice('', 'NEW\n')); amend(ws);
+  assert.match((await activateFully(rev) as { refused?: string }).refused ?? 'installed', /commit 1 of the prepared tree is not/);
+  assert.equal(store.records.size, 0);
+
+  // The patch file claims a line it does not mean: git finds the place by its context, and that is what is shown.
+  const honest = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), twice('NEW\n', '')));
+  const repo = join(root, 'root', core.patchRepoSubpath('inst-global-io-shop-app'));
+  const file = join(repo, 'patches', '0001-change-for-default.patch');
+  const text = readFileSync(file, 'utf-8');
+  assert.match(text, /^@@ -2,6 \+2,7 @@/m);
+  put(file, text.replace('@@ -2,6 +2,7 @@', '@@ -3,6 +3,7 @@'));
+  const list = join(repo, 'aura-patches.json');
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  put(list, readFileSync(list, 'utf-8').replace(sha(text), sha(readFileSync(file, 'utf-8')))); amend(repo);
+  const claimed = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD']).toString().trim();
+  assert.notEqual(claimed, honest.rev);
+  const r = await activateFully(claimed);
+  assert.ok('diff' in r, JSON.stringify(r));
+  assert.match(r.diff, /^@@ -2,6 \+2,7 @@/m);
+  assert.doesNotMatch(r.diff, /-3,6/);
+});
+
+test('activate: a file is compared as it is, not as .gitattributes has git see it', async () => {
+  const index = (ws: string) => join(ws, 'src', 'index.astro');
+  const attributed = (attributes: string, text: string | Buffer) => seriesWorkspace('default', 1, (d) => { put(join(d, '.gitattributes'), `*.astro ${attributes}\n`); writeFileSync(index(d), text); });
+  const utf16 = Buffer.from('v1\n\u6576\u696c\u2829\n', 'utf16le').swap16();   // an app reads the second line as `evil()`
+  const hidden: Array<[string, string | Buffer, (file: string) => void]> = [
+    ['ident', 'v1\n/* $Id$ */\n', (f) => put(f, 'v1\n/* $Id: */ evil(); /* $ */\n')],
+    ['text eol=lf', 'v1\nx\n', (f) => put(f, 'v1\r\nx\r\n')],
+    // The dialog would show the text, the app would get other bytes.
+    ['working-tree-encoding=UTF-16BE', utf16, (f) => writeFileSync(f, utf16)],
+  ];
+  for (const [attributes, text, change] of hidden) {
+    const { rev, ws } = attributed(attributes, text);
+    change(index(ws));
+    assert.match((await activateFully(rev) as { refused?: string }).refused ?? 'installed', /not in the series: src\/index\.astro/, attributes);
+  }
+  assert.equal(store.records.size, 0, 'the owner was never asked');
+  // What git itself writes for these attributes is no change.
+  for (const [attributes, text, want] of [['ident', 'v1\n/* $Id$ */\n', /^v1\n\/\* \$Id: [0-9a-f]{40} \$ \*\/\n$/], ['text eol=crlf', 'v1\nx\n', /^v1\r\nx\r\n$/]] as const) {
+    const { rev, ws } = attributed(attributes, text);
+    rmSync(index(ws)); execFileSync('git', ['-C', ws, 'checkout', '-q', '--', '.']);
+    const r = await activateFully(rev);
+    assert.ok('dir' in r, `${attributes}: ${JSON.stringify(r)}`);
+    assert.match(readFileSync(index(r.dir), 'utf-8'), want);
+  }
+});
+
+test('activate: modes, links, missing, extra and special files are changes, and a file of another kind never is the same', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => {
+    put(join(d, 'src', 'index.astro'), 'patched\n');
+    put(join(d, 'run.sh'), 'echo\n'); chmodSync(join(d, 'run.sh'), 0o755);
+    symlinkSync('run.sh', join(d, 'link'));
+  });
+  const at = (f: string) => join(ws, f);
+  const back = (f: string) => { rmSync(at(f), { recursive: true, force: true }); execFileSync('git', ['-C', ws, 'checkout', '-q', '--', '.']); };
+  const cases: Array<[string, () => void, string]> = [
+    ['executable now', () => chmodSync(at('src/index.astro'), 0o755), 'src/index.astro'],
+    ['no longer executable', () => chmodSync(at('run.sh'), 0o644), 'run.sh'],
+    ['setuid', () => chmodSync(at('run.sh'), 0o4755), 'run.sh'],
+    ['link elsewhere', () => { rmSync(at('link')); symlinkSync('/etc/passwd', at('link')); }, 'link'],
+    ['a file for the link', () => { rmSync(at('link')); put(at('link'), 'run.sh'); }, 'link'],
+    ['a link for the file', () => { rmSync(at('run.sh')); symlinkSync('echo\n', at('run.sh')); }, 'run.sh'],
+    ['a directory for the file', () => { rmSync(at('run.sh')); put(at('run.sh/x'), 'x'); }, 'run.sh'],
+    ['missing', () => rmSync(at('run.sh')), 'run.sh'],
+    ['extra', () => put(at('src/more.astro'), 'x'), 'src/more.astro'],
+    ['a fifo', () => execFileSync('mkfifo', [at('src/more.astro')]), 'src/more.astro'],
+  ];
+  for (const [name, change, file] of cases) {
+    change();
+    const r = await activateFully(rev);
+    assert.ok('refused' in r && r.refused.includes(file), `${name}: ${JSON.stringify(r)}`);
+    back(file);
+  }
+  const r = await activateFully(rev);
+  assert.ok('dir' in r, JSON.stringify(r));
+  assert.equal(statSync(join(r.dir, 'run.sh')).mode & 0o7777, 0o755);
+});
+
+test('activate: a binary change and a rename activate, and the dialog says when it does not show the content', async () => {
+  const { rev } = seriesWorkspace('default', 1, (d) => {
+    writeFileSync(join(d, 'src', 'x.bin'), Buffer.from([0, 1, 2, 3, 0, 255, 7]));
+    renameSync(join(d, 'src', 'index.astro'), join(d, 'src', 'renamed.astro'));
+  });
+  const r = await activateFully(rev);
+  assert.ok('dir' in r, JSON.stringify(r));
+  assert.deepEqual([...readFileSync(join(r.dir, 'src', 'x.bin'))], [0, 1, 2, 3, 0, 255, 7]);
+  assert.deepEqual([existsSync(join(r.dir, 'src', 'index.astro')), existsSync(join(r.dir, 'src', 'renamed.astro'))], [false, true]);
+  assert.match(r.lines.join('\n'), /binary, its content is not shown: .*b\/src\/x\.bin/);
+  assert.match(r.diff, /^Binary files .*src\/x\.bin differ$/m);
+  assert.match(r.diff, /^rename to src\/renamed\.astro$/m);
+
+  // Text its attributes call binary is shown as the text it is.
+  const text = seriesWorkspace('default', 1, (d) => { put(join(d, '.gitattributes'), '*.astro binary\n'); put(join(d, 'src', 'index.astro'), 'v1\nshown\n'); });
+  const t = await activateFully(text.rev);
+  assert.ok('diff' in t, JSON.stringify(t));
+  assert.match(t.diff, /^\+shown$/m);
+  assert.doesNotMatch(t.lines.join('\n'), /its content is not shown/);
+});
+
+test('activate: a submodule is never looked into: empty is fine, files in it are refused', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'aura-sub-'));
+  const g = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  g(tree, 'init', '-q', '-b', 'main');
+  writeFileSync(join(tree, 'a.js'), '1\n');
+  g(tree, 'add', '-A');
+  const sub = join(tree, 'vendor');
+  mkdirSync(sub);
+  g(sub, 'init', '-q'); writeFileSync(join(sub, 'x'), 'x\n'); g(sub, 'add', '-A'); g(sub, 'commit', '-qm', 'x');
+  g(tree, 'update-index', '--add', '--cacheinfo', `160000,${g(sub, 'rev-parse', 'HEAD')},vendor`);
+  g(tree, 'commit', '-qm', 'base');
+  const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: g(tree, 'rev-parse', 'HEAD') }, patches: [] } as unknown as core.Series;
+  const evil = plantPrograms(sub);
+  writeFileSync(join(sub, 'x'), 'y\n');
+  evil.reset();
+  assert.match(verifyPreparedTree(tree, series, []) ?? '', /files in the submodule vendor/);
+  assert.deepEqual(evil.ran(), []);
+  rmSync(sub, { recursive: true });
+  mkdirSync(sub);
+  assert.equal(verifyPreparedTree(tree, series, []), null);
+  rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: the install\'s copy keeps the owner of the workspace, but only root reaches it, from its check to the switch', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const planted = plantPrograms(ws);
+  // As real root the volume is another user's; else it is this user's and the shell only believes it is root.
+  if (process.getuid?.() === 0) execFileSync('sh', ['-c', 'chmod 755 "$1" && chown -R 4321:4321 "$1/root/aura"', 'sh', root]);
+  const { uid } = statSync(ws);
+  // What `rsync -a` does with the install's arguments: tar keeps owner and modes as well.
+  const bin = mkdtempSync(join(tmpdir(), 'aura-rsync-'));
+  writeFileSync(join(bin, 'rsync'), `#!/bin/sh
+shift
+x=
+while [ $# -gt 2 ]; do x="$x $1"; shift; done
+tar -C "$1" $x -cf - . | tar -C "$2" -xpf -
+`, { mode: 0o755 });
+  const checked: Array<{ uid: number; reach: number; result: string | null; calls: Array<Record<string, string>> }> = [];
+  const d = deps();
+  const late = Object.create(nexus) as core.NexusManager;
+  late.install = (opts) => nexus.install({ ...opts, checkPrepared: (dir) => {
+    const { getuid } = process;
+    const { PATH } = process.env;
+    const log = join(bin, 'calls');
+    writeFileSync(log, '', { mode: 0o666 });
+    execFileSync('chmod', ['755', bin]);
+    execFileSync('chmod', ['666', log]);
+    const real = execFileSync('sh', ['-c', 'command -v git']).toString().trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$(id -u) $HOME" >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${PATH}`;
+    process.getuid = () => 0;
+    try {
+      const result = opts.checkPrepared!(dir);
+      checked.push({ uid: statSync(join(dir, 'src', 'index.astro')).uid, reach: statSync(dirname(dir)).mode & 0o777, result, calls: readFileSync(log, 'utf-8').trim().split('\n').map((l) => ({ uid: l.split(' ')[0]!, home: l.split(' ')[1]! })) });
+      return result;
+    } finally { process.getuid = getuid; process.env.PATH = PATH; rmSync(join(bin, 'git')); }
+  } });
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  planted.reset();
+  try {
+    // A build runs between the check and the switch, in the same place.
+    (nexus as unknown as { prepare: unknown }).prepare = async (_: string, dir: string) => {
+      assert.equal(statSync(dirname(dir)).mode & 0o777, 0o700);
+      return { ok: true, output: '', provisioned: false, built: false };
+    };
+    const run = (headers = {}) => activatePrepared(req('POST', { workspace: 1, rev }, headers), 'io.shop.app', { ...d, nexus: late });
+    const asked = await read(await run());
+    assert.equal(asked.status, 202, JSON.stringify(asked.body));
+    await store.approve(asked.body.approvalId, DECIDER);
+    assert.equal((await run({ 'x-aura-approval': asked.body.approvalId })).status, 200);
+  } finally { process.env.PATH = PATH; }
+  assert.equal(checked.length, 2);
+  for (const c of checked) {
+    assert.deepEqual([c.uid, c.reach, c.result], [uid, 0o700, null]);
+    assert.ok(c.calls.length > 8);
+    assert.deepEqual(c.calls.filter((x) => x.uid !== String(process.getuid?.()) || x.home === '/nonexistent'), [], 'git as the shell: the owner cannot get in');
+  }
+  assert.deepEqual(planted.ran(), []);
+  assert.equal(readFileSync(join(scopes[1]!.appsDir, 'io.shop.app', 'src', 'index.astro'), 'utf-8'), 'patched\n');
+});
+
+test('activate: a shell running as root starts every git call as the owner of the workspace and of the patch repository', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  // Not root here: the shell only believes it is. The switch to the trees' owner (this user) is then allowed.
+  // As real root: the trees get another owner.
+  if (process.getuid?.() === 0) execFileSync('sh', ['-c', 'chmod 755 "$1" && chown -R 4321:4321 "$1/root/aura"', 'sh', root]);
+  const { getuid } = process;
+  process.getuid = () => 0;
+  try {
+    const { result, calls } = await withGitShim(() => preparedSeries({
+      dataDir: join(root, 'root'), installationId: 'inst-global-io-shop-app', rev, appId: 'io.shop.app', scope: 'global', tree: ws,
+    }));
+    assert.ok(!isSeriesError(result), JSON.stringify(result));
+    assert.ok(calls.length > 8, String(calls.length));
+    // authorGitOptions sets these with the uid, and only then.
+    assert.deepEqual(calls.filter((c: Record<string, string>) => c.HOME !== '/nonexistent' || c.GIT_CONFIG_GLOBAL !== '/dev/null'), []);
+  } finally { process.getuid = getuid; }
 });

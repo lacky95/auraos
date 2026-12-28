@@ -16,6 +16,9 @@ None: a patch repository belongs to its engine (app: the installation's patch re
 
 - The digest covers target, base, each patch's bytes and enabled flag, in order; nothing else (`phase7-patches.test.mjs`).
 - Refused content (escapes, git internals, submodules, the series itself, oversized, the system trust anchor) never reaches a tree: validated on save and before every apply (`phase7-patches.test.mjs`, `release-series.test.mjs`).
+- The shell reads a repository a Terminal can write (a workspace, a patch repo) only through `withGitView` (`gitEnv.ts`): as its owner and without its own git config, which can start programs (`patch-series.test.mjs`, shell `app-source.test.ts`).
+- Any other app or author tree is read through `withAuthorGit` (`gitEnv.ts`), whoever owns it: git runs as the owner on a view of the repository (index, `info/exclude` and value settings as copies; origin, branch, commit and refs as data), so nothing the tree names starts in the shell's container, which has mounts and a network the owner's own sessions do not. What it answers is what git says, but for files a clean filter changes (`app-source.test.mjs`). An address from a manifest, a release or a repository goes through `assertGitUrl` before git gets it.
+- An activation installs what the dialog shows: each commit must have the tree its patch makes (never patch-id), the files are compared byte by byte (never `git status`, which looks through `.gitattributes`), only with objects git hashed itself, and on the copy that is installed, which only root can reach (`checkPreparedTree`, shell `patchActivation.ts`; shell `app-source.test.ts`).
 - The builder and the kernel compute the same digest (`release-series.test.mjs`).
 
 ## Tests

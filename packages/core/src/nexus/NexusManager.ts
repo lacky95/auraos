@@ -12,9 +12,9 @@
  */
 import type { InstanceUpdater } from '../app-manager/maintenance.js';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { layout as releaseLayout } from '../release/paths.js';
-import { join, resolve as resolvePath } from 'node:path';
+import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { OsEventBus as OsEventBusSingleton } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopeId } from '../scopes/types.js';
@@ -510,10 +510,18 @@ export class NexusManager {
     patch?: PatchBinding;
     /** `app.patch.activate`: the series facts the install record keeps (D68 reproducibility). */
     patched?: { patches: number };
+    /**
+     * `app.patch.activate`: whether the prepared tree is what its series says (null, or why not). Asked of the
+     * copy that is approved and installed: the workspace stays writable to its Terminal the whole time.
+     */
+    checkPrepared?: (dir: string) => string | null;
   }): AsyncGenerator<NexusProgressEvent, InstallRecord, { approve: boolean } | void> {
     let targetScope: 'global' | 'user' = opts.scope ?? 'global';
     const stagingDir  = join(this.rootDataDir, 'nexus', 'staging', `pending-${Date.now()}`);
     mkdirSync(stagingDir, { recursive: true });
+    // What is checked and approved here is what gets installed, and the copy keeps its owner's uid: only root gets in.
+    // (A build runs in its own container, which has the one tree mounted.)
+    chmodSync(dirname(stagingDir), 0o700);
 
     // Track this install so the UI can show/persist an "installing…" state.
     // Keyed by both the raw ref and (once known) the app id so a browse card
@@ -536,6 +544,13 @@ export class NexusManager {
       // A prepared tree comes from a patch workspace, which is a git work
       // tree: its history is the patch repo's, not the release's, and a
       // `.git` would make the installed app a dev checkout.
+      const mismatch = opts.checkPrepared?.(stagingDir);
+      if (mismatch) {
+        throw new InstallRefusedError({
+          error: 'tree-mismatch', message: `${mismatch}. Nothing was installed.`, category: 'invalid-request',
+          hint: 'The workspace changed while it was read, or its files are not its commits: commit or remove the changes, save the patch, then activate again.',
+        });
+      }
       if (opts.action === 'app.patch.activate') rmSync(join(stagingDir, '.git'), { recursive: true, force: true });
       yield { type: 'fetch.done', stagingDir };
 
@@ -1188,22 +1203,22 @@ function splitOnLastColon(addr: string): [string, string] {
 
 /**
  * A digest of a staged tree, for a source that has none of its own (a local
- * path): every file's path and bytes, in a fixed order, `.git` and
- * `node_modules` left out. Approving one tree does not approve another.
+ * path): every file's path, bytes and executable bit and every link's target,
+ * in a fixed order, its own `.git` and every `node_modules` left out. Approving one tree does not approve another.
  */
 export function treeDigest(dir: string): string {
   const h = createHash('sha256');
   const walk = (rel: string): void => {
     const entries = readdirSync(join(dir, rel), { withFileTypes: true })
-      .filter((e) => e.name !== '.git' && e.name !== 'node_modules')
+      .filter((e) => (rel !== '' || e.name !== '.git') && e.name !== 'node_modules')
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const e of entries) {
       const path = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) walk(path);
       else if (e.isFile()) {
         const bytes = readFileSync(join(dir, path));
-        h.update(`${path}\0${bytes.length}\0`).update(bytes);
-      } else if (e.isSymbolicLink()) h.update(`${path}\0link\0`);
+        h.update(`${path}\0${bytes.length}\0${statSync(join(dir, path)).mode & 0o111 ? 'x\0' : ''}`).update(bytes);
+      } else if (e.isSymbolicLink()) h.update(`${path}\0link\0${readlinkSync(join(dir, path))}\0`);
     }
   };
   walk('');

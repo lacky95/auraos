@@ -30,13 +30,14 @@
  * apply: that is a result (`applySeries` names the patch).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { MOUNT_ROOT_PATH, PATCHES_DIR_NAME, WORK_DIR_NAME } from '../app-manager/contracts.js';
 import { amApply } from './apply.js';
 import { seriesDigest, sha256Hex } from './digest.js';
+import { authorGitOptions, gitEnv } from './gitEnv.js';
 import { formatSeriesText, LEGACY_SERIES_FILE, normalizeSeriesDoc, PATCHES_DIR, SERIES_FILE } from './seriesFile.js';
 
 export { LEGACY_SERIES_FILE, PATCHES_DIR, SERIES_FILE };
@@ -53,8 +54,12 @@ function withoutUserinfo(text: string): string {
 
 export class SeriesError extends Error {}
 
-// Nobody can answer a credential prompt here.
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
+/** Git in a patch repository or workspace: its config is the author's (gitEnv), the caller's git identity and signing kept. */
+const localEnv = (): NodeJS.ProcessEnv => gitEnv([
+  'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'SSH_AUTH_SOCK', 'GNUPGHOME', 'GPG_TTY',
+]);
+// Clone and fetch of a base: with the caller's credentials, which may be in any variable. Nobody can answer a prompt here.
+const NETWORK_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 
 /**
  * Tests only: a local root for patch repos (`<root>/<installationId>`)
@@ -90,8 +95,12 @@ export function safeDirectoryArgs(dir: string): string[] {
 }
 
 function git(cwd: string, args: string[], opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): string {
+  const { uid, gid, env: asOwner } = authorGitOptions(cwd);
+  const env = opts.env ?? localEnv();
   return execFileSync('git', [...safeDirectoryArgs(cwd), '-C', cwd, ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 60_000, env: opts.env ?? GIT_ENV, maxBuffer: 64 * 1024 * 1024,
+    // The root shell in someone else's tree: as that user, never as root.
+    ...(uid !== undefined ? { uid, gid, env: { ...env, ...asOwner } } : { env }),
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 60_000, maxBuffer: 64 * 1024 * 1024,
   }).toString();
 }
 
@@ -124,12 +133,12 @@ export function parseSeries(text: string): Series {
 /** The series file text: always v2, written as JSON (which is YAML): seriesFile.ts. */
 export const formatSeries = (s: Series): string => formatSeriesText(s);
 
-/** The series in a patch repo, at `rev` (a commit) or in the work tree. null: no series yet. */
-export function readSeries(repoDir: string, rev?: string): Series | null {
+/** The series in a patch repo, at `rev` (a commit; `gitDir`: read in a view of the repo, withGitView) or in the work tree. null: no series yet. */
+export function readSeries(repoDir: string, rev?: string, gitDir?: string): Series | null {
   // aura-patches.json (7b on); before the one-time migration, the old aura-patches.yaml (full YAML parser).
   for (const name of [SERIES_FILE, LEGACY_SERIES_FILE]) {
     if (rev) {
-      const text = tryGitRaw(repoDir, ['show', `${rev}:${name}`]);
+      const text = tryGitRaw(repoDir, ['show', `${rev}:${name}`], gitDir);
       if (text !== null) return parseSeries(text);
       continue;
     }
@@ -139,8 +148,8 @@ export function readSeries(repoDir: string, rev?: string): Series | null {
   return null;
 }
 
-function tryGitRaw(cwd: string, args: string[]): string | null {
-  try { return git(cwd, args); } catch { return null; }
+function tryGitRaw(cwd: string, args: string[], gitDir?: string): string | null {
+  try { return git(cwd, args, gitDir ? { env: { ...localEnv(), GIT_DIR: gitDir } } : {}); } catch { return null; }
 }
 
 export type LoadedPatch = SeriesPatch & { content: string; sha256: string; enabled: boolean };
@@ -150,9 +159,9 @@ export type LoadedPatch = SeriesPatch & { content: string; sha256: string; enabl
  * tree), each with its sha256. A recorded sha256 that does not match the file
  * is refused: the series was changed outside `saveSeries`.
  */
-export function readPatches(repoDir: string, series: Series, rev?: string): LoadedPatch[] {
+export function readPatches(repoDir: string, series: Series, rev?: string, gitDir?: string): LoadedPatch[] {
   return series.patches.map((p) => {
-    const content = rev ? tryGitRaw(repoDir, ['show', `${rev}:${p.file}`]) : readFileOr(join(repoDir, p.file));
+    const content = rev ? tryGitRaw(repoDir, ['show', `${rev}:${p.file}`], gitDir) : readFileOr(join(repoDir, p.file));
     if (content === null) throw new SeriesError(`${p.file} is listed in ${SERIES_FILE} but missing${rev ? ` at ${rev.slice(0, 12)}` : ''}`);
     const sha256 = sha256Hex(content);
     if (p.sha256 && p.sha256 !== sha256) throw new SeriesError(`${p.file} does not match its sha256 in ${SERIES_FILE}`);
@@ -160,11 +169,11 @@ export function readPatches(repoDir: string, series: Series, rev?: string): Load
   });
 }
 
-/** A series at `rev` with its patches and digest: what an activation of `rev` binds. */
-export function loadSeries(repoDir: string, rev: string): { series: Series; patches: LoadedPatch[]; digest: string } | null {
-  const series = readSeries(repoDir, rev);
+/** A series at `rev` with its patches and digest: what an activation of `rev` binds. `gitDir`: read in a view of the repo (withGitView). */
+export function loadSeries(repoDir: string, rev: string, gitDir?: string): { series: Series; patches: LoadedPatch[]; digest: string } | null {
+  const series = readSeries(repoDir, rev, gitDir);
   if (!series) return null;
-  const patches = readPatches(repoDir, series, rev);
+  const patches = readPatches(repoDir, series, rev, gitDir);
   return { series, patches, digest: seriesDigest({ target: series.target, base: series.base, patches }) };
 }
 
@@ -224,7 +233,7 @@ export function baseCommitIn(repoDir: string, base: SeriesBase): string {
   const tree = tryGit(repoDir, ['rev-parse', '-q', '--verify', `${commit}:${base.path}`]);
   if (!tree) throw new SeriesError(`${base.path} does not exist at ${commit.slice(0, 12)}`);
   const fixed = {
-    ...GIT_ENV,
+    ...localEnv(),
     GIT_AUTHOR_NAME: 'Aura', GIT_AUTHOR_EMAIL: 'aura@aura.local', GIT_AUTHOR_DATE: '1970-01-01T00:00:00Z',
     GIT_COMMITTER_NAME: 'Aura', GIT_COMMITTER_EMAIL: 'aura@aura.local', GIT_COMMITTER_DATE: '1970-01-01T00:00:00Z',
   };
@@ -241,13 +250,13 @@ export function checkoutBase(dir: string, base: SeriesBase, opts: { timeout?: nu
   mkdirSync(dir, { recursive: true });
   try {
     execFileSync('git', ['clone', '-q', '--no-checkout', base.repository, dir],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 600_000, env: GIT_ENV });
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: opts.timeout ?? 600_000, env: NETWORK_ENV });
   } catch (err) {
     throw new SeriesError(`could not clone ${withoutUserinfo(base.repository)}: ${withoutUserinfo(gitError(err))}`);
   }
   // A commit that is on no branch (e.g. only tagged) may need its own fetch.
   if (!tryGit(dir, ['rev-parse', '-q', '--verify', `${base.commit}^{commit}`])) {
-    try { git(dir, ['fetch', '-q', 'origin', base.commit], { timeout: opts.timeout ?? 600_000 }); } catch { /* reported below */ }
+    try { git(dir, ['fetch', '-q', 'origin', base.commit], { timeout: opts.timeout ?? 600_000, env: NETWORK_ENV }); } catch { /* reported below */ }
   }
   const commit = baseCommitIn(dir, base);
   git(dir, ['checkout', '-q', '--detach', commit]);
@@ -261,12 +270,18 @@ export interface ExportedPatch { file: string; subject: string; content: string;
 /**
  * The commits `baseCommit..HEAD` of `workTree` as patch files, in order
  * (`git format-patch`, without the commit hash or version signature so the
- * same change gives the same file).
+ * same change gives the same file). `gitDir`: read them through this git dir
+ * (withGitView) instead of the tree's own.
  */
-export function exportPatches(workTree: string, baseCommit: string): ExportedPatch[] {
+export function exportPatches(workTree: string, baseCommit: string, gitDir?: string): ExportedPatch[] {
+  // From a file the author can write: never an option.
+  if (!/^[0-9a-f]{40,64}$/.test(baseCommit)) throw new SeriesError(`not a base commit: ${baseCommit}`);
   const out = mkdtempSync(join(tmpdir(), 'aura-patches-'));
   try {
-    git(workTree, ['format-patch', '-q', '--zero-commit', '--no-signature', '--no-numbered', '-o', out, `${baseCommit}..HEAD`]);
+    const { uid, gid } = authorGitOptions(workTree);
+    if (uid !== undefined) chownSync(out, uid, gid!);
+    git(workTree, ['format-patch', '-q', '--zero-commit', '--no-signature', '--no-numbered', '-o', out, `${baseCommit}..HEAD`],
+      gitDir ? { env: { ...localEnv(), GIT_DIR: gitDir, GIT_WORK_TREE: workTree } } : {});
     return readdirSync(out).filter((f) => f.endsWith('.patch')).sort().map((f) => {
       const content = readFileSync(join(out, f), 'utf-8');
       return { file: `${PATCHES_DIR}/${f}`, subject: subjectOf(content) ?? f, content };
@@ -342,7 +357,7 @@ export function applySeries(
   // Disabled patches stay in the series but are not applied; the rest are validated first.
   const active = patches.map((p, index) => ({ p, index })).filter(({ p }) => p.enabled !== false);
   assertPatchesValid(opts.target ?? { kind: 'app', appId: '' }, active.map(({ p }) => p));
-  return amApply(workTree, patches, { keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: GIT_ENV });
+  return amApply(workTree, patches, { keepConflict: opts.keepConflict, gitArgs: safeDirectoryArgs(workTree), env: localEnv() });
 }
 
 /**

@@ -2,6 +2,7 @@
 export * from './types.js';
 export * from './seriesFile.js';
 export * from './series.js';
+export * from './gitEnv.js';
 export * from './apply.js';
 export * from './digest.js';
 export * from './validate.js';

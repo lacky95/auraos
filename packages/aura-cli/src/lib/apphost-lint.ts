@@ -486,7 +486,10 @@ export function lintReleaseBuild(manifestFile: string, text: string, parsed: App
  * `aura dev publish` and `nexus app publish` refuse them; this says so first.
  */
 export function lintTrackedRuntimeData(appDir: string, appId: string): Finding[] {
-  return trackedRuntimeData(appDir, appId).map((f) => ({
+  let tracked: ReturnType<typeof trackedRuntimeData>;
+  try { tracked = trackedRuntimeData(appDir, appId); }
+  catch (err) { return [{ file: join(appDir, '.git'), line: 1, severity: 'warn', rule: 'runtime-data', message: (err as Error).message }]; }
+  return tracked.map((f) => ({
     file: join(appDir, f.file), line: 1, severity: 'warn' as const, rule: 'runtime-data' as const,
     message: `tracked by git but runtime data or a secret (${f.reason}): publishing refuses it — git rm --cached it and add `
       + `the runtime-data lines to .gitignore (${runtimeDataIgnoreLines(appId).slice(0, 3).join(' ')} …)`,

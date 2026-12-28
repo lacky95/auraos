@@ -267,9 +267,10 @@ test('manifest-edit: removing shell.overlays removes the drawn overlays of every
   };
   const mgr = {
     registry: { getScopeId: () => 'user', getAppDir: (id: string) => join(root, id) },
-    getDataDir: () => join(root, 'data'), reloadManifest: () => {}, getInstancesByApp: () => [],
+    getDataDir: () => join(root, 'data'), reloadManifest: () => { if (reloadFails) throw new Error('no reload'); }, getInstancesByApp: () => [],
     effectiveManifest: () => undefined, permissions: { hasPermission: () => true },
   };
+  let reloadFails = false;
   const svc = startOverlayService({ bus: OsEventBus as never, contract: liveOverlayContract });
   try {
     const draw = (appId: string, n: number) => svc.create({ appId, instanceId: `${appId}-${n}`, userId: 'u' },
@@ -278,16 +279,19 @@ test('manifest-edit: removing shell.overlays removes the drawn overlays of every
     const other = draw('com.other.app', 1);
     const shown = () => svc.listForViewer({ userId: 'u', role: 'owner' }).map((o) => o.id).sort();
     await withGlobals({ [MANAGER]: mgr, [AUTH_SERVICES]: auth }, async () => {
-      const remove = async (permission: string) => {
-        const res = await manifestEditRoute({ request: post('http://x/api/admin/manifest-edit', { appId: 'com.acme.tour', action: 'remove-permission', permission }, { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }) } as never) as Response;
+      const remove = async (permission: string, appId = 'com.acme.tour') => {
+        const res = await manifestEditRoute({ request: post('http://x/api/admin/manifest-edit', { appId, action: 'remove-permission', permission }, { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }) } as never) as Response;
         const body = await res.json() as Record<string, unknown>;
-        assert.deepEqual([res.status, body['changed'], body['reloaded']], [200, true, true], JSON.stringify(body));
+        assert.deepEqual([res.status, body['changed'], body['reloaded']], [200, true, !reloadFails], JSON.stringify(body));
       };
       await remove('shell.flight');
       assert.deepEqual(shown(), [...mine, other].sort(), 'another permission leaves them');
       await remove('shell.overlays');
       assert.deepEqual(shown(), [other]);
       assert.equal(svc.get({ appId: 'com.acme.tour', instanceId: 'com.acme.tour-2' }, mine[1]!).removedReason, 'permission-revoked');
+      reloadFails = true;
+      await remove('shell.overlays', 'com.other.app');
+      assert.deepEqual(shown(), [], 'also when the reload fails');
     });
   } finally { svc.dispose(); }
 });

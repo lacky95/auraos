@@ -26,6 +26,8 @@ export async function fetchLocal(sourcePath: string, stagingDir: string): Promis
   } catch {
     cpSync(abs, stagingDir, {
       recursive: true,
+      // As rsync does: else a link comes out absolute, into the source.
+      verbatimSymlinks: true,
       // Whole path segments only: `\.astro$` alone also dropped every
       // `*.astro` source file when rsync is missing.
       filter: (src) => !/(^|\/)(node_modules|\.next|dist|\.astro|\.turbo|\.cache)$/.test(src),

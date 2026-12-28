@@ -475,7 +475,8 @@ function savedSeries(dataDir: string, installationId: string, rev: unknown, appI
   { rev: string; seriesDigest: string; base: string; patches: number } | { error: string; message: string } {
   if (typeof rev !== 'string' || !/^[0-9a-f]{40,64}$/.test(rev)) return { error: 'invalid-revision', message: 'saved: a full revision hash' };
   try {
-    const loaded = core.loadSeries(join(dataDir, core.patchRepoSubpath(installationId)), rev);
+    const repo = join(dataDir, core.patchRepoSubpath(installationId));
+    const loaded = core.withGitView(repo, (view) => core.loadSeries(repo, rev, view));
     if (!loaded) return { error: 'invalid-revision', message: `no series at ${rev.slice(0, 12)}` };
     if (core.seriesAppId(loaded.series) !== appId) return { error: 'invalid-series', message: `the series patches ${core.seriesAppId(loaded.series) ?? 'the system'}` };
     core.assertPatchesValid({ kind: 'app', appId }, loaded.patches.filter((p) => p.enabled));
@@ -539,7 +540,7 @@ export async function activatePrepared(request: Request, appId: string | undefin
   });
   const answer = await runInstall(deps.nexus.install({
     ref: tree, scope, action: 'app.patch.activate', approval: gate.approval, ...(identity ? { identity } : {}),
-    ...(series ? { patch: series.binding, patched: { patches: series.patches } } : {}),
+    ...(series ? { patch: series.binding, patched: { patches: series.patches }, checkPrepared: series.check } : {}),
   }), gate, () => 422);
   const consumed = gate.consumed();
   const by = consumed?.by ?? auditActor(principal);

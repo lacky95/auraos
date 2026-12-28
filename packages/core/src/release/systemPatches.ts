@@ -23,8 +23,8 @@ import { execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  applySeries, exportPatches, sha256Hex, gitError, loadSeries, patchBinding, readSeries, safeDirectoryArgs, saveSeries, seriesDigest,
-  validatePatch, type ApplyResult, type ExportedPatch, type PatchBinding, type Series,
+  applySeries, exportPatches, sha256Hex, gitEnv, gitError, loadSeries, patchBinding, readSeries, safeDirectoryArgs, saveSeries, seriesDigest,
+  validatePatch, withGitView, type ApplyResult, type ExportedPatch, type PatchBinding, type Series,
 } from '../patches/index.js';
 import { isUserEnvironment } from '../system/systemApps.js';
 
@@ -43,10 +43,9 @@ export class SystemPatchError extends Error {
 
 export const storeDir = (dataDir: string): string => join(dataDir, SYSTEM_STORE_DIR);
 
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' };
 function git(cwd: string, args: string[], timeout = 120_000): string {
   return execFileSync('git', [...safeDirectoryArgs(cwd), '-C', cwd, ...args], {
-    stdio: ['ignore', 'pipe', 'pipe'], timeout, env: { ...GIT_ENV, AURA_DATA_DIR: process.env['AURA_DATA_DIR'] }, maxBuffer: 64 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'], timeout, env: gitEnv(), maxBuffer: 64 * 1024 * 1024,
   }).toString();
 }
 const tryGit = (cwd: string, args: string[]): string | null => { try { return git(cwd, args).trim() || null; } catch { return null; } };
@@ -192,7 +191,7 @@ export function startWorkspace(i: StartInput): StartResult {
   const ws = join(i.root, String(n));
   mkdirSync(ws, { recursive: true });
   try {
-    execFileSync('git', ['clone', '-q', '--no-checkout', i.mirror, ws], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000, env: GIT_ENV });
+    execFileSync('git', ['clone', '-q', '--no-checkout', i.mirror, ws], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 600_000, env: gitEnv() });
     git(ws, ['checkout', '-q', '-B', 'patches', i.base.commit]);
   } catch (err) {
     throw new SystemPatchError('checkout-failed', `could not check out ${i.base.commit.slice(0, 12)}: ${gitError(err)}`);
@@ -227,7 +226,9 @@ export function saveWorkspace(input: { dataDir: string; workspace: string; messa
     throw new SystemPatchError('in-progress', 'a patch is still being applied in the workspace: resolve it (git am --continue) or abort it first');
   }
   let patches: ExportedPatch[];
-  try { patches = exportPatches(input.workspace, m.baseCommit); } catch (err) { throw new SystemPatchError('export-failed', (err as Error).message); }
+  // The workspace is the Terminal's: never with its own git config (this runs in the root shell, before any approval).
+  try { patches = withGitView(input.workspace, (gitDir) => exportPatches(input.workspace, m.baseCommit, gitDir)); }
+  catch (err) { throw new SystemPatchError('export-failed', (err as Error).message); }
   const store = ensureStore(input.dataDir);
   const head = existsSync(join(store, '.git')) ? readSeries(store, 'HEAD') : null;
   if (head) {
