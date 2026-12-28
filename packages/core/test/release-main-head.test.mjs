@@ -155,6 +155,8 @@ test('Developer update: main at a version older than the checkout is refused; a 
 
 test('Developer → Normal: older code than the running one is refused, by version and by data format; the same or newer goes on', () => {
   const ws = makeRepo();
+  // The switch needs an update source: a checkout without a remote is refused before any version is compared.
+  git(ws, 'remote', 'add', 'origin', 'https://github.com/example/auraos.git');
   const put = (version, persistedFormat) => {
     write(ws, 'package.json', JSON.stringify({ version }));
     write(ws, 'os/release/persisted-format.json', JSON.stringify({ persistedFormat, migrations: [] }));
