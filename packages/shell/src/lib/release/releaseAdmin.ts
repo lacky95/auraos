@@ -275,7 +275,7 @@ export async function getStatus(deps: ReleaseAdminDeps): Promise<Response> {
     channel: await deps.channel(),
     securityPolicy: await deps.securityPolicy(),
     // A hand-written file may hold a user and token: never in the status.
-    source: source ? { url: source.url ? core.withoutCredentials(source.url) : null, channel: source.channel ?? null, maturity: source.maturity ?? null } : null,
+    source: source ? { url: source.url ? core.shownRemote(source.url) : null, channel: source.channel ?? null, maturity: source.maturity ?? null } : null,
     ...st,
     held: heldState(deps, st.writesHeld),
     running: updater.isRunning(),

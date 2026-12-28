@@ -563,7 +563,7 @@ test('FETCH_HEAD is read once, right after the fetch: in the script and in the p
 });
 
 test('update: a user and token in the remote address reach git, never the job or its log', () => {
-  const fetchUrl = 'https://owner:tok@CANARY-41@git.example.invalid:8443/x.git';
+  for (const fetchUrl of ['https://owner:tok@CANARY-41@git.example.invalid:8443/x.git', 'https://owner:12/CANARY-41@git.example.invalid:8443/x.git'])
   for (const env of [{}, { STUB_FETCH_FAILS: fetchUrl }]) {
     const r = runMode('update', { fetchUrl, env });
     assert.ok(r.script.includes(fetchUrl), 'the fetch itself uses it');

@@ -157,7 +157,7 @@ export function actingUser(principal: AccessPrincipal): string {
 function upstreamOf(deps: AppSourceDeps, app: ScopedApp): core.AppSourceInfo | null {
   if (app.scopeId === 'system') {
     const s = core.readAppSource(app.appDir, app);
-    if (s.repository) s.repository = core.withoutCredentials(s.repository);
+    if (s.repository) s.repository = core.shownRemote(s.repository);
     return Object.keys(s).length ? s : null;
   }
   const record = deps.nexus.records.get(app.id);

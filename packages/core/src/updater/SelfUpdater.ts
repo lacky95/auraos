@@ -61,8 +61,7 @@ import { layout, LINE_NAME_RE, RELEASE_ID_RE } from '../release/paths.js';
 import { masterHomeDir } from '../scopes/index.js';
 import { afterWritesRestoreSnapshot, latestSnapshotInto, systemLockHolder } from '../release/index.js';
 import { BASE_IMAGE_BUILD_TIMEOUT_MS } from '../builds/index.js';
-import { withoutCredentials } from '../patches/index.js';
-import { anonymousFetchUrl, checkoutRemote, releaseSourceUrl } from './releaseSource.js';
+import { anonymousFetchUrl, checkoutRemote, releaseSourceUrl, unreachable } from './releaseSource.js';
 import { buildsWithoutInfra, developerBuildInfra, infraConfigured, type DeveloperBuildInfra } from './developerBuild.js';
 
 /**
@@ -794,7 +793,7 @@ export class SelfUpdater {
         }
       }
     } catch (err) {
-      out.blockers.push(`Could not reach ${withoutCredentials(remote.fetchUrl)} (${branch}): ${(err as Error).message.split('\n')[0]!.replaceAll(remote.fetchUrl, withoutCredentials(remote.fetchUrl))}`);
+      out.blockers.push(unreachable(remote.fetchUrl, branch, (err as Error).message));
     }
     return out;
   }
@@ -1499,8 +1498,8 @@ fi
 
 step fetch running
 # The address may hold the owner's user and token: never in the job or its log (git repeats the address in its errors).
-say pulling "fetching $BRANCH from $(printf '%s' "$FETCH_URL" | sed 's#://[^/]*@#://#')"
-g fetch "$FETCH_URL" "$BRANCH" 2>&1 | sed 's#://[^/[:space:]]*@#://#g' | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
+say pulling "fetching $BRANCH from $(printf '%s' "$FETCH_URL" | sed 's#://.*@#://#')"
+g fetch "$FETCH_URL" "$BRANCH" 2>&1 | sed 's#://[^[:space:]]*@#://#g' | tee -a "$LOGFILE" | tail -3 || fail "git fetch failed"
 # Read once: every fetch in this checkout writes the same FETCH_HEAD, and Settings (preflight) fetches while this runs.
 # From here on only this commit is counted, checked, merged and recorded.
 FETCHED=$(g rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null) || fail "the fetched revision cannot be read. Nothing was changed."

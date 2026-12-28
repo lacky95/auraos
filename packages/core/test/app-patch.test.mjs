@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { Installer } from '../dist/nexus/Installer.js';
 import { NexusManager } from '../dist/nexus/NexusManager.js';
-import { effectiveSourceMode, listWorkspaces, workspaceSubpath, withoutCredentials } from '../dist/nexus/AppSource.js';
+import { effectiveSourceMode, listWorkspaces, workspaceSubpath } from '../dist/nexus/AppSource.js';
 import { ContainerRunner, ownSourceReadOnly } from '../dist/app-manager/ContainerRunner.js';
 import { appFingerprint, writeBuildStamp } from '../dist/builds/appBuild.js';
 import { exchangeHelper } from './rename-exchange-helper.mjs';
@@ -68,7 +68,6 @@ test('workspace paths: validated segments, numbered dirs', () => {
   for (const n of ['2', '10', 'tmp', '1']) mkdirSync(join(root, 'aura', 'workspaces', 'default', 'inst-1', n), { recursive: true });
   assert.deepEqual(listWorkspaces(root, 'default', 'inst-1'), [1, 2, 10]);
   assert.deepEqual(listWorkspaces(root, 'default', 'nope'), []);
-  assert.equal(withoutCredentials('https://user:tok@github.com/a/b.git'), 'https://github.com/a/b.git');
 });
 
 test('source.mode survives an update', async () => {

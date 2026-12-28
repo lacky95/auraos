@@ -225,7 +225,7 @@ export function preparedSeries(opts: {
   else {
     // The commit is checked, its repository is not. The install record names no directory of a repository.
     const { repository, commit, path } = series.base;
-    lines.push(`Base: ${commit}${path ? `, directory ${path}` : ''}, NOT known to be the installed version. Repository, as the series names it: ${repository ? core.withoutCredentials(repository) : 'none'}`);
+    lines.push(`Base: ${commit}${path ? `, directory ${path}` : ''}, NOT known to be the installed version. Repository, as the series names it: ${repository ? core.shownRemote(repository) : 'none'}`);
     lines.push(`Installed upstream: ${up ? up.slice(0, 12) : 'unknown'}. The differences between the installed version and this base are NOT in the diff below.`);
   }
   lines.push(`Series revision: ${rev.slice(0, 12)} (digest ${digest.slice(0, 12)})`);
