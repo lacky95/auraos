@@ -435,7 +435,7 @@ test('a keyboard open for an app: a key tapped as the dialog comes up lands in n
     const at = await serve(approval({ level: 'fresh', freshVia: 'password' }));
     await settle();
     assert.equal(focused()?.id, dlg.id);
-    assert.equal(im.resolveTarget(), null, 'no field the owner chose');
+    assert.equal(im.resolveTarget() === null, true, 'no field the owner chose');
     assert.deepEqual(await vtype('q'), [false]);
     assert.equal(current.value, '');
     assert.equal(focused()?.id, dlg.id, 'and the focus stays');

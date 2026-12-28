@@ -384,7 +384,7 @@ test('the password dialog: focus on the field, Enter submits there, Esc cancels'
 });
 
 test('owner: a password or policy dialog without a user gesture the shell saw gets the guards (a message never claims initiation)', async () => {
-  for (const [type, extra] of [['aura.account.password.request', {}], ['aura.account.policy.request', { policy: { minLength: 12, requiredClasses: 0, differFromUsername: false } }]] as const) {
+  for (const [type, extra] of [['aura.account.password.request', {}], ['aura.account.policy.request', { policy: { minLength: 12, requiredClasses: 0, differFromUsername: false } }], ['aura.account.username.request', { username: 'newname' }]] as const) {
     for (const g of [undefined, false]) {
       gesture(g);
       settingsPosts.splice(0);
