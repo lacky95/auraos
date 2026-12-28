@@ -32,6 +32,16 @@ test('both compose files give the shell the name and the label the commands use'
   }
 });
 
+test('compose without the installation identity names the two README lines that write it', () => {
+  const lines = ['sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false', 'sh os/install/identity-env.sh .env'];
+  const missing = [...read('docker-compose.yml').matchAll(/\$\{AURA_(?:SYSTEM_ID|SCOPE):\?([^}]*)\}/g)].map((m) => m[1]);
+  assert.ok(missing.length >= 4, String(missing.length));
+  for (const l of lines) {
+    assert.ok(read('README.md').includes(`\n${l}\n`), l);
+    for (const m of missing) assert.ok(m.includes(l) && !/: | #/.test(m), m);
+  }
+});
+
 test('the ownership message names this installation\'s container', () => {
   assert.match(ownershipPendingMessage('com.aura.terminal', '6cd3d3e7'), /from the host: docker exec -it aura-6cd3d3e7-shell aura admin homes ownership/);
 });
@@ -44,8 +54,8 @@ test('files that cannot import the source carry its exact text', () => {
 // The label form reaches one running AuraOS only: with none or several it fails or takes the wrong one (tried on a VM).
 test('pages that show the label form say how to name the container instead', () => {
   const DOCS = 'apps/com.aura.docs/fumadocs-site/content/docs';
-  const pages = ['README.md', ...files(DOCS)].filter((p) => read(p).includes(hostShellCommand('aura setup-code')));
-  assert.ok(pages.includes('README.md') && pages.includes(join(DOCS, 'installation.mdx')), pages.join(', '));
+  const pages = ['README.md', ...files(DOCS)].filter((p) => read(p).includes('docker ps -q --filter label=aura.kind=shell'));
+  for (const p of ['README.md', join(DOCS, 'installation.mdx'), join(DOCS, 'infrastructure-configuration.mdx')]) assert.ok(pages.includes(p), `${p}: ${pages.join(', ')}`);
   for (const p of pages) assert.match(read(p), /troubleshooting\/?#find-the-auraos-container-on-the-host|^## Find the AuraOS container on the host$/m, p);
   const text = read(join(DOCS, 'troubleshooting.mdx')).replace(/\s+/g, ' ');
   for (const said of ['No such container: aura', 'executable file not found', 'docker ps -a --filter label=aura.kind=shell']) assert.ok(text.includes(said), said);
