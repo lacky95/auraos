@@ -86,6 +86,9 @@ What changes at the first start:
 - **Failed switches leave files behind in Developer Mode.** A release that was
   built but never started stays on disk. The first update after a successful
   switch removes it; if no switch ever succeeds, you have to remove it by hand.
+- **After an update was cut off hard** (its updater was killed, or the host
+  restarted), a new update is refused for up to 5 minutes with "already running".
+  Wait, then start it again.
 - **An ended line** updates to its final version and no further. No other
   installation can switch to it.
 - **`aura release build <tag>` followed by `aura release activate` is your exact
