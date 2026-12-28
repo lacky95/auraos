@@ -687,7 +687,7 @@ Besides the schema, the App Host checks (warnings unless noted) report with file
   - reads of the AURA_APP_BASE_PATH / AURA_APP_ID / AURA_INSTANCE_ID globals or aura-* meta tags
   - /api/proxy/ URLs in browser-served files (pages are served from / on their App Host)
   - notes: on('upgrade') handlers with no path check, hmr: false
-Release builds (Phase 6): build.release cwd and command exist (errors), a command without outputs (warning),
+Release builds: build.release cwd and command exist (errors), a command without outputs (warning),
   apps the release builder would not build without build.release (note).
 The app contract checks (D48, warnings: report only, except the first error):
   - auraContract newer than this AuraOS (${AURA_CONTRACT}): an error, AuraOS refuses to install or start it

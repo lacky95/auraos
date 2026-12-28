@@ -156,7 +156,7 @@ export const HELP_SECTIONS: Array<{ title: string; lines: Array<[string, string]
     ['aura nexus ...', 'Find, install, update, publish apps'],
     ['aura dev ...', 'Scaffold, validate, run apps standalone; rebuild/restart AuraOS'],
     ['aura mode ...', 'Developer Mode: show it, switch it (on asks for your password)'],
-    ['aura release ...', 'Normal Mode releases: status · ls · build · activate · rollback (Phase 6)'],
+    ['aura release ...', 'Normal Mode releases: status · ls · build · activate · rollback'],
   ] },
   { title: 'Settings', lines: [
     ['aura set theme <name>', 'Switch the active theme'],

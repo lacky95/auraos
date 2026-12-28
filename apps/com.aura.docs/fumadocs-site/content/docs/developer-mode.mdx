@@ -137,8 +137,7 @@ An agent in the Terminal can ask for it, but it can't approve it.
 (the file `/data/aura/system-mode`), like `AURA_SHELL_MODE` does for the shell.
 
 Without the file the mode is `normal`. An install that runs from a git
-checkout of AuraOS (every install from before Phase 6, and the Developer
-layout) gets `developer` written into the file at boot, so its mode does not
+checkout of AuraOS (the Developer layout) gets `developer` written into the file at boot, so its mode does not
 change; the audit log records it as `system-mode.migrated`.
 
 ## Rebuild and restart
@@ -182,8 +181,8 @@ shell, `docker exec -it aura-<scope>-shell bash`
 ## Switch it off
 
 Normal mode starts from the exact release commit, so switching off first
-checks `/workspace` against the release — until Phase 6, the remote's `main`
-as last fetched. When it differs (uncommitted changes, untracked files, or
+checks `/workspace` against the release: the remote's `main` as last fetched.
+When it differs (uncommitted changes, untracked files, or
 local commits the release doesn't have), Developer Mode **stays on** and you
 get the list and three recommendations, in this order:
 

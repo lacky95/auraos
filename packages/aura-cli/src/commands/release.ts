@@ -95,7 +95,7 @@ async function list(): Promise<void> {
 export function registerRelease(program: Command): void {
   const release = program
     .command('release')
-    .description('Locked releases of a Normal-mode install: status, build, activate, rollback (Phase 6).');
+    .description('Locked releases of a Normal-mode install: status, build, activate, rollback.');
   release.command('status').description('The current and previous release, channel, provenance, held state and the last job.')
     .action(async () => { try { await status(); } catch (err) { fail(`release status: ${errText(err)}`); } });
   release.command('ls').description('The releases on disk.')

@@ -33,7 +33,7 @@ function refusal(err: unknown): string {
 }
 
 export function registerAdminOverlay(admin: Command): void {
-  const overlay = admin.command('overlay').description('The settings overlay (Phase 6): move local grant edits of system manifests and the capability registry into /data/aura/overlay, once.');
+  const overlay = admin.command('overlay').description('The settings overlay: move local grant edits of system manifests and the capability registry into /data/aura/overlay, once.');
 
   overlay
     .command('report')
@@ -43,7 +43,7 @@ export function registerAdminOverlay(admin: Command): void {
       let r: Report;
       try { r = await api.get<Report>('/api/admin/overlay'); }
       catch (err) {
-        if ((err as ShellError).status === 404) fail('this shell has no settings overlay yet (Phase 6).');
+        if ((err as ShellError).status === 404) fail('this shell has no settings overlay yet.');
         fail(refusal(err));
       }
       if (opts.output === 'json') { console.log(JSON.stringify(r, null, 2)); return; }

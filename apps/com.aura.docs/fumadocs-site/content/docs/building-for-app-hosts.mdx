@@ -200,7 +200,8 @@ prefix: `/api/proxy/com.acme.notes/mcp` arrives as `/mcp`. The proxy:
 The SDK never sends your instance token on it. Declare those endpoints in
 `provides[]` ([Interfaces](/docs/interfaces)); `osClient.interfaces.urlFor()`
 gives a caller the right address on its side. Agents' machine paths need no
-desktop sign-in.
+desktop sign-in, but the session credential
+(`Authorization: Bearer $AURA_INSTANCE_TOKEN`).
 
 ## Upgrading to App Hosts
 

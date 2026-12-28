@@ -3035,7 +3035,7 @@
     {
       "path": "admin overlay",
       "args": "",
-      "description": "The settings overlay (Phase 6): move local grant edits of system manifests and the capability registry into /data/aura/overlay, once.",
+      "description": "The settings overlay: move local grant edits of system manifests and the capability registry into /data/aura/overlay, once.",
       "aliases": [],
       "hidden": false,
       "options": []
@@ -3797,7 +3797,7 @@
     {
       "path": "release",
       "args": "",
-      "description": "Locked releases of a Normal-mode install: status, build, activate, rollback (Phase 6).",
+      "description": "Locked releases of a Normal-mode install: status, build, activate, rollback.",
       "aliases": [],
       "hidden": false,
       "options": []

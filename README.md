@@ -145,6 +145,12 @@ from then on you sign in with them.
 
 ### The installer (`install.sh`)
 
+<!-- installer-not-usable-yet: remove when the release key and the first signed release are published -->
+> **Not usable yet:** no signed release is published, and this repository ships no
+> release key. Until both exist, `--accept-shipped-key` stops with an error and there
+> is no `release.pub` to pass. Use the quick start above. Only
+> `sh install.sh --check-only` is useful today.
+
 `install.sh` installs a **verified** release unattended, without the Web Shell:
 
 ```bash
@@ -152,7 +158,7 @@ sh install.sh --check-only                          # preflight only: Docker, Co
 sh install.sh --trusted-key release.pub             # newest signed release, Normal Mode (a locked, read-only release)
 sh install.sh --accept-shipped-key                  # the same, trusting the key this installer ships (fingerprint shown)
 sh install.sh --trusted-key release.pub --developer # Developer layout: a git checkout at /opt/auraos
-sh install.sh --config infrastructure.yaml --credentials-dir ./creds …   # corporate proxy, CA, mirrors, DNS, mTLS (D94)
+sh install.sh --config infrastructure.yaml --credentials-dir ./creds …   # corporate proxy, CA, mirrors, DNS, mTLS
 ```
 
 It verifies the release's Ed25519 signature (`tools/release/README.md`) before anything
