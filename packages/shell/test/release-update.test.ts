@@ -356,6 +356,21 @@ test('the source is read with the build\'s infrastructure inputs (list and updat
   assert.equal(read, 0, 'never a direct connection instead');
 });
 
+test('a shell that boots during the build of an update leaves the build its infrastructure inputs', async () => {
+  let kept: boolean | null = null;
+  const f = fake({ line: 'rc10', build: (x, b) => { INFRA.sweepInfraRuns(x.data); kept = existsSync(b.infra.file); putRelease(x.data, NEW, b.ref.slice(1), x.src); } });
+  f.src.publish('rc10', RC10_1); f.src.line('rc10', { latest: RC10_1 });
+  f.deps.buildInfra = async (runId) => {
+    const dir = join(f.data, 'aura/infra/run', runId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'inputs.json'), '{"v":1}');
+    return { file: join(dir, 'inputs.json'), dir };
+  };
+  assert.equal((await postUpdate(ctx, f.deps, {})).status, 202);
+  await f.settled();
+  assert.equal(kept, true);
+});
+
 test('an ended line: from below to its final version, at it "up to date" with the state; the switch away is explicit, the way in refused, a broken manifest refuses', async () => {
   const at = async (f: Fake, body = {}) => { const r = await postUpdate(ctx, f.deps, body); return { status: r.status, ...(await bodyOf(r)) }; };
   const f = fake({ line: 'rc10' });
