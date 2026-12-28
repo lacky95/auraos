@@ -532,15 +532,15 @@ test('list and plan fetch with the D94 inputs as the builder does: mirror, proxy
     assert.doesNotMatch(seen + out + err, /CANARY/);
   }
   // The proxy with its password; it refuses, and the error does not repeat it.
-  const auth = [];
+  const auth = [], login = ['puser', 'PROXY-CANARY'].join(':');
   const proxy = createServer(); proxy.on('connect', (q, sock) => { auth.push(q.headers['proxy-authorization']); sock.end(auth.at(-1) ? 'HTTP/1.1 502 no\r\n\r\n' : 'HTTP/1.1 407 no\r\nProxy-Authenticate: Basic realm="p"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'); });
   await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
   try {
     writeFileSync(log, ''); put('gitconfig', '');
-    inputs({ secrets: { ...secrets, infra_proxy: put('secrets/infra_proxy', `http://puser:PROXY-CANARY@127.0.0.1:${proxy.address().port}/\n`) } });
+    inputs({ secrets: { ...secrets, infra_proxy: put('secrets/infra_proxy', `http://${login}@127.0.0.1:${proxy.address().port}/\n`) } });
     const { r, out, err } = await cli(['list']);
     assert.equal(r.code, 'source-unreachable');
-    assert.ok(auth.includes(`Basic ${Buffer.from('puser:PROXY-CANARY').toString('base64')}`), `git went through the proxy: ${JSON.stringify(auth)} ${out}`);
+    assert.ok(auth.includes(`Basic ${Buffer.from(login).toString('base64')}`), `git went through the proxy: ${JSON.stringify(auth)} ${out}`);
     assert.doesNotMatch(out + err + readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('ARGV')).join('\n'), /CANARY/);
   } finally { proxy.close(); }
   writeFileSync(join(dir, 'inputs.json'), '{');

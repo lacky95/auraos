@@ -1,3 +1,4 @@
+// @security-test inv.release-line-authentic
 // `aura update` on the server (lib/release/releaseUpdate.ts) with the real os/release/lines.mjs and activate.mjs over
 // a throwaway source repository, throwaway keys and a temp data root; only the builder, the owner and the restart are fake.
 //

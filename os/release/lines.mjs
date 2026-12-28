@@ -155,6 +155,7 @@ export const lineTagMessage = (docBytes, sigBytes) => {
   return `AuraOS release line ${d.line}, manifest ${d.serial}\n\n${armor(ARMOR_LINE, docBytes)}${armor(ARMOR_SIG, sigBytes)}`;
 };
 
+// @security-control inv.release-line-authentic (the signature of a manifest commit)
 /** Verifies the tag of manifest `serial` of `line`: `{ commit, gitTree, keyId }`. */
 export function verifyLineTag(repo, line, serial, trust) {
   const name = lineTag(line, serial);
@@ -217,6 +218,7 @@ function verifyLatest(repo, l, trust) {
   for (const [k, v] of Object.entries(got)) if (l[k] !== v) refuse('latest-mismatch', `the manifest says ${k} ${l[k]} for ${l.tag}, the signed release has ${v ?? 'none'}`);
 }
 
+// @security-control inv.release-line-authentic (a manifest that does not count is an error, never a guess)
 function readLine(repo, line, trust, accepted) {
   const row = {
     line, type: line === DEFAULT_LINE ? 'default' : 'release', series: null, state: null, serial: null, successor: null, switchFrom: null,
@@ -312,6 +314,7 @@ export function installedLine(res, { savedLine = null, version = null, signed = 
  * line to it.
  */
 export function lineLeft(res, installed) {
+  // @security-control inv.release-line-authentic (the line left is known, or nothing moves)
   const from = installedLine(res, installed);
   const { version, signed } = installed;
   if (from !== null || !signed || !version) return from;
@@ -335,6 +338,7 @@ export function chooseTarget(res, { choice, from = null, current = null, version
   const target = version ?? row.latest.version;
   if (!fits(line, target)) refuse('line-mismatch', `${target} does not belong to ${line.line} (${line.series})`);
   if (compareSemver(target, row.latest.version) > 0) refuse('not-announced', `${target} is not announced by ${choice} (its latest is ${row.latest.version})`);
+  // @security-control inv.release-line-authentic (the target's consent)
   if (from && from !== line.line && !line.switchFrom.includes(from)) refuse('switch-not-allowed', `${line.line} does not allow a switch from ${from}`);
   const out = {
     line: line.line, from, state: line.state, successor: line.successor, version: target, tag: `v${target}`, qualification: identityOf(target).qualification,
@@ -529,6 +533,7 @@ export async function developerCheck({ dataRoot, workspace, url, to, fromPkg, fr
     const main = res.rows.find((r) => r.line === DEFAULT_LINE) ?? refuse('no-manifest', 'the source has no branch main');
     if (main.error) refuse(main.error.code, main.error.message);
     if (!main.latest) refuse('no-release', 'main recommends no version');
+    // @security-control inv.release-line-authentic
     // Only the signed commit was checked: one on top of it may carry any tree under the same release.yaml.
     if (main.commit !== to) refuse('manifest-unsigned', `the head of main ${to.slice(0, 12)} is not signed: its manifest was signed for ${main.commit.slice(0, 12)}, and only that commit can be installed`);
     let from = packageVersion(fromPkg);

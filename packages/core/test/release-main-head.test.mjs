@@ -1,3 +1,4 @@
+// @security-test inv.release-line-authentic
 // The new head of main (tools/release/main-head.mjs), and what it means for a Developer checkout: its update
 // (os/release/lines.mjs developer) and its switch to the Normal layout. Throwaway repositories and keys.
 import { test } from 'node:test';
