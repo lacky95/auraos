@@ -520,6 +520,8 @@
           <div class="term-bar"><span>bash</span><button class="copy" id="copy-btn" type="button">Copy</button></div>
           <div class="term-body"><pre><span class="ps1">$</span> git clone https://github.com/lacky95/auraos.git
 <span class="ps1">$</span> cd auraos
+<span class="ps1">$</span> sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
+<span class="ps1">$</span> sh os/install/identity-env.sh .env
 <span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span></pre></div>
         </div>
         <p class="term-note">Docker is the only dependency. The desktop comes up in seconds after the first build &mdash;
@@ -684,7 +686,7 @@
     var btn = document.getElementById("copy-btn");
     if (!btn) return;
     btn.addEventListener("click", function () {
-      var cmd = "git clone https://github.com/lacky95/auraos.git\ncd auraos\ndocker compose up";
+      var cmd = "git clone https://github.com/lacky95/auraos.git\ncd auraos\nsh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false\nsh os/install/identity-env.sh .env\ndocker compose up";
       navigator.clipboard.writeText(cmd).then(function () {
         btn.textContent = "Copied";
         setTimeout(function () { btn.textContent = "Copy"; }, 1600);

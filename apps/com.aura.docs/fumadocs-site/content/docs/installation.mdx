@@ -74,10 +74,18 @@ Podman's Docker emulation (`podman-docker`) is not supported.
 ```bash
 git clone https://github.com/lacky95/auraos.git
 cd auraos
+sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
+sh os/install/identity-env.sh .env
 docker compose up
 ```
 
-That one command is the whole installation. The first run builds two
+The two `sh` lines run once per checkout. The first records who can reach port 3000
+(`127.0.0.1` is this computer only; use `0.0.0.0` to open AuraOS from other devices)
+and leaves the PRoot runtime off. The second creates this installation's identity.
+Both go into the checkout's `.env`; without them `docker compose up` stops with a
+message that names what is missing.
+
+That is the whole installation. The first run builds two
 images and takes a few minutes; later boots take seconds:
 
 - **`aura-shell`** — the desktop, AppManager and reverse proxy.
@@ -86,8 +94,8 @@ images and takes a few minutes; later boots take seconds:
   starts once it is there.
 
 Open `http://localhost:3000` in your browser as soon as the containers
-are up — you don't have to wait for the build to finish. From another
-device, use the host's nip.io address, e.g. `http://10-0-0-2.nip.io:3000`
+are up. You don't have to wait for the build to finish. From another
+device (only with `--bind 0.0.0.0`), use the host's nip.io address, e.g. `http://10-0-0-2.nip.io:3000`
 for `10.0.0.2`, or your own domain: see [Reaching AuraOS](/docs/reaching-auraos).
 
 ## First boot

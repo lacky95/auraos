@@ -107,8 +107,16 @@ The agents do the work; a human reviews and keeps the leash.
 ```bash
 git clone https://github.com/lacky95/auraos.git
 cd auraos
+sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
+sh os/install/identity-env.sh .env
 docker compose up
 ```
+
+The two `sh` lines run once per checkout. The first records who can reach port 3000
+(`127.0.0.1` is this computer only; use `0.0.0.0` to open AuraOS from other devices)
+and leaves the PRoot runtime off. The second creates this installation's identity.
+Both go into the checkout's `.env`; without them `docker compose up` stops with a
+message that names what is missing.
 
 Docker is the only dependency. Leave about **10 GB** of free disk for the
 first build; once it is up, AuraOS uses about 5.5 GB and `docker builder prune`
