@@ -12,8 +12,8 @@ import { viewerFor } from '../../../lib/clientSession.js';
  *   GET    → Notification | 404
  *            Phase 5 read access (see index.ts): own items, granted readers,
  *            shell screens in their lock-screen view (secret → 404 while
- *            locked); anonymous without a client session → 404. A matching
- *            `X-Aura-Sender-Token` reads the sender's own item in full.
+ *            locked); anonymous → 401. A matching `X-Aura-Sender-Token` lets
+ *            a verified caller read that item in full.
  *   GET    ?waitFor=resolved&timeout=<s ≤ 25, default 20>
  *            Long-poll: answers as soon as the notification leaves `active`
  *            (resolved / removed), or after `timeout` with the still-active
@@ -24,9 +24,8 @@ import { viewerFor } from '../../../lib/clientSession.js';
  *            `lastInteraction.at`). Pass the `at` you saw last to never miss one.
  *            Header `X-Aura-Wait-Reason: interaction | resolved | removed | timeout`.
  *   PATCH  UpdatePatch → { notification, warnings[] }        (sender op)
- *            Allowed for the same verified app (Bearer $AURA_INSTANCE_TOKEN), or
- *            with the senderToken from create: header `X-Aura-Sender-Token`
- *            (or a `senderToken` body field). Otherwise 403.
+ *            Allowed for the same verified app (Bearer $AURA_INSTANCE_TOKEN) or
+ *            API key. Otherwise 403; anonymous → 401, also with a senderToken.
  *   DELETE → Notification (removed, reason `dismissed`)      (user op)
  *            Locked notifications → 409 (use POST …/force-remove).
  *            Needs read access; a locked screen → 403 (unlock first).

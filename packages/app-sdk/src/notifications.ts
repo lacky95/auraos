@@ -21,9 +21,8 @@ import { OsError, statusCode } from './errors.js';
  *     downgraded and `warnings[]` says so.
  *   - Browser: no token is ever sent (instance tokens never reach frontend
  *     code). The App Host gateway signs the page's app and instance onto the
- *     call, so the shell attributes it to this app as VERIFIED too. The
- *     `senderToken` create returns is remembered here, so the same page can
- *     update / remove what it created either way.
+ *     call, so the shell attributes it to this app as VERIFIED too. A page
+ *     outside its App Host (`aura dev standalone`, an exposed port) gets 401.
  *
  * Reads (phase 5): a verified app sees its own notifications (get / list /
  * subscribe), plus other senders' only with an admin-granted, scoped
@@ -233,7 +232,7 @@ export interface NotificationWarning {
 
 export interface CreateResult {
   notification: Notification;
-  /** Lets an unverified creator update / remove later. Remembered by this client. */
+  /** Not needed: AuraOS knows the app by its identity. Still returned and remembered by this client. */
   senderToken?: string;
   warnings: NotificationWarning[];
   /** Phase 6: a kept system modal's budget (`remaining` null = unlimited). */
@@ -390,9 +389,7 @@ export class NotificationsApi {
   // ---- reads -----------------------------------------------------------------
 
   /**
-   * One notification, or null (not found — or not yours). Phase 5: in the
-   * browser (no instance token) the senderToken remembered from `create`
-   * proves ownership of this one item, so a page reads its own back.
+   * One notification, or null (not found, or not readable for this app).
    */
   async get(id: string): Promise<Notification | null> {
     try {

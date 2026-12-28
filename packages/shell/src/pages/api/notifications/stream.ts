@@ -37,8 +37,7 @@ import { followSession, streamSessionOf } from '../../../lib/streamSession.ts';
  *     headers): every item in the view of its lock state, re-checked per
  *     event — while locked, private items arrive redacted and secret items
  *     are skipped entirely;
- *   - anonymous WITHOUT a client session: nothing (the stream stays open
- *     with heartbeats only);
+ *   - anonymous: 401;
  *   - the host operator: everything.
  * An invalid credential → 401.
  *

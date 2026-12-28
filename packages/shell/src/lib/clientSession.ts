@@ -9,13 +9,13 @@ import type { NotificationViewer, Principal } from '@aura/core';
  *   header  X-Aura-Client-Session: <sid>       (fetch)
  *   query   ?cs=<sid>                          (EventSource can't set headers)
  *
- * The sid is NOT a credential: it only picks the lock-screen view of an
- * otherwise anonymous caller, or of the owner's own login (a tab). Its lock state is resolved here, server-side —
+ * The sid is NOT a credential: it only picks the lock-screen view of
+ * the owner's own login (a tab); notification routes refuse an anonymous caller (401). Its lock state is resolved here, server-side —
  * missing / invalid / unknown / expired → `locked`. Verified principals
  * (apps, API keys, admin) are not screens; their sid is ignored.
  *
- * `X-Aura-Sender-Token` (from create) proves ownership of one item (get /
- * waitFor), so a browser sender reads its own notification back.
+ * `X-Aura-Sender-Token` (from create) lets a verified caller read that one
+ * item (get / waitFor).
  */
 export const CLIENT_SESSION_HEADER = 'x-aura-client-session';
 

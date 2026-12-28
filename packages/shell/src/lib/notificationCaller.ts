@@ -30,8 +30,9 @@ export async function notificationCaller(request: Request): Promise<Notification
 
 /**
  * Add a self-declared app id (legacy `POST {appId, …}` body) as an
- * attribution hint — only to an anonymous caller without header hints, and
- * only if it looks like an app id. Never changes a verified caller.
+ * attribution hint, only to an anonymous caller without header hints and
+ * only if it looks like an app id. Without effect now: the access gate
+ * answers those callers with 401. Never changes a verified caller.
  */
 export function withDeclaredAppHint(caller: NotificationCaller, appId: unknown): NotificationCaller {
   if (caller.kind !== 'anonymous' || caller.hints?.appId) return caller;

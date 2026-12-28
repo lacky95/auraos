@@ -17,16 +17,16 @@ import { viewerFor } from '../../../lib/clientSession.js';
  *            plus what an admin granted (`notifications.read`, scoped); a shell
  *            screen (`X-Aura-Client-Session`) sees everything in the view of
  *            its lock state (locked/unknown: public without components,
- *            private redacted, secret left out); anonymous WITHOUT a client
- *            session sees nothing; the host operator sees all.
+ *            private redacted, secret left out); anonymous → 401; the host
+ *            operator sees all.
  *   POST   CreateInput → 201 { ok, notification, senderToken?, warnings[] }
  *            Caller identity is established server-side (lib/notificationCaller.ts):
  *            Bearer $AURA_INSTANCE_TOKEN / API key → verified; none or invalid → 401;
  *            sending needs `system.notifications` (403); locked / popup need an
  *            admin grant, else downgraded with warnings[]; 429 over the rate limit.
- *            Referer / X-Aura-Instance-Id → unverified hints only.
- *            Legacy `{appId, title, body}` → a Simple notification; `appId` is an
- *            unverified attribution hint, never an identity.
+ *            Referer / X-Aura-Instance-Id never identify a caller.
+ *            Legacy `{appId, title, body}` → a Simple notification; `appId` is
+ *            ignored (a warning when it is not the caller's), never an identity.
  *   DELETE ?sender= &priority= → { cleared, skippedLocked } (user op: clear; skips locked)
  *            Needs an UNLOCKED client session (403 when locked / missing);
  *            an app / key clears only its own.

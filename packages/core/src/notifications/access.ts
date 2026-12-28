@@ -10,9 +10,11 @@
  *                                      granted with `notifications.read`
  *                                      (scope apps / senders / all; secret
  *                                      items only with `includeSecret`)
- *     shell screen (anonymous caller   every item, in the view of its lock
+ *     shell screen (the owner's login  every item, in the view of its lock
  *       with a client session)         state (below)
- *     anonymous WITHOUT a session      nothing
+ *     anonymous                        nothing: the routes answer 401 (this
+ *                                      module still takes one with a client
+ *                                      session as a screen)
  *
  *   LOCK-SCREEN VIEW — only for shell screens. A locked (or unknown /
  *   expired) client session gets, by the EFFECTIVE visibility:
@@ -227,7 +229,7 @@ export function retentionMsFor(settings: NotificationSettings, senderKey: string
 // Viewers and access
 // ---------------------------------------------------------------------------
 
-/** A shell screen: an anonymous caller with a client session (lock state resolved server-side). */
+/** A shell screen: the owner's login with a client session (lock state resolved server-side). */
 export interface ScreenViewer {
   /** The client session id (opaque; not a credential). */
   sid: string;
@@ -240,7 +242,7 @@ export interface ScreenViewer {
  */
 export interface NotificationViewer {
   principal: NotificationPrincipal;
-  /** Set for anonymous callers that sent a client session (`X-Aura-Client-Session`). */
+  /** Set for the owner's login (or an anonymous caller) that sent a client session (`X-Aura-Client-Session`). */
   screen?: ScreenViewer;
   /** Proof of ownership of ONE item (the senderToken from create) — get / waitFor only. */
   senderToken?: string;

@@ -37,7 +37,7 @@ export interface CallerHints {
   instanceId?: string;
 }
 
-/** No credentials (or only hints). */
+/** No credentials (or only hints). Sends nothing (Authorizer); items stored from one before keep it as their caller. */
 export interface AnonymousCaller {
   kind: 'anonymous';
   verification: 'unverified';

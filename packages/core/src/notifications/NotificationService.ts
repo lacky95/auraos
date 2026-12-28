@@ -6,8 +6,8 @@
  * lifecycle; persists through `NotificationStore` (central Valkey).
  *
  *   Sender ops  (create, update, remove)  — authenticated `NotificationCaller`.
- *     update/remove: same verified appId, or the `senderToken` that create
- *     returned once (stored only as a sha256).
+ *     update/remove: same verified appId or API key. An anonymous caller is
+ *     refused (Authorizer), also with the `senderToken` create returned.
  *   User ops    (displayed, seen, resolve, dismiss, clear, force-remove) —
  *     come from shell interfaces; unauthenticated in phase 1 and recorded as
  *     `actor {kind:'user', verification:'unverified'}` (closed in phase 2).
@@ -45,7 +45,7 @@
  * goes through `viewFor()` (access.ts) for the viewer's resolved `Access`:
  * apps / API keys read their own items plus `notifications.read` grants; a
  * shell screen (client session) reads everything in the view of its lock
- * state; anonymous callers without a session read nothing. Ended items are
+ * state; the routes refuse anonymous callers (401). Ended items are
  * deleted after the retention period (`os/notifications.retention`,
  * default 7 days; active items never), with a one-time backfill of the
  * `ended` index.

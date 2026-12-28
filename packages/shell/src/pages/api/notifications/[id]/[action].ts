@@ -23,13 +23,11 @@ import { viewerFor } from '../../../../lib/clientSession.js';
  *                           blocking off); the sender sees history `updated`
  *                           with reason `force-hidden`. AuraOS decisions → 409.
  *   remove        sender op the sender is done (e.g. task complete; reason
- *                           `completed`). Same verified app, or senderToken
- *                           (`X-Aura-Sender-Token` / body `senderToken`).
+ *                           `completed`). Same verified app or API key.
  *
  * User ops are recorded as `actor {kind:'user', verification:'unverified'}`
  * (no user login yet). Phase 5: they need read access to the item (a shell
- * client session, or the owning app / key); anonymous without a session →
- * 404. A LOCKED screen may only mark displayed / seen — resolve, interact
+ * client session, or the owning app / key); anonymous → 401. A LOCKED screen may only mark displayed / seen — resolve, interact
  * and force-remove answer 403 "unlock first". The reply is the caller's
  * view of the item. `remove` needs `system.notifications` and ownership.
  */

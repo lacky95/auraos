@@ -58,7 +58,9 @@ The manifest needs `"permissions": ["system.notifications"]`.
 
 Every sender needs an identity: an app (its instance token, or its page on the
 App Host), an agent through the Shell Daemon, or an API key. A call without one
-gets **401** and creates nothing, also before the owner account exists. Items
+gets **401** and creates nothing, also before the owner account exists. That
+includes an app page opened with `aura dev standalone` or through an exposed
+port (`aura port expose`): it runs outside its App Host. Items
 stored from unverified senders by an earlier version stay in the list, and you
 can dismiss them.
 
