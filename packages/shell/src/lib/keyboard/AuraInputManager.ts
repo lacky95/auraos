@@ -130,6 +130,9 @@ function create(): AuraInputManager {
   document.addEventListener('focusin', (ev) => {
     const t = ev.target as Element | null;
     if (t instanceof HTMLIFrameElement) { noteFrame(t); return; }
+    // A guarded dialog takes the focus itself: showModal() had put it on the first field for an instant.
+    // Not a field the owner chose, so keys tapped for another window must not land there.
+    if (t?.hasAttribute('data-guarded') && lastShell && t.contains(lastShell)) { lastShell = null; notify(); return; }
     if (isEditable(t) && !inKeyboard(t)) { lastShell = t; lastShellAt = performance.now(); notify(); }
   }, true);
   // Focus moving into an iframe blurs the shell window; activeElement is then the iframe.

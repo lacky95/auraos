@@ -17,10 +17,12 @@ approval: it can only point back at the dialog.
 Every request first opens the **full blocking dialog**:
 
 - **Guards** start every time the dialog is shown, so a click or a key that was meant
-  for something else cannot decide it: for 3 s no deciding key acts (Enter outside the
-  feedback box, Esc, Space on a button), and for 1 s no click or tap on a button.
-  Typing into the feedback box, Tab and the arrows work at once.
-- **Deny** has the first focus. **Esc always means Deny.**
+  for something else cannot decide it: for 3 s nothing answers the request, neither
+  mouse, touch nor keyboard. Approve, Deny, Deny and block and Later look inactive, and
+  Approve counts down. A press that began before the end does not count after it.
+  The fields (password, secret, feedback, checkboxes), Tab, the arrows and the on-screen
+  keyboard work at once.
+- No button and no field has the first focus. **Esc means Deny**, once the 3 s are over.
 - **Feedback for the requester (optional):** words typed here go back to the requester
   with Approve as well as Deny, so an agent can adjust its plan. They grant nothing.
 - **Deny and block this app** stops an app from asking again until you lift the block.
