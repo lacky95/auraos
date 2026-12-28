@@ -154,8 +154,9 @@ export const LINES_RUN_PREFIX = 'lines-';
 
 /**
  * Boot: remove run dirs of builds that can't still be running: older than INFRA_RUN_MAX_AGE_MS, or prepared by a
- * shell that died before it launched the updater (no holder) or while it asked the release source. Requests are served
- * only after this boot, so none of those is this shell's. A detached release build has no holder: its run id must have
+ * shell that died before it launched the updater (no holder) or while it asked the release source. It runs once per
+ * process, before the first request is served (bootKernel `first`; a soft restart does not run it), so none of those is
+ * this shell's. Called later, it would take the files of a running question: that answers `infra-inputs`. A detached release build has no holder: its run id must have
  * neither prefix. A held dir is sweepHeldInfraRuns' alone.
  */
 export function sweepInfraRuns(dataDir?: string, now = Date.now()): number {
