@@ -27,9 +27,10 @@ import { validateStagedDir } from './Validator.js';
 import { orasPushArtifact, orasSync } from './RegistryAuth.js';
 import { APP_ARTIFACT_TYPE, APP_REPO_PREFIX, buildStoreAnnotations } from './ociMetadata.js';
 import { readListing, screenshotInput, writeListing, type ListingInput } from './OciListing.js';
-import { authorGitOptions, publishFileList, refuseTrackedRuntimeData, type PublishFileList } from './PublishFiles.js';
+import { publishFileList, refuseTrackedRuntimeData, type PublishFileList } from './PublishFiles.js';
 import { buildPublishMarker, PUBLISH_MARKER, readAppSource, stampManifest, type PublishMarker } from './AppSource.js';
 import { upsertOciCatalog } from './OciCatalog.js';
+import { assertGitUrl, GIT_PROTOCOLS, withAuthorGit } from '../patches/index.js';
 import type { AppManifest } from '../types/manifest.js';
 
 export interface PublishGitOpts {
@@ -83,12 +84,12 @@ export async function publishGit(opts: PublishGitOpts): Promise<PublishGitResult
   log('preparing work tree...');
   const remoteExists = repoExistsRemotely(repoUrl);
   if (remoteExists) {
-    execFileSync('git', ['clone', '--depth', '1', repoUrl, stagingDir],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 });
+    execFileSync('git', ['clone', '--depth', '1', '--', repoUrl, stagingDir],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000, env: { ...process.env, ...GIT_PROTOCOLS } });
   } else {
     execFileSync('git', ['init', '-b', branch, stagingDir],
       { stdio: ['ignore', 'pipe', 'pipe'] });
-    execFileSync('git', ['-C', stagingDir, 'remote', 'add', 'origin', repoUrl],
+    execFileSync('git', ['-C', stagingDir, 'remote', 'add', '--', 'origin', repoUrl],
       { stdio: ['ignore', 'pipe', 'pipe'] });
   }
 
@@ -116,7 +117,7 @@ export async function publishGit(opts: PublishGitOpts): Promise<PublishGitResult
 
   log('pushing...');
   execFileSync('git', ['-C', stagingDir, 'push', '-u', 'origin', branch, '--tags'],
-    { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000 });
+    { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { ...process.env, ...GIT_PROTOCOLS } });
 
   const commit = execFileSync('git', ['-C', stagingDir, 'rev-parse', 'HEAD'],
     { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
@@ -149,21 +150,21 @@ function resolveTargetRepo(appPath: string, flag: string | undefined, manifest: 
   if (manifest.publish?.repo) return normaliseRepo(manifest.publish.repo);
   // Try to read `git remote get-url origin` for the LOCAL repo containing
   // this app. Works for monorepo apps + standalone repos alike.
+  let url: string | null = null;
   try {
-    const url = execFileSync('git', ['-C', appPath, 'remote', 'get-url', 'origin'],
-      { ...authorGitOptions(appPath), stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString().trim();
-    if (url) return normaliseRepo(url);
+    url = withAuthorGit(appPath, (as, repo) => (repo ? repo.origin
+      : execFileSync('git', ['-C', appPath, 'remote', 'get-url', 'origin'], { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5_000 }).toString().trim()));
   } catch { /* not a git repo */ }
+  if (url) return normaliseRepo(url);
   throw new Error(
     '[NexusPublish] no target repo configured. Pass --repo or set ' +
     'manifest.publish.repo, or run inside a git repo with a configured origin.',
   );
 }
 
-/** Accept `github.com/user/repo`, `https://…`, or `git@…` and normalise. */
+/** Accept `github.com/user/repo`, `https://…`, or `git@…` and normalise; anything else is refused (assertGitUrl). */
 function normaliseRepo(s: string): string {
-  if (/^https?:\/\//.test(s) || s.startsWith('git@')) return s;
-  return `https://${s}`;
+  return assertGitUrl(/^https?:\/\//.test(s) || s.startsWith('git@') ? s : `https://${s}`);
 }
 
 /** Pretty short ref the user should run to install — drops https://. */
@@ -173,8 +174,8 @@ function shortRepoRef(url: string): string {
 
 function repoExistsRemotely(url: string): boolean {
   try {
-    execFileSync('git', ['ls-remote', url],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 });
+    execFileSync('git', ['ls-remote', '--', url],
+      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: { ...process.env, ...GIT_PROTOCOLS } });
     return true;
   } catch {
     return false;

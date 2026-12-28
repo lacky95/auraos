@@ -539,7 +539,7 @@ export async function activatePrepared(request: Request, appId: string | undefin
   });
   const answer = await runInstall(deps.nexus.install({
     ref: tree, scope, action: 'app.patch.activate', approval: gate.approval, ...(identity ? { identity } : {}),
-    ...(series ? { patch: series.binding, patched: { patches: series.patches } } : {}),
+    ...(series ? { patch: series.binding, patched: { patches: series.patches }, checkPrepared: series.check } : {}),
   }), gate, () => 422);
   const consumed = gate.consumed();
   const by = consumed?.by ?? auditActor(principal);

@@ -13,8 +13,8 @@
  * - `auditPatch`: the patch lifecycle rows in the admin audit (no contents).
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, openSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import * as core from '@aura/core';
 import type { PatchBinding } from '@aura/core';
 
@@ -28,6 +28,8 @@ export interface PreparedSeries {
   /** The enabled patches, concatenated (clipped), for the dialog. */
   diff: string;
   patches: number;
+  /** The same check on another copy of the tree (the one that is installed): null, or why it fails. */
+  check: (dir: string) => string | null;
 }
 
 export type SeriesError = { error: string; message: string; status: number };
@@ -53,6 +55,31 @@ function tryGit(repo: Repo, args: string[], input?: string): string | null {
   try { return git(repo, args, input).trim(); } catch { return null; }
 }
 
+/**
+ * Copy the objects the check needs into the view and drop the workspace's own store. Git does not hash a loose
+ * object it reads, so a workspace could hold any content under the base commit's id; `index-pack` names each object
+ * by its hash, and a forged one is then missing. `commits` in full, and the base with the trees down to its path.
+ */
+function takeObjects(repo: Repo, commits: string[], baseCommit: string, basePath: string): void {
+  const ids = git(repo, ['rev-list', '--objects', '--no-walk', ...commits]).split('\n').map((l) => l.split(' ')[0]!).filter(Boolean);
+  const steps = basePath.split('/').filter(Boolean);
+  const base = [`${baseCommit}^{commit}`, `${baseCommit}^{tree}`, ...steps.map((_, i) => `${baseCommit}:${steps.slice(0, i + 1).join('/')}`)]
+    .map((id) => git(repo, ['rev-parse', '-q', '--verify', id]).trim());
+  const pack = join(repo.view, 'checked.pack');
+  const as = core.authorGitOptions(repo.dir);
+  const run = (args: string[], stdin: 'pipe' | number, stdout: 'ignore' | number, input?: string): void => {
+    const r = spawnSync('git', args, { ...as, env: { ...as.env, GIT_DIR: repo.view }, stdio: [stdin, stdout, 'ignore'], timeout: 120_000, ...(input ? { input } : {}) });
+    if (r.status !== 0) throw new Error(`git ${args[0]} failed`);
+  };
+  const out = openSync(pack, 'wx');
+  try { run(['pack-objects', '-q', '--stdout'], 'pipe', out, `${[...new Set([...ids, ...base])].join('\n')}\n`); } finally { closeSync(out); }
+  const from = openSync(pack, 'r');
+  try { run(['index-pack', '--stdin'], from, 'ignore'); } finally { closeSync(from); }
+  rmSync(join(repo.view, 'objects', 'info', 'alternates'));
+  // The history below is not part of the check, and not here.
+  writeFileSync(join(repo.view, 'shallow'), `${[...new Set([commits.at(-1)!, base[0]!])].join('\n')}\n`);
+}
+
 /** `+added -removed` of one patch's hunks. */
 export function diffstat(content: string): { added: number; removed: number; files: number } {
   let added = 0, removed = 0, inHunk = false;
@@ -70,15 +97,21 @@ export function diffstat(content: string): { added: number; removed: number; fil
 /**
  * Whether `tree` is exactly base + the enabled patches: no uncommitted,
  * untracked or ignored files, the commit `n` below HEAD has the base's tree,
- * and the `n` commits on it have the patches' patch-ids, in order.
+ * and the `n` commits on it have the patches' patch-ids, in order. `copied`:
+ * `tree` is the install's copy, which leaves build output out (LocalFetcher).
  */
-export function verifyPreparedTree(tree: string, series: core.Series, enabled: Array<{ content: string; file: string }>): string | null {
+export function verifyPreparedTree(tree: string, series: core.Series, enabled: Array<{ content: string; file: string }>, copied = false): string | null {
   if (!existsSync(join(tree, '.git'))) return 'the prepared tree is not a patch workspace';
-  try { return core.withGitView(tree, (view) => verifyTree({ dir: tree, view }, series, enabled)); }
+  try { return core.withGitView(tree, (view) => verifyTree({ dir: tree, view }, series, enabled, copied)); }
   catch { return 'the prepared tree could not be read'; }
 }
 
-function verifyTree(tree: Repo, series: core.Series, enabled: Array<{ content: string; file: string }>): string | null {
+function verifyTree(tree: Repo, series: core.Series, enabled: Array<{ content: string; file: string }>, copied: boolean): string | null {
+  const n = enabled.length;
+  const notBase = `the prepared tree is not the series' base ${series.base.commit.slice(0, 12)} plus ${n} patch${n === 1 ? '' : 'es'}`;
+  const heads = Array.from({ length: n + 1 }, (_, i) => tryGit(tree, ['rev-parse', '-q', '--verify', `HEAD~${i}^{commit}`]));
+  if (heads.includes(null)) return notBase;
+  try { takeObjects(tree, heads as string[], series.base.commit, series.base.path ?? ''); } catch { return notBase; }
   // The view's index is empty: every file is compared by content, whatever the workspace's own index says.
   git(tree, ['read-tree', 'HEAD']);
   // A submodule has a config of its own, so git must not look into one: it has to be empty, as a clone leaves it.
@@ -86,14 +119,18 @@ function verifyTree(tree: Repo, series: core.Series, enabled: Array<{ content: s
     const sub = l.startsWith('160000 ') ? l.slice(l.indexOf('\t') + 1) : null;
     if (sub && existsSync(join(tree.dir, sub)) && readdirSync(join(tree.dir, sub)).length) return `the prepared tree has files in the submodule ${sub}`;
   }
-  const status = tryGit(tree, ['status', '--porcelain', '--ignored', '--untracked-files=all', '--ignore-submodules=all']);
-  if (status === null) return 'the prepared tree could not be read';
-  if (status) return `the prepared tree has changes that are not in the series: ${status.split('\n').slice(0, 3).join(', ')}`;
-  const n = enabled.length;
+  // Git shows nothing of a `.git` below the top.
+  const hidden = (readdirSync(tree.dir, { recursive: true }) as string[]).find((f) => f.endsWith(`${sep}.git`) && !f.startsWith(`.git${sep}`));
+  if (hidden) return `the prepared tree has a repository of its own at ${hidden}`;
+  let status: string[];
+  try { status = git(tree, ['status', '--porcelain', '-z', '--no-renames', '--ignored', '--untracked-files=all', '--ignore-submodules=all']).split('\0').filter(Boolean); }
+  catch { return 'the prepared tree could not be read'; }
+  if (copied) status = status.filter((l) => !(l.startsWith(' D ') && l.slice(3).split('/').some((p) => core.DEFAULT_PUBLISH_IGNORE.includes(p))));
+  if (status.length) return `the prepared tree has changes that are not in the series: ${status.slice(0, 3).join(', ')}`;
   const want = series.base.path ? `${series.base.commit}:${series.base.path}` : `${series.base.commit}^{tree}`;
   const baseTree = tryGit(tree, ['rev-parse', '-q', '--verify', want]);
   const atBase = tryGit(tree, ['rev-parse', '-q', '--verify', `HEAD~${n}^{tree}`]);
-  if (!baseTree || !atBase || baseTree !== atBase) return `the prepared tree is not the series' base ${series.base.commit.slice(0, 12)} plus ${n} patch${n === 1 ? '' : 'es'}`;
+  if (!baseTree || !atBase || baseTree !== atBase) return notBase;
   const commits = (tryGit(tree, ['rev-list', '--reverse', `HEAD~${n}..HEAD`]) ?? '').split('\n').filter(Boolean);
   if (commits.length !== n) return `the prepared tree has ${commits.length} commits on the base, the series ${n} enabled patches`;
   const idOf = (patch: string) => (tryGit(tree, ['patch-id', '--stable'], patch) ?? '').split(' ')[0] ?? '';
@@ -158,7 +195,7 @@ export function preparedSeries(opts: {
   lines.push(`Diffstat: ${total.files} file change${total.files === 1 ? '' : 's'}, +${total.added} −${total.removed}`);
   const full = enabled.map((p) => p.content).join('\n');
   const diff = full.length > DIALOG_DIFF_LIMIT ? `${full.slice(0, DIALOG_DIFF_LIMIT)}\n… (clipped: ${full.length} characters in all; the series is in the patch repository at ${rev.slice(0, 12)})` : full;
-  return { binding, lines, diff, patches: enabled.length };
+  return { binding, lines, diff, patches: enabled.length, check: (dir) => verifyPreparedTree(dir, series, enabled, true) };
 }
 
 export const isSeriesError = (x: PreparedSeries | SeriesError): x is SeriesError => 'error' in x;

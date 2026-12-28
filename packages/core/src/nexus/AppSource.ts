@@ -25,13 +25,17 @@
  */
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import {
+  appendFileSync, constants, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync,
+  realpathSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { basename, dirname, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './PublishFiles.js';
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
-import { gitEnv } from '../patches/index.js';
+import { assertGitUrl, GIT_PROTOCOLS, gitEnv, withAuthorGit } from '../patches/index.js';
 
 /** Marker written into every published bundle (git work tree and OCI tarball). */
 export const PUBLISH_MARKER = '.nexus-published.json';
@@ -57,13 +61,15 @@ export interface PublishMarker {
 
 const execFileAsync = promisify(execFile);
 
-function git(cwd: string, args: string[], timeout = 15_000): string {
-  return execFileSync('git', ['-C', cwd, ...args],
-    { stdio: ['ignore', 'pipe', 'pipe'], timeout, env: gitEnv() }).toString().trim();
+type GitOptions = ReturnType<typeof authorGitOptions>;
+
+/** Untrimmed output. */
+function gitRaw(as: GitOptions, args: string[], timeout = 15_000): string {
+  return execFileSync('git', args, { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout }).toString();
 }
 
-function tryGit(cwd: string, args: string[], timeout?: number): string | null {
-  try { return git(cwd, args, timeout) || null; } catch { return null; }
+function tryGit(as: GitOptions, args: string[]): string | null {
+  try { return gitRaw(as, args).trim() || null; } catch { return null; }
 }
 
 /**
@@ -72,7 +78,7 @@ function tryGit(cwd: string, args: string[], timeout?: number): string | null {
  */
 export function cloneUrl(s: string): string {
   const t = s.trim();
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^[^@\s]+@[^:\s]+:/.test(t) || t.startsWith('/')) return t;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t) || /^[^@:/\s]+@[^:/\s]+:/.test(t) || t.startsWith('/')) return t;
   return `https://${t.replace(/\/+$/, '')}${t.endsWith('.git') ? '' : '.git'}`;
 }
 
@@ -83,32 +89,25 @@ export function cloneUrl(s: string): string {
  */
 export function readAppSource(appPath: string, manifest: AppManifest): AppSourceInfo {
   const out: AppSourceInfo = {};
-  // The author's tree may belong to the author (5-main): git runs as its owner (authorGitOptions).
-  const as = authorGitOptions(appPath);
-  const tryGit = (cwd: string, args: string[]): string | null => {
-    try {
-      return execFileSync('git', ['-C', cwd, ...args], { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000 })
-        .toString().trim() || null;
-    } catch { return null; }
-  };
-  const inTree = tryGit(appPath, ['rev-parse', '--is-inside-work-tree']) === 'true';
   const declared = manifest.repository?.url;
-  const origin = inTree ? tryGit(appPath, ['remote', 'get-url', 'origin']) : null;
-  const repo = declared ?? origin;
-  if (repo) out.repository = cloneUrl(repo);
-  // The branch actually published from; the declared one when detached.
-  const branch = (inTree ? tryGit(appPath, ['symbolic-ref', '--short', '-q', 'HEAD']) : null)
-    ?? manifest.repository?.branch;
-  if (branch) out.branch = branch;
-  if (inTree) {
-    const commit = tryGit(appPath, ['rev-parse', 'HEAD']);
+  // The author's tree may belong to the author (5-main) or to root: withAuthorGit has git read it safely either way.
+  withAuthorGit(appPath, (as, repo) => {
+    const inTree = tryGit(as, ['rev-parse', '--is-inside-work-tree']) === 'true';
+    const origin = !inTree ? null : repo ? repo.origin : tryGit(as, ['remote', 'get-url', 'origin']);
+    const url = declared ?? origin;
+    if (url) out.repository = cloneUrl(url);
+    // The branch actually published from; the declared one when detached.
+    const branch = (!inTree ? null : repo ? repo.branch : tryGit(as, ['symbolic-ref', '--short', '-q', 'HEAD']))
+      ?? manifest.repository?.branch;
+    if (branch) out.branch = branch;
+    const commit = inTree ? tryGit(as, ['rev-parse', '-q', '--verify', 'HEAD']) : null;
     if (commit) {
       out.commit = commit;
-      // Only this app's part of the tree counts (monorepo apps).
-      const status = tryGit(appPath, ['status', '--porcelain', '--', '.']);
+      // Only this app's part of the tree counts (monorepo apps). Of a submodule, which no release carries, only its commit.
+      const status = tryGit(as, ['status', '--porcelain', ...(repo ? ['--ignore-submodules=dirty'] : []), '--', '.']);
       if (status) out.dirty = true;
     }
-  }
+  });
   return out;
 }
 
@@ -288,18 +287,19 @@ export interface CheckoutStatus {
   changes:    string[];
 }
 
-function checkoutStatus(appDir: string): CheckoutStatus {
-  // Untrimmed: porcelain's first column is often a space (` M file`).
+/** `as`: git options of a checkout not in place yet; else the tree's own (withAuthorGit). */
+function checkoutStatus(appDir: string, as?: GitOptions): CheckoutStatus {
+  if (!as) return withAuthorGit(appDir, (own, repo) => ({ ...checkoutStatus(appDir, own), ...(repo ? { repository: repo.origin, branch: repo.branch } : {}) }));
   let porcelain = '';
-  try {
-    porcelain = execFileSync('git', ['-C', appDir, 'status', '--porcelain'],
-      { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: gitEnv() }).toString();
-  } catch { /* not a work tree */ }
+  // Not into a submodule as root: it has a config of its own, which could start a program.
+  const subs = process.getuid?.() === 0 && !as.uid ? ['--ignore-submodules=dirty'] : [];
+  // Untrimmed: porcelain's first column is often a space (` M file`).
+  try { porcelain = gitRaw(as, ['status', '--porcelain', ...subs], 60_000); } catch { /* not a work tree */ }
   const changes = porcelain.split('\n').filter(Boolean);
   return {
-    repository: tryGit(appDir, ['remote', 'get-url', 'origin']),
-    branch:     tryGit(appDir, ['symbolic-ref', '--short', '-q', 'HEAD']),
-    head:       tryGit(appDir, ['rev-parse', '--short', 'HEAD']),
+    repository: tryGit(as, ['remote', 'get-url', 'origin']),
+    branch:     tryGit(as, ['symbolic-ref', '--short', '-q', 'HEAD']),
+    head:       tryGit(as, ['rev-parse', '--short', 'HEAD']),
     changes:    changes.slice(0, 50),
   };
 }
@@ -313,9 +313,8 @@ export interface CheckoutOpts {
   branch?:     string;
   /**
    * Where to run the fetch — the one git call that needs credentials — tried
-   * in order until one succeeds. Each runs `git <args>` with the app dir as
-   * its working directory (e.g. inside the app's own sandbox, whose git and
-   * logins are the app's). Default: git here, in the shell.
+   * in order until one succeeds (e.g. inside the app's own sandbox, whose git
+   * and logins are the app's). Default: git here, in the shell.
    */
   fetchVia?:   FetchPlace[];
 }
@@ -324,16 +323,47 @@ export interface CheckoutOpts {
 export interface FetchPlace {
   /** Shown in results and errors, e.g. `app io.example.foo-2` or `shell`. */
   label: string;
-  run:   (gitArgs: string[]) => Promise<unknown>;
+  /** Runs `git <args>` with the app dir as its working directory, or with `gitDir` as its repository (`shell`). */
+  run:   (gitArgs: string[], gitDir: string) => Promise<unknown>;
+  /** It fetches straight into the shell's repository (`gitDir`). Any other place hands over a bundle (fetchElsewhere). */
+  shell?: true;
 }
 
-/** The default fetch place: git in this process's environment. */
-export function shellFetchPlace(appDir: string): FetchPlace {
+/** The default fetch place: git in this process's environment, in the new repository, whose config is the shell's. */
+export function shellFetchPlace(): FetchPlace {
   return {
-    label: 'shell',
-    run: (args) => execFileAsync('git', ['-C', appDir, ...args],
-      { timeout: 300_000, env: gitEnv(), maxBuffer: 16 * 1024 * 1024 }),
+    label: 'shell', shell: true,
+    run: (args, gitDir) => execFileAsync('git', args,
+      { cwd: gitDir, timeout: 300_000, env: { ...gitEnv(), ...GIT_PROTOCOLS, GIT_DIR: gitDir }, maxBuffer: 16 * 1024 * 1024 }),
   };
+}
+
+/** The scratch repository a fetch inside the app's sandbox uses, in the app dir, and the bundle it leaves there. */
+const APP_FETCH_DIR = '.aura-checkout.git';
+const APP_FETCH_BUNDLE = 'checkout.bundle';
+
+/**
+ * Fetch `url` where the app runs. What the app's git leaves is the app's: the shell takes no repository from it
+ * (its config, hooks and refs), only a bundle, which is data: git hashes every object of it.
+ */
+async function fetchElsewhere(place: FetchPlace, appDir: string, gitDir: string, url: string): Promise<void> {
+  const dir = join(appDir, APP_FETCH_DIR);
+  const bundle = join(dirname(gitDir), APP_FETCH_BUNDLE);
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    await place.run(['init', '-q', '--bare', APP_FETCH_DIR], gitDir);
+    await place.run(['-C', APP_FETCH_DIR, 'fetch', '-q', '--tags', '--', url, '+refs/heads/*:refs/remotes/origin/*'], gitDir);
+    await place.run(['-C', APP_FETCH_DIR, 'bundle', 'create', APP_FETCH_BUNDLE, '--remotes', '--tags'], gitDir);
+    // A link would name a file elsewhere, a fifo would hang.
+    const fd = openSync(join(dir, APP_FETCH_BUNDLE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const from = createReadStream('', { fd });
+    if (!fstatSync(fd).isFile()) { from.destroy(); throw new Error('the fetch left no bundle'); }
+    await pipeline(from, createWriteStream(bundle));
+    await shellFetchPlace().run(['fetch', '-q', '--no-tags', '--', bundle, '+refs/remotes/origin/*:refs/remotes/origin/*', '+refs/tags/*:refs/tags/*'], gitDir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(bundle, { force: true });
+  }
 }
 
 export interface CheckoutResult extends CheckoutStatus {
@@ -354,7 +384,7 @@ export interface CheckoutResult extends CheckoutStatus {
  * ONLY difference, so a fresh checkout is clean and the stamp never gets
  * committed. Any other edit to the manifest is left alone.
  */
-function unstampManifest(appDir: string): void {
+function unstampManifest(appDir: string, as: GitOptions): void {
   const strip = (raw: string): string | null => {
     try {
       const doc = JSON.parse(raw) as Record<string, unknown>;
@@ -366,19 +396,17 @@ function unstampManifest(appDir: string): void {
       return JSON.stringify(doc);
     } catch { return null; }
   };
-  const committed = tryGitRaw(appDir, ['show', 'HEAD:app.manifest.json']);
-  if (committed === null) return;
+  let committed: string;
   let onDisk: string;
-  try { onDisk = readFileSync(join(appDir, 'app.manifest.json'), 'utf-8'); } catch { return; }
+  try {
+    committed = gitRaw(as, ['cat-file', 'blob', 'HEAD:app.manifest.json']);
+    // A link would have the shell write elsewhere.
+    if (!lstatSync(join(appDir, 'app.manifest.json')).isFile()) return;
+    onDisk = readFileSync(join(appDir, 'app.manifest.json'), 'utf-8');
+  } catch { return; }
   if (onDisk === committed) return;
   const a = strip(committed);
   if (a !== null && a === strip(onDisk)) writeFileSync(join(appDir, 'app.manifest.json'), committed);
-}
-
-function tryGitRaw(cwd: string, args: string[]): string | null {
-  try {
-    return execFileSync('git', ['-C', cwd, ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: gitEnv() }).toString();
-  } catch { return null; }
 }
 
 /** Which repo an installed app says it is developed in, and why. */
@@ -396,12 +424,14 @@ export function resolveAppRepository(
 
 /**
  * Make `appDir` a git checkout of its source repo, in place. The files are
- * left exactly as installed: `.git` is created, the repo fetched, and HEAD set
+ * left exactly as installed: a repository is made next to the app (what the app
+ * can write starts no program in the shell), the repo fetched, and HEAD set
  * to the release commit (else the `v<version>` tag, else the branch tip) with
  * a mixed reset, so any difference between the release and that commit shows
  * up as local changes rather than being overwritten. The one file it may
  * write: app.manifest.json, back to the repo's version when publish's
- * repository stamp is all that differs. Idempotent: an app that
+ * repository stamp is all that differs. Then the repository becomes the app's
+ * `.git`, as the owner of the app dir. Idempotent: an app that
  * already has `.git` is only reported on.
  */
 export async function checkoutApp(appDir: string, manifest: AppManifest, opts: CheckoutOpts = {}): Promise<CheckoutResult> {
@@ -418,19 +448,26 @@ export async function checkoutApp(appDir: string, manifest: AppManifest, opts: C
     warnings.push(`using publish.repo (${repo.url}) as the source repo — declare it as "repository" in the manifest`);
   }
 
+  assertGitUrl(repo.url);
+  // On the app dir's filesystem, so the finished repository moves into place in one step (the Installer's temporary name).
+  const staging = mkdtempSync(`${appDir}.tmp.`);
+  const gitDir = join(staging, '.git');
+  const as: GitOptions = { cwd: appDir, env: { ...gitEnv(), ...GIT_PROTOCOLS, GIT_DIR: gitDir, GIT_WORK_TREE: appDir } };
+  const git = (args: string[], timeout?: number): string => gitRaw(as, args, timeout).trim();
   try {
-    git(appDir, ['init', '-q']);
-    git(appDir, ['remote', 'add', 'origin', repo.url]);
+    execFileSync('git', ['init', '-q', staging], { cwd: staging, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, env: gitEnv() });
+    git(['remote', 'add', '--', 'origin', repo.url]);
     // The one network call, and it can take minutes: async, so a slow fetch
     // holds only this request, not the shell's event loop. Local git calls
     // stay sync — they are milliseconds. It is also the only call that needs
     // credentials, so it runs where they are (opts.fetchVia), first success wins.
-    const places = opts.fetchVia?.length ? opts.fetchVia : [shellFetchPlace(appDir)];
+    const places = opts.fetchVia?.length ? opts.fetchVia : [shellFetchPlace()];
     const failures: string[] = [];
     let fetchedIn: string | undefined;
     for (const place of places) {
       try {
-        await place.run(['fetch', '--tags', 'origin']);
+        if (place.shell) await place.run(['fetch', '--tags', 'origin'], gitDir);
+        else await fetchElsewhere(place, appDir, gitDir, repo.url);
         fetchedIn = place.label;
         break;
       } catch (err) {
@@ -443,8 +480,8 @@ export async function checkoutApp(appDir: string, manifest: AppManifest, opts: C
     }
     if (failures.length) warnings.push(`fetched in ${fetchedIn} after: ${failures.join('; ')}`);
     // origin/HEAD tells us the remote's default branch.
-    tryGit(appDir, ['remote', 'set-head', 'origin', '--auto']);
-    const remoteDefault = tryGit(appDir, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'])?.replace(/^origin\//, '') ?? null;
+    tryGit(as, ['remote', 'set-head', 'origin', '--auto']);
+    const remoteDefault = tryGit(as, ['symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD'])?.replace(/^origin\//, '') ?? null;
     const branch = opts.branch ?? manifest.repository?.branch ?? marker?.source?.branch ?? remoteDefault ?? 'main';
     // The release's commit: stamped into its manifest, else in its marker
     // (apps that do not declare `repository` but were published from a clone).
@@ -455,7 +492,7 @@ export async function checkoutApp(appDir: string, manifest: AppManifest, opts: C
         ? { commit: marker.source.commit, dirty: !!marker.source.dirty }
         : null;
 
-    const has = (ref: string) => tryGit(appDir, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
+    const has = (ref: string) => tryGit(as, ['rev-parse', '-q', '--verify', `${ref}^{commit}`]);
     let target: CheckoutResult['target'];
     let commit: string | null = null;
     if (opts.ref) {
@@ -487,18 +524,22 @@ export async function checkoutApp(appDir: string, manifest: AppManifest, opts: C
     // Not `git checkout`: every installed file is untracked at this point and
     // checkout refuses to overwrite them. Point the branch at the commit and
     // rebuild only the index (mixed reset); the working tree is never written.
-    git(appDir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
-    git(appDir, ['update-ref', `refs/heads/${branch}`, commit]);
-    git(appDir, ['reset', '-q'], 60_000);
-    unstampManifest(appDir);
-    if (has(`origin/${branch}`)) tryGit(appDir, ['branch', '-q', `--set-upstream-to=origin/${branch}`, branch]);
+    git(['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
+    git(['update-ref', `refs/heads/${branch}`, commit]);
+    git(['reset', '-q'], 60_000);
+    unstampManifest(appDir, as);
+    if (has(`origin/${branch}`)) tryGit(as, ['branch', '-q', `--set-upstream-to=origin/${branch}`, branch]);
     // The publish marker belongs to the release, not to the repo.
-    try { appendFileSync(join(appDir, '.git', 'info', 'exclude'), `\n${PUBLISH_MARKER}\n`); } catch { /* cosmetic */ }
-    return { ...checkoutStatus(appDir), created: true, target, repoFrom: repo.from, fetchedIn, warnings };
-  } catch (err) {
-    // Leave the app as it was: no half-made checkout that blocks updates.
-    rmSync(join(appDir, '.git'), { recursive: true, force: true });
-    throw err;
+    try { appendFileSync(join(gitDir, 'info', 'exclude'), `\n${PUBLISH_MARKER}\n`); } catch { /* cosmetic */ }
+    const status = checkoutStatus(appDir, as);
+    // The checkout is the app owner's, who works in it; git refuses a repository of another user.
+    const { uid, gid } = authorGitOptions(appDir);
+    if (uid !== undefined) execFileSync('chown', ['-hR', `${uid}:${gid!}`, gitDir], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
+    // Last, and only when there is still none: a failure leaves the app as it was, no half-made checkout that blocks updates.
+    renameSync(gitDir, join(appDir, '.git'));
+    return { ...status, created: true, target, repoFrom: repo.from, fetchedIn, warnings };
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
   }
 }
 

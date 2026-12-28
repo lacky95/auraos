@@ -149,7 +149,10 @@ anything ever committed. Instead every release records **where it came from**:
   `"commit": ""` there.
 - Every release also gets `.nexus-published.json` with the same source repo
   (`repository.url`, else the checkout's `origin`) and commit, flagged `dirty`
-  when the tree had uncommitted changes. OCI releases carry the pair as the
+  when the tree had uncommitted changes. In an app dir that belongs to root,
+  AuraOS runs no clean filter of the repository (Git LFS is one), so a filtered
+  file that was touched since git last looked at it also counts as changed; the
+  files that ship are the same. OCI releases carry the pair as the
   standard `org.opencontainers.image.source` / `.revision` annotations too.
 
 ## 3. See it in the store

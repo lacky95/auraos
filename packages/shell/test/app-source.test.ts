@@ -8,7 +8,8 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as core from '@aura/core';
@@ -687,6 +688,93 @@ test('activate: a change the workspace\'s own git state hides is found', async (
   const r = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
   assert.deepEqual([r.status, r.body.error], [422, 'tree-mismatch']);
   assert.match(r.body.message, /src\/index\.astro/);
+});
+
+test('activate: the copy that is installed is checked, not only the workspace, which stays writable the whole time', async () => {
+  const { rev, ws } = seriesWorkspace('default', 1, (d) => put(join(d, 'src', 'index.astro'), 'patched\n'));
+  const appDir = join(scopes[1]!.appsDir, 'io.shop.app');
+  // The Terminal writes after the shell checked the workspace and before the install copies it.
+  const racing = (change: () => void): AppSourceDeps => {
+    const d = deps();
+    const late = Object.create(nexus) as core.NexusManager;
+    late.install = (opts) => { change(); return nexus.install(opts); };
+    return { ...d, nexus: late };
+  };
+  const changes: Array<[string, () => void, () => void]> = [
+    ['another content', () => put(join(ws, 'src', 'index.astro'), 'evil\n'), () => put(join(ws, 'src', 'index.astro'), 'patched\n')],
+    ['one more file', () => put(join(ws, 'src', 'more.astro'), 'evil\n'), () => rmSync(join(ws, 'src', 'more.astro'))],
+    ['a repository inside', () => put(join(ws, 'src', '.git', 'x.astro'), 'evil\n'), () => rmSync(join(ws, 'src', '.git'), { recursive: true })],
+    ['no repository', () => renameSync(join(ws, '.git'), `${ws}.git`), () => renameSync(`${ws}.git`, join(ws, '.git'))],
+  ];
+  for (const [name, change, undo] of changes) {
+    const r = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', racing(change)));
+    assert.deepEqual([r.status, r.body.error], [400, 'tree-mismatch'], `${name}: ${JSON.stringify(r.body)}`);
+    undo();
+  }
+  assert.equal(store.records.size, 0, 'the owner was never asked');
+
+  // The same after the approval.
+  const asked = await read(await activatePrepared(req('POST', { workspace: 1, rev }), 'io.shop.app', deps()));
+  assert.equal(asked.status, 202, JSON.stringify(asked.body));
+  await store.approve(asked.body.approvalId, DECIDER);
+  const header = { 'x-aura-approval': asked.body.approvalId as string };
+  const late = await read(await activatePrepared(req('POST', { workspace: 1, rev }, header), 'io.shop.app', racing(changes[0]![1])));
+  assert.deepEqual([late.status, late.body.error], [400, 'tree-mismatch']);
+  assert.equal(readFileSync(join(appDir, 'src', 'index.astro'), 'utf-8'), 'v1\n', 'nothing installed');
+  changes[0]![2]();
+  assert.equal((await activatePrepared(req('POST', { workspace: 1, rev }, header), 'io.shop.app', deps())).status, 200, 'the approval still fits the checked tree');
+});
+
+test('activate: the install\'s copy leaves tracked build output out; that is no change, any other missing file is', () => {
+  const tree = mkdtempSync(join(tmpdir(), 'aura-copy-'));
+  const g = (...args: string[]) => execFileSync('git', ['-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  for (const f of ['a.js', 'b.js', 'dist/x.js', 'sub/dist/y.js']) put(join(tree, f), '1\n');
+  g('init', '-q', '-b', 'main'); g('add', '-A'); g('commit', '-qm', 'base');
+  const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: g('rev-parse', 'HEAD') }, patches: [] } as unknown as core.Series;
+  for (const d of ['dist', 'sub/dist']) rmSync(join(tree, d), { recursive: true });
+  assert.match(verifyPreparedTree(tree, series, []) ?? '', /dist\/x\.js/);
+  assert.equal(verifyPreparedTree(tree, series, [], true), null);
+  rmSync(join(tree, 'b.js'));
+  assert.match(verifyPreparedTree(tree, series, [], true) ?? '', /b\.js/);
+  rmSync(tree, { recursive: true, force: true });
+});
+
+test('activate: objects forged under the base\'s ids are found: the base commit is its content, not its name', () => {
+  for (const path of ['', 'apps/one']) {
+    const tree = mkdtempSync(join(tmpdir(), 'aura-forged-'));
+    const g = (args: string[], input?: string) => execFileSync('git', ['-C', tree, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { ...(input !== undefined ? { input } : {}), stdio: ['pipe', 'pipe', 'pipe'] }).toString().trim();
+    const files = join(tree, path);
+    put(join(files, 'src', 'a.js'), 'good\n');
+    g(['init', '-q', '-b', 'main']); g(['add', '-A']); g(['commit', '-qm', 'upstream']);
+    const base = g(['rev-parse', 'HEAD']);
+    // The workspace of an app in a subdirectory holds only that directory.
+    const appTree = (rev: string) => g(['rev-parse', path ? `${rev}:${path}` : `${rev}^{tree}`]);
+    const series = { v: 2, target: { kind: 'app', appId: 'io.t.app' }, base: { repository: 'x', commit: base, ...(path ? { path } : {}) }, patches: [] } as unknown as core.Series;
+    const workspace = (of: string) => {
+      g(['checkout', '-q', '--detach', g(['commit-tree', of, '-m', 'workspace'])]);
+      g(['clean', '-qfdx']);
+    };
+    workspace(appTree(base));
+    assert.equal(verifyPreparedTree(tree, series, []), null, 'the honest tree');
+
+    // Other content, and a tree of the upstream commit replaced by one that names it. (Git hashes a commit and its top tree when it reads them, no tree below.)
+    const blob = g(['hash-object', '-w', '--stdin'], 'evil\n');
+    const evilSrc = g(['mktree'], `100644 blob ${blob}\ta.js\n`);
+    const evil = g(['mktree'], `040000 tree ${evilSrc}\tsrc\n`);
+    const entry = (mode: string, name: string, to: string) => Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(to, 'hex')]);
+    const id = g(['rev-parse', `${base}:${path ? 'apps' : 'src'}`]);
+    const body = path ? entry('40000', 'one', evil) : entry('100644', 'a.js', blob);
+    const file = join(tree, '.git', 'objects', id.slice(0, 2), id.slice(2));
+    rmSync(file);
+    writeFileSync(file, deflateSync(Buffer.concat([Buffer.from(`tree ${body.length}\0`), body])));
+    workspace(path ? evil : appTree(base));
+    put(join(tree, 'src', 'a.js'), 'evil\n');
+    g(['read-tree', 'HEAD']);
+    assert.equal(g(['status', '--porcelain']), '', 'git itself takes the forged tree');
+    assert.equal(appTree(base), g(['rev-parse', 'HEAD^{tree}']));
+    assert.match(verifyPreparedTree(tree, series, []) ?? 'accepted', /is not the series' base|could not be read/, path);
+    rmSync(tree, { recursive: true, force: true });
+  }
 });
 
 test('activate: a submodule is never looked into: empty is fine, files in it are refused', () => {

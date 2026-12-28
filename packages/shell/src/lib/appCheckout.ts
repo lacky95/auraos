@@ -73,7 +73,7 @@ export function liveCheckoutDeps(): CheckoutDeps {
           run: (args) => mgr().execInApp(t.appId, ['git', ...args], { env: { GIT_TERMINAL_PROMPT: '0' }, timeoutMs: 300_000 }),
         });
       }
-      fetchVia.push(core.shellFetchPlace(t.appDir));
+      fetchVia.push(core.shellFetchPlace());
       return { ...await core.checkoutApp(t.appDir, manifest, { ...opts, fetchVia }) };
     },
   };

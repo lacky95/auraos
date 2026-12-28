@@ -26,7 +26,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuraErrorBody } from '../errors/contracts.js';
-import { authorGitOptions } from '../patches/index.js';
+import { authorGitOptions, withAuthorGit } from '../patches/index.js';
 
 export { authorGitOptions };
 
@@ -166,14 +166,15 @@ function ignoredByManifest(rel: string, ignore: string[]): boolean {
 
 /** Git's view of the dir, or null when it is not inside a work tree. */
 function gitCandidates(appPath: string): string[] | null {
-  const as = authorGitOptions(appPath);
   try {
-    const inside = execFileSync('git', ['-C', appPath, 'rev-parse', '--is-inside-work-tree'],
-      { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 }).toString().trim();
-    if (inside !== 'true') return null;
-    const out = execFileSync('git', ['-C', appPath, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-      { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }).toString();
-    return out.split('\0').filter(Boolean);
+    return withAuthorGit(appPath, (as) => {
+      const inside = execFileSync('git', ['-C', appPath, 'rev-parse', '--is-inside-work-tree'],
+        { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 10_000 }).toString().trim();
+      if (inside !== 'true') return null;
+      const out = execFileSync('git', ['-C', appPath, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+        { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }).toString();
+      return out.split('\0').filter(Boolean);
+    });
   } catch { return null; }
 }
 
@@ -220,10 +221,10 @@ export function publishFileList(appPath: string, opts: PublishFileOpts): Publish
 /** A tracked file that is runtime data or a secret, and the deny-list reason. */
 export interface TrackedRuntimeFile { file: string; reason: string }
 
-function gitText(appPath: string, args: string[]): string | null {
+function gitText(as: ReturnType<typeof authorGitOptions>, args: string[]): string | null {
   try {
-    return execFileSync('git', ['-C', appPath, '-c', 'core.quotePath=false', ...args],
-      { ...authorGitOptions(appPath), stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }).toString();
+    return execFileSync('git', ['-c', 'core.quotePath=false', ...args],
+      { ...as, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 256 * 1024 * 1024 }).toString();
   } catch { return null; }
 }
 
@@ -235,30 +236,37 @@ function gitText(appPath: string, args: string[]): string | null {
  * the work tree. [] outside a git work tree. Names only: nothing is printed.
  * Throws RuntimeDataTrackedError when the dir has a `.git` that git cannot
  * read, or a part of it: an unread repository is not a clean one.
+ * `pushing` needs the refs, so it is plain git: for the CLI, in the author's own
+ * session and before their own `git push`, never for the shell.
  */
 export function trackedRuntimeData(appPath: string, appId: string, opts: { pushing?: string[] } = {}): TrackedRuntimeFile[] {
+  return opts.pushing?.length ? trackedFiles(authorGitOptions(appPath), appPath, appId, opts.pushing)
+    : withAuthorGit(appPath, (as) => trackedFiles(as, appPath, appId, []));
+}
+
+function trackedFiles(as: ReturnType<typeof authorGitOptions>, appPath: string, appId: string, pushing: string[]): TrackedRuntimeFile[] {
   const found = new Map<string, string>();
   const check = (rel: string, blob: string) => {
     if (!rel || found.has(rel)) return;
     const reason = withheldReason(rel, appId, () => {
-      const text = gitText(appPath, ['cat-file', 'blob', blob]);
+      const text = gitText(as, ['cat-file', 'blob', blob]);
       if (text !== null) return text;
       // A submodule has a commit there, not a file.
       const [commit] = blob.split(':');
-      const entry = gitText(appPath, commit ? ['ls-tree', commit, '--', rel] : ['ls-files', '-s', '--', rel]);
+      const entry = gitText(as, commit ? ['ls-tree', commit, '--', rel] : ['ls-files', '-s', '--', rel]);
       if (entry?.startsWith('160000 ')) return '';
       throw unchecked(appId, rel);
     });
     if (reason && SENSITIVE_REASONS.has(reason)) found.set(rel, reason);
   };
-  const index = gitText(appPath, ['ls-files', '-z', '--cached']);
+  const index = gitText(as, ['ls-files', '-z', '--cached']);
   if (index === null) {
     if (existsSync(join(appPath, '.git'))) throw unchecked(appId, 'its tracked files');
     return [];
   }
   for (const rel of index.split('\0')) check(rel, `:./${rel}`);
-  if (opts.pushing?.length) {
-    const log = gitText(appPath, ['log', '-z', '--format=%x01%H', '--name-only', '--relative', '--diff-filter=AMRC', ...opts.pushing, '--']);
+  if (pushing.length) {
+    const log = gitText(as, ['log', '-z', '--format=%x01%H', '--name-only', '--relative', '--diff-filter=AMRC', ...pushing, '--']);
     if (log === null) throw unchecked(appId, 'the commits to push');
     for (const chunk of log.split('\x01')) {
       const [commit, ...names] = chunk.replace('\0\n', '\0').split('\0').filter(Boolean);
