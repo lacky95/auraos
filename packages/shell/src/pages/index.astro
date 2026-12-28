@@ -2281,8 +2281,10 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
    * "something happened" signal, matching the cold-launch visual.
    */
   // ── Free-flight activities: take off from a window ─────────────────────
-  // Apps that declare `system.overlay` may fly; the title bar's ✈ button
-  // (slotMarkup.ts) shows only for their activities. Looked up once per app.
+  // Apps that request `shell.flight` may fly (the server also needs the owner's
+  // grant and answers 403 without it); the title bar's ✈ button (slotMarkup.ts)
+  // shows only for their activities. Looked up once per app. `system.overlay`
+  // is its old name, read for one release (owner, 2026-12-23).
   const flightableApps = new Map<string, boolean | 'pending'>();
   function isFlightable(appId: string): boolean {
     const known = flightableApps.get(appId);
@@ -2291,7 +2293,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       fetch(`/api/apps/${encodeURIComponent(appId)}/status`)
         .then((r) => r.json())
         .then((d: { manifest?: { permissions?: string[] } }) => {
-          const yes = !!d.manifest?.permissions?.includes('system.overlay');
+          const yes = !!d.manifest?.permissions?.some((p) => p === 'shell.flight' || p === 'system.overlay');
           flightableApps.set(appId, yes);
           if (yes) renderLayout();
         })
