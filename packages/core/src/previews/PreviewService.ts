@@ -7,7 +7,7 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { removeTree } from '../identity/index.js';
+import { removeTree } from '../system/privateDir.js';
 import type { AppInstance } from '../types/instance.js';
 import type { PreviewPorts, PreviewService, PreviewStart } from './types.js';
 import { PREVIEW_IDLE_MS } from './preview.js';

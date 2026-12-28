@@ -29,11 +29,12 @@
  */
 import {
   closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync,
-  renameSync, rmSync, writeSync,
+  renameSync, writeSync,
 } from 'node:fs';
 import { join, posix } from 'node:path';
 import { APP_HOMES_SUBPATH } from './plan.js';
 import { isPersonalHomePath, type HomeImportMarkers } from './importMarkers.js';
+import { removeTree } from '../system/privateDir.js';
 import type { LinuxIdentity } from '../identity/types.js';
 
 const DIR_FLAGS = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -283,7 +284,7 @@ function removeDir(dir: string): boolean {
   if (st.isSymbolicLink() || !st.isDirectory()) throw new AppHomeAdminError('unsafe', `${dir} is not a directory`);
   const gone = `${dir}.removed-${process.pid}-${Date.now()}`;
   renameSync(dir, gone);
-  rmSync(gone, { recursive: true, force: true });
+  removeTree(gone);
   return true;
 }
 

@@ -33,7 +33,7 @@ import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import { authorGitOptions, DEFAULT_PUBLISH_IGNORE, isRuntimeDataEntry } from './PublishFiles.js';
-import { removeTree } from '../identity/index.js';
+import { removeTree } from '../system/privateDir.js';
 import { NEXUS_APP_ID, SETTINGS_APP_ID, TERMINAL_APP_ID } from '../system/systemApps.js';
 import { isDevCheckout } from '../app-manager/contracts.js';
 import { assertGitUrl, GIT_PROTOCOLS, gitEnv, withAuthorGit, type AuthorRepo } from '../patches/index.js';

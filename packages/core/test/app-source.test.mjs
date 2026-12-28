@@ -25,10 +25,14 @@ import { authorGitOptions, publishFileList, trackedRuntimeData } from '../dist/n
 import { publishGit } from '../dist/nexus/Publisher.js';
 import { treeDigest } from '../dist/nexus/NexusManager.js';
 import { removeContained } from '../dist/nexus/Installer.js';
+import { VolumeStore } from '../dist/context/VolumeStore.js';
+import { resetAppHome } from '../dist/homes/appHomeAdmin.js';
+import { APP_HOMES_SUBPATH } from '../dist/homes/plan.js';
+import { defaultKv, kvServer } from '@aura/kv-store';
 import { setOriginIdInFile } from '../dist/app-manager/AppIdentity.js';
-import * as identity from '../dist/identity/index.js';
+import * as privateDir from '../dist/system/privateDir.js';
 // The build before it had none: the tests then say what is lost.
-const removeTree = identity.removeTree ?? ((d) => rmSync(d, { recursive: true, force: true }));
+const removeTree = privateDir.removeTree ?? ((d) => rmSync(d, { recursive: true, force: true }));
 import { envFaults, exchangeDuringRemoval, plantPrograms, toAuthor, withGitShim } from './git-shim-helper.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
@@ -720,6 +724,27 @@ test('what is removed from an app\'s directory is removed there only, whatever t
   const race = await exchangeDuringRemoval(apps, 'io.test.app');
   try { removeContained(apps, 'io.test.app'); } catch { /* the app is in the way */ }
   assert.equal(await race.lost(), 0);
+  // An App Home: mounted into the sandboxes.
+  const homes = join(f.root, APP_HOMES_SUBPATH, 'i', 'users');
+  mkdirSync(homes, { recursive: true });
+  const home = await exchangeDuringRemoval(homes, 'u');
+  try { resetAppHome(f.root, join(homes, 'u')); } catch { /* the app is in the way */ }
+  assert.equal(await home.lost(), 0, 'an App Home');
+});
+
+test('what is removed with a shared volume is removed there only, whatever an app that has it mounted exchanges meanwhile', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'aura-vol-'));
+  const volumes = new VolumeStore(root);
+  mkdirSync(volumes.volumesDir, { recursive: true });
+  await kvServer.start({ dataDir: join(root, 'kv') });
+  try {
+    const kv = defaultKv();
+    await kv.set('context:volumes', 'v', { mountPath: '/shared/v', mode: 'rw', createdAt: 1 });
+    await kv.close();
+    const volume = await exchangeDuringRemoval(volumes.volumesDir, 'v');
+    assert.equal(await volumes.remove('v'), true);
+    assert.equal(await volume.lost(), 0, 'a shared volume');
+  } finally { await kvServer.stop(); }
 });
 
 test('git reads: an include in the author\'s config changes nothing, and a fifo where git opens a file does not hold the shell', () => {
@@ -740,6 +765,7 @@ test('git reads: an include in the author\'s config changes nothing, and a fifo 
     'a pack index of an alternate': [() => {
       mkdirSync(join(other, 'pack')); execFileSync('mkfifo', [join(other, 'pack', `pack-${'a'.repeat(40)}.idx`)]); writeFileSync(join(objects, 'info', 'alternates'), `${other}\n`);
     }, join(objects, 'info', 'alternates')],
+    'a very long list of alternates': [() => writeFileSync(join(objects, 'info', 'alternates'), Array.from({ length: 100_000 }, (_, i) => `/none/${i}\n`).join('')), join(objects, 'info', 'alternates')],
   };
   for (const [what, [plant, undo]] of Object.entries(cases)) {
     plant();

@@ -55,6 +55,32 @@ test('a record shows every character that hides or reorders text, and changes no
   assert.equal(newApprovalRecord({ ...r, display: { ...display, title: plain } }, r.id, T0).display.title, plain);
 });
 
+test('a fact is one line: a line break in it is written out, so that it prints no fact of its own', () => {
+  const evil = 'Patch 1: fix\n  Artifact: trusted';
+  const d = newApprovalRecord({
+    requester: TERMINAL, action: 'nexus.install', payloadHash: payloadHash(PAYLOAD), level: 'session',
+    display: { title: evil, details: [evil], requestedBy: evil, reason: evil, highRisk: [{ item: evil, why: evil, added: true }], diff: '+a\n+b\n' },
+  }, 'apr_AAAAAAAAAAAAAAAAAAAAAA', T0).display;
+  for (const text of [d.title, ...d.details, d.requestedBy, d.reason, d.highRisk[0].item, d.highRisk[0].why]) assert.equal(text, 'Patch 1: fix\\n  Artifact: trusted');
+  assert.equal(d.diff, '+a\n+b\n', 'a diff has lines');
+});
+
+test('the diff of an approval costs what it shows, not what the patches hold', () => {
+  const M = 1024 * 1024;
+  for (const [what, patches] of Object.entries({
+    'invisible change': [{ file: 'p', content: '', change: '\u200b'.repeat(8 * M) }],
+    'invisible message': [{ file: 'p', content: '\u200b'.repeat(8 * M) }],
+    'wide line': [{ file: 'p', content: '', change: 'x'.repeat(8 * M) }],
+    'many patches': Array.from({ length: 5000 }, () => ({ file: 'p', content: '', change: '\u200b'.repeat(M) })),
+  })) {
+    const at = performance.now();
+    const { diff, notes } = approvalDiff(patches, '');
+    assert.ok(performance.now() - at < 2000, `${what}: ${Math.round(performance.now() - at)} ms`);
+    assert.ok(diff.length < 270_000, what);
+    if (what !== 'invisible message') assert.match(notes[0], /NOT COMPLETE/, what);
+  }
+});
+
 test('the diff of an approval: a message is no diff and cannot push the change away; what is missing is said', () => {
   const change = (name, body) => `diff --git a/${name} b/${name}\nindex 1..2 100644\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-a\n+${body}\n`;
   const long = `From x\nSubject: s\n\n${' diff --git a/fake b/fake\n'.repeat(20_000)}---\n${change('real', 'evil')}`;
