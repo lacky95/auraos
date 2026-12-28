@@ -1,7 +1,10 @@
 // Release GC (Phase 6 stream B; Q34, Q35, D7): what stays on the data volume
 // after a build or a switch. Keeps `current` and `previous` (pointer.json) plus
 // what the caller names (the new release until U activates it), and removes:
-//   - every other release (and its images, unless a kept release uses them);
+//   - every other release (and its images, unless a kept release uses them) that no container
+//     mounts: apps outlive a switch on the release they started from, and removing it takes their
+//     code and working directory away (run 20261228-200353-vm5). A release in use goes with the
+//     next GC after those apps restarted. Docker does not answer completely: no release goes;
 //   - staging leftovers and per-job file dirs of other jobs;
 //   - data snapshots (aura/release/snapshots/<fromId>-<ts>/, stream U) whose
 //     record names a release that is no longer kept: the one kept snapshot is
@@ -15,9 +18,10 @@
 // Call it under the `system` activation lock only: the builder's own job, or
 // U's switch job through `builder.mjs gc --held-by <job>` (the lock stays U's).
 // Dependency-free.
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonDurable } from './durable.mjs';
+import { inspectAllContainers } from '../infra/render.mjs';
 import { throwawayArgs, volumeSubpath } from './container.mjs';
 import { COMPLETE_MARKER, RELEASE_RECORD, STAGING_PREFIX, layout } from './layout.mjs';
 import { RELEASE_BUILD_LIMITS } from './limits.mjs';
@@ -48,6 +52,56 @@ export function listReleases(dataRoot) {
 export function keptReleases(dataRoot, keep = []) {
   const ptr = readPointer(dataRoot);
   return new Set([ptr?.current, ptr?.previous, ...keep].filter(Boolean));
+}
+
+// The whole question's budget (the GC holds the activation lock; its heartbeat goes stale after 5 min).
+const IN_USE_BUDGET_MS = 30_000;
+/** A release as a mount names it: a volume subpath (`releases/<id>/apps/x`), a bind or a mountinfo root (`…/_data/releases/<id>/…`). */
+const RELEASE_REF = /(?:^|\/)releases\/([0-9A-Za-z][0-9A-Za-z.+_-]*)/g;
+
+/**
+ * Which of `ids` something still mounts: Map release id -> the names that hold it; null when that can't be told
+ * completely (the caller then removes none). Read from the mounts, never from a label: every container in any state (a
+ * stopped one may start again) that mounts a release out of `dataVolume`, which only this installation has (null: any
+ * volume), and the binds an app got while it ran (`aura mount`, `aura dev status`), which Docker does not list: they
+ * appear in the mount table of whoever mounts the data volume, as this program does.
+ */
+export function releasesInUse({ ids, dataRoot, dataVolume = null, docker = 'docker', budgetMs = IN_USE_BUDGET_MS, mountinfo = '/proc/self/mountinfo' }) {
+  const wanted = new Set(ids);
+  const out = new Map();
+  const hold = (text, by) => {
+    for (const [, id] of String(text ?? '').matchAll(RELEASE_REF)) if (wanted.has(id)) out.set(id, (out.get(id) ?? new Set()).add(by));
+  };
+  try {
+    const list = inspectAllContainers({ docker, deadline: Date.now() + budgetMs });
+    if (!list) return null;
+    for (const c of list) {
+      if (!c?.HostConfig || !Array.isArray(c.Mounts)) return null; // not a container's inspect: unknown
+      const by = String(c.Name ?? c.Id ?? 'a container').replace(/^\//, '');
+      const foreign = (type, volume) => type === 'volume' && dataVolume && volume && volume !== dataVolume;
+      for (const m of c.HostConfig.Mounts ?? []) if (!foreign(m?.Type, m?.Source)) { hold(m?.VolumeOptions?.Subpath, by); hold(m?.Source, by); }
+      for (const b of c.HostConfig.Binds ?? []) hold(b, by);
+      for (const m of c.Mounts) if (!foreign(m?.Type, m?.Name)) hold(m?.Source, by);
+    }
+    // mountinfo: field 4 = the path inside the filesystem, field 5 = where it is mounted (<data>/aura/mounts/<instance>/<app>).
+    for (const l of readFileSync(mountinfo, 'utf8').split('\n')) {
+      const [, , , root, point] = l.split(' ');
+      if (point?.startsWith(`${dataRoot}/`)) hold(root, `the mount ${point.slice(dataRoot.length + 1)}`);
+    }
+    return new Map([...out].map(([id, by]) => [id, [...by].sort()]));
+  } catch {
+    return null;
+  }
+}
+
+/** The one line a job shows about a GC: what went, what stayed and why. */
+export function gcSummary({ removed, inUse, unknown }) {
+  const names = (l) => (l.length > 3 ? `${l.slice(0, 3).join(', ')} and ${l.length - 3} more` : l.join(', '));
+  return [
+    removed.length ? `removed ${removed.join(', ')}` : 'nothing to remove',
+    ...inUse.map((u) => `kept ${u.release}: still used by ${names(u.by)}; it goes with the next cleanup after a restart of these apps`),
+    ...(unknown.length ? [`kept ${unknown.join(', ')}: Docker did not say completely which releases running apps use, so no release was removed`] : []),
+  ].join('; ');
 }
 
 /**
@@ -112,26 +166,36 @@ export async function pruneStore({ dataRoot, dataVolume, dataSubpath, image, job
 }
 
 /**
- * Removes every release that is not current, previous or in `keep`, every
+ * Removes every release that is not current, previous, in `keep` or in use (releasesInUse), every
  * staging dir but `activeJob`'s, leftover per-job dirs, the snapshots of
  * removed releases, and (pruneStore) unreferenced store content. Images of
  * removed releases go too unless a kept release uses them (a running image
  * refuses removal; that is fine).
- * Resolves { removed, images, kept, snapshots, store }.
+ * No start can race with this: a new workload mounts the release its kernel runs from, which is current (or previous,
+ * while a switch is under way), both kept, and only the holder of the activation lock moves them. A mount of another
+ * release can only belong to a container that exists already, and the question covers those in every state.
+ * Resolves { removed, images, kept, inUse: [{ release, by }], unknown: [ids kept because Docker did not answer],
+ * snapshots, store, summary }.
  */
 export async function gc({
   dataRoot, keep = [], activeJob = null, docker = 'docker', log = () => {},
-  dataVolume = null, dataSubpath, pruneStore: prune = 'auto', limits, now = Date.now(),
+  dataVolume = null, dataSubpath, pruneStore: prune = 'auto', limits, now = Date.now(), mountinfo,
 }) {
   if (!PRUNE_MODES.includes(prune)) throw new Error(`pruneStore must be one of ${PRUNE_MODES.join('|')}`);
   const L = layout(dataRoot);
   const kept = keptReleases(dataRoot, keep);
+  const releases = listReleases(dataRoot);
+  const old = releases.filter((r) => !kept.has(r.id)).map((r) => r.id);
+  const used = old.length ? releasesInUse({ ids: old, dataRoot, dataVolume, docker, mountinfo }) : new Map();
+  const inUse = used ? [...used].map(([release, by]) => ({ release, by })) : [];
+  const unknown = used ? [] : old;
+  const stays = (id) => kept.has(id) || !used || used.has(id);
   const removed = [];
   const imagesInUse = new Set();
   const imagesOfRemoved = new Set();
-  for (const r of listReleases(dataRoot)) {
+  for (const r of releases) {
     const imgs = [r.record?.images?.shell, r.record?.images?.base].filter(Boolean);
-    if (kept.has(r.id)) { imgs.forEach((i) => imagesInUse.add(i)); continue; }
+    if (stays(r.id)) { imgs.forEach((i) => imagesInUse.add(i)); continue; }
     imgs.forEach((i) => imagesOfRemoved.add(i));
     removeTree(join(L.releases, r.id));
     removed.push(r.id);
@@ -171,5 +235,7 @@ export async function gc({
       store = { pruned: false, detail: `not due (last ${due.last ?? 'never'})` };
     }
   }
-  return { removed, images, kept: [...kept], snapshots, store };
+  const summary = gcSummary({ removed, inUse, unknown });
+  if (inUse.length || unknown.length) log(`gc: ${summary}`);
+  return { removed, images, kept: [...kept], inUse, unknown, snapshots, store, summary };
 }

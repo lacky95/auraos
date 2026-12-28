@@ -618,7 +618,7 @@ export async function build(o) {
       if (o.firstInstall && !readPointer(o.dataRoot)) writeFirstPointer(o.dataRoot, { id, jobId, line });
       begin('gc');
       const g = await gc({ dataRoot: o.dataRoot, keep: [id], activeJob: jobId, docker, log, dataVolume: o.dataVolume, dataSubpath: o.dataSubpath, pruneStore: o.pruneStore ?? 'auto', limits: o.limits });
-      done('gc', g.removed.length ? `removed ${g.removed.join(', ')}` : 'nothing to remove');
+      done('gc', g.summary);
       return finish({ ok: true, id, reused: true, release: readJson(join(L.release(id), RELEASE_RECORD)) });
     }
 
@@ -966,7 +966,7 @@ export async function build(o) {
     // 13. gc (Q34): current + previous, and the new release until U activates it
     begin('gc');
     const g = await gc({ dataRoot: o.dataRoot, keep: [id], activeJob: jobId, docker, log, dataVolume: o.dataVolume, dataSubpath: o.dataSubpath, pruneStore: o.pruneStore ?? 'auto', limits: o.limits });
-    done('gc', g.removed.length ? `removed ${g.removed.join(', ')}` : 'nothing to remove');
+    done('gc', g.summary);
     return finish({ ok: true, id, reused: false, release: record });
   } catch (e) {
     const err = e instanceof BuildError ? e : new BuildError('internal', e.message);

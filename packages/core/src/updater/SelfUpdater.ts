@@ -2205,7 +2205,7 @@ if [ -n "$STARTED" ] && wait_healthy "$SINCE" && { step health done "kernel read
     if [ "$MODE" = "release" ]; then
       # 6B.B: old releases, their images and snapshots go under THIS job's lock (current + previous kept).
       G=$(node "$BUILDER" gc --data-root "$DATA" --data-volume "$VOL" --held-by "$ID" 2>>"$LOGFILE") \
-        && say verifying "gc: $(printf '%s' "$G" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write((j.removed||[]).length?"removed "+j.removed.join(", "):"nothing to remove")}catch{process.stdout.write("done")}})')" \
+        && say verifying "gc: $(printf '%s' "$G" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j.summary||((j.removed||[]).length?"removed "+j.removed.join(", "):"nothing to remove"))}catch{process.stdout.write("done")}})')" \
         || say verifying "gc failed (the release is active; old releases stay until the next gc): $(printf '%s' "$G" | field error)"
     fi
     step rollback skipped "not needed"

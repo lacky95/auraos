@@ -6,7 +6,7 @@
 // builder refusal, the image fingerprint and the engines.node check.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { hostname } from 'node:os';
@@ -436,6 +436,114 @@ test('GC: the pnpm store is pruned monthly, after the releases go, in a throwawa
   assert.equal(readFileSync(stamp, 'utf8'), failed);
   assert.notEqual(before, '');
   await assert.rejects(go({ pruneStore: 'weekly' }), /pruneStore must be one of auto\|now\|never/);
+});
+
+/** A container as `docker inspect` lists it: `sub` of the data volume at `target`, as the kernel mounts a release (systemTreeArgs.ts). */
+const appOn = (n, name, sub, { volume = 'test_aura-app-data', labels = { 'aura.system-id': 'x' }, running = true } = {}) => ({
+  Id: String(n).repeat(64), Name: `/${name}`, State: { Running: running }, Config: { Labels: labels },
+  HostConfig: { Mounts: [{ Type: 'volume', Source: volume, Target: '/workspace/packages', ReadOnly: true, VolumeOptions: { Subpath: sub } }] },
+  Mounts: [{ Type: 'volume', Name: volume, Source: `/var/lib/docker/volumes/${volume}/_data`, Destination: '/workspace/packages' }],
+});
+function gcSetup(...ids) {
+  const s = setup();
+  for (const id of ids) fakeRelease(s.L, id);
+  mkdirSync(dirname(s.L.pointer), { recursive: true });
+  writeFileSync(s.L.pointer, JSON.stringify({ v: 1, current: 'cur-1', previous: 'prev-1' }));
+  const mountinfo = join(s.data, 'mountinfo');
+  writeFileSync(mountinfo, '1 0 0:1 / / rw - overlay overlay rw\n');
+  const log = [];
+  const containers = (l) => writeFileSync(join(s.fake.state, 'containers.json'), JSON.stringify(l));
+  const gc = (o = {}, env = {}) => withEnv({ ...s.fake.env, ...env }, () => GC.gc({ dataRoot: s.data, dataVolume: 'test_aura-app-data', pruneStore: 'never', mountinfo, log: (l) => log.push(l), ...o }));
+  const onDisk = () => readdirSync(s.L.releases).filter((n) => !n.startsWith('.')).sort();
+  return { ...s, mountinfo, log, containers, gc, onDisk };
+}
+
+test('GC keeps a release a container still mounts, with its images; it goes with the next GC after the apps restarted (run 20261228-200353-vm5)', async () => {
+  const s = gcSetup('app-1', 'bind-1', 'cur-1', 'free-1', 'other-1', 'prev-1', 'side-1', 'stop-1');
+  const bound = appOn(4, 'aura-legacy', 'aura/runtime/x');
+  bound.HostConfig.Binds = ['/var/lib/docker/volumes/test_aura-app-data/_data/releases/bind-1/packages:/workspace/packages:ro'];
+  s.containers([
+    appOn(1, 'aura-term', 'releases/app-1/apps/com.aura.terminal'),
+    appOn(2, 'aura-term--db', 'releases/side-1/packages', { labels: {} }), // no label at all: the mount counts
+    appOn(3, 'aura-old', 'releases/stop-1/node_modules', { running: false }),
+    bound,
+    appOn(5, 'aura-other', 'releases/other-1/packages', { volume: 'other_aura-app-data' }), // another installation's volume
+    appOn(6, 'aura-new', 'releases/cur-1/packages'),
+  ]);
+  const g = await s.gc();
+  assert.deepEqual(g.removed, ['free-1', 'other-1']);
+  assert.deepEqual(s.onDisk(), ['app-1', 'bind-1', 'cur-1', 'prev-1', 'side-1', 'stop-1']);
+  assert.deepEqual(g.inUse, [{ release: 'app-1', by: ['aura-term'] }, { release: 'side-1', by: ['aura-term--db'] }, { release: 'stop-1', by: ['aura-old'] }, { release: 'bind-1', by: ['aura-legacy'] }]);
+  assert.deepEqual(g.images, ['aura-shell:free-1', 'aura-shell:other-1'], 'no image of a kept release');
+  assert.match(g.summary, /^removed free-1, other-1; kept app-1: still used by aura-term; it goes with the next cleanup after a restart of these apps; kept side-1/);
+  assert.ok(s.log.some((l) => /kept app-1: still used by aura-term/.test(l)));
+  s.containers([appOn(1, 'aura-term', 'releases/cur-1/apps/com.aura.terminal')]);
+  assert.deepEqual((await s.gc()).removed, ['app-1', 'bind-1', 'side-1', 'stop-1']);
+  assert.deepEqual(s.onDisk(), ['cur-1', 'prev-1']);
+});
+
+test('GC keeps a release an app got mounted while it ran (`aura mount`): the mount table has it, docker inspect does not', async () => {
+  const s = gcSetup('cur-1', 'free-1', 'mnt-1', 'prev-1');
+  s.containers([appOn(1, 'aura-term', 'releases/cur-1/packages')]);
+  writeFileSync(s.mountinfo, [
+    `2 1 8:1 /var/lib/docker/volumes/v/_data ${s.data} rw - ext4 /dev/sda1 rw`,
+    `3 2 8:1 /var/lib/docker/volumes/v/_data/releases/mnt-1/apps/com.aura.settings ${s.data}/aura/mounts/com.aura.terminal/com.aura.settings ro - ext4 /dev/sda1 rw`,
+    '4 1 8:1 /var/lib/docker/volumes/w/_data/releases/free-1 /elsewhere ro - ext4 /dev/sda1 rw', ''].join('\n'));
+  const g = await s.gc();
+  assert.deepEqual(g.removed, ['free-1']);
+  assert.deepEqual(g.inUse, [{ release: 'mnt-1', by: ['the mount aura/mounts/com.aura.terminal/com.aura.settings'] }]);
+});
+
+test('GC without a complete answer from Docker removes no release and no image, and says so', async () => {
+  const s = gcSetup('cur-1', 'old-1', 'prev-1');
+  s.containers([appOn(1, 'aura-term', 'releases/cur-1/packages')]);
+  fakeSnapshot(s.L, 'old-1-1', { fromRelease: 'old-1', toRelease: 'prev-1' });
+  mkdirSync(join(s.L.releases, '.staging-2026-01-01T00-00-00-000Z'));
+  for (const [o, env] of [
+    [{}, { FAKE_FAIL_PS: '1' }], [{}, { FAKE_INSPECT: 'not json' }], [{}, { FAKE_INSPECT: '[]' }], [{}, { FAKE_INSPECT: '[{"Id":"x"}]' }],
+    [{ docker: join(s.data, 'no-docker') }, {}], [{ mountinfo: join(s.data, 'none') }, {}],
+  ]) {
+    s.log.length = 0;
+    const g = await s.gc(o, env);
+    assert.deepEqual([s.onDisk(), g.unknown, g.images], [['cur-1', 'old-1', 'prev-1'], ['old-1'], []], JSON.stringify([Object.keys(o), env]));
+    assert.match(g.summary, /kept old-1: Docker did not say completely which releases running apps use, so no release was removed/);
+    assert.ok(s.log.some((l) => l.includes('no release was removed')));
+  }
+  assert.doesNotMatch(s.fake.calls(), /image rm/);
+  assert.deepEqual(readdirSync(s.L.snapshots), [], 'nothing mounts a snapshot: it goes as before');
+  assert.deepEqual((await s.gc()).removed, ['old-1'], 'the next GC with an answer');
+});
+
+test('GC race: an app that starts between the question and the removal mounts the current release, which is kept before the question', async () => {
+  const s = gcSetup('cur-1', 'old-1', 'prev-1');
+  // The kernel of the running release starts an app exactly when `docker inspect` answered: what it mounts is its own release.
+  const { systemTreeSlice, resolveSystemTree } = await import('../dist/runtimes/spawn/systemTreeArgs.js');
+  const ws = join(s.data, 'workspace');
+  symlinkSync(join(s.L.releases, 'cur-1'), ws);
+  const started = join(s.data, 'started');
+  const real = join(s.fake.bin, 'docker-real');
+  writeFileSync(real, readFileSync(join(s.fake.bin, 'docker')), { mode: 0o755 });
+  writeFileSync(join(s.fake.bin, 'docker'), `#!/bin/sh\n"${real}" "$@"; rc=$?\n[ "$1" = inspect ] && [ -f "${s.L.releases}/old-1/release.json" ] && cp "${ws}/release.json" "${started}"\nexit $rc\n`);
+  s.containers([appOn(1, 'aura-term', 'releases/prev-1/packages')]);
+  assert.deepEqual((await s.gc()).removed, ['old-1']);
+  assert.ok(existsSync(started), 'the start ran after the answer and before the removal');
+  const mounted = systemTreeSlice(resolveSystemTree({ dataVolume: 'v', nodeModulesVolume: 'n' }, { AURA_WORKSPACE_DIR: ws })).join(' ');
+  assert.deepEqual([...new Set([...mounted.matchAll(/volume-subpath=releases\/([^/]+)\//g)].map((m) => m[1]))], ['cur-1'], 'a start mounts the running release only');
+  assert.ok(existsSync(join(s.L.releases, 'cur-1', 'release.json')));
+});
+
+test('GC: an app whose working directory lies in its release keeps it (a removed one is what `docker exec` refuses: runc asks getcwd)', async () => {
+  const s = gcSetup('app-1', 'cur-1', 'prev-1');
+  const cwd = join(s.L.releases, 'app-1', 'apps', 'com.aura.terminal');
+  mkdirSync(cwd, { recursive: true });
+  s.containers([appOn(1, 'aura-term', 'releases/app-1/apps/com.aura.terminal')]);
+  const app = spawn('sh', ['-c', 'read go; exec "$0" -e "try{process.cwd();console.log(\'ok\')}catch(e){console.log(e.code)}"', process.execPath], { cwd, stdio: ['pipe', 'pipe', 'ignore'] });
+  let out = ''; app.stdout.on('data', (d) => { out += d; });
+  const ended = new Promise((r) => { app.on('close', r); });
+  await s.gc();
+  app.stdin.end('go\n');
+  await ended;
+  assert.equal(out.trim(), 'ok');
 });
 
 test('gc CLI --held-by: runs under the caller\'s activation lock (stream U\'s switch job) and leaves it held; refused when that job does not hold it', () => {

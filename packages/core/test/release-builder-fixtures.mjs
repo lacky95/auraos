@@ -21,6 +21,10 @@ const baseDigest = (ref) => 'sha256:' + require('node:crypto').createHash('sha25
 if (a[0] === 'info') { console.log(a.join(' ').includes('DockerRootDir') ? env('FAKE_DOCKER_ROOT', '/nonexistent') : 'Server: fake'); exit(0); }
 if (a[0] === 'version') { console.log(env('FAKE_DOCKER_VERSION', '27.3.1')); exit(0); }
 if (a[0] === 'compose') { if (a[1] === 'version') console.log(env('FAKE_COMPOSE_VERSION', '2.29.7')); exit(0); }
+// The containers of the daemon (the release GC's question): <state>/containers.json, [] without it.
+const cts = () => { try { return JSON.parse(fs.readFileSync(path.join(S, 'containers.json'), 'utf8')); } catch { return []; } };
+if (a[0] === 'ps' && a[1] === '-aq') { if (env('FAKE_FAIL_PS')) { console.error('permission denied while trying to connect'); exit(1); } for (const c of cts()) console.log(c.Id); exit(0); }
+if (a[0] === 'inspect' && a[1] === '--type') { console.log(env('FAKE_INSPECT') ?? JSON.stringify(cts().filter((c) => a.includes(c.Id)))); exit(0); }
 if (a[0] === 'inspect') { console.log('running'); exit(0); }
 // install.sh: a fresh host has no aura-shell yet (FAKE_SHELL_EXISTS: one is there).
 if (a[0] === 'container' && a[1] === 'inspect') exit(env('FAKE_SHELL_EXISTS') ? 0 : 1);

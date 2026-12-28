@@ -108,7 +108,37 @@ export function digestsInCmdline(cmdline, into = new Set()) {
 // The whole scan's budget: spawnSync blocks the caller (the shell's event loop on the kernel path).
 const SCAN_BUDGET_MS = 5_000;
 // Like ContainerRunner's WATCHER_ENV: a short-lived docker CLI needs no more than one Go thread.
-const DOCKER_ENV = { ...process.env, GOMAXPROCS: '1' };
+const dockerEnv = () => ({ ...process.env, GOMAXPROCS: '1' });
+
+/**
+ * `docker inspect` of every container of the daemon (all states), or null when the answer is not complete (no docker,
+ * a daemon error, an answer that doesn't cover every container, past `deadline`): the caller then removes nothing a
+ * container could mount. The one question behind digestsInUse and the release GC (os/release/gc.mjs). May throw on
+ * unreadable JSON: callers treat that as null.
+ */
+export function inspectAllContainers({ docker = 'docker', deadline = Date.now() + SCAN_BUDGET_MS } = {}) {
+  const run = (args) => {
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    const r = spawnSync(docker, args, { encoding: 'utf8', timeout: left, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: dockerEnv() });
+    return r.error || r.status === null ? null : r;
+  };
+  const ps = run(['ps', '-aq', '--no-trunc']);
+  if (!ps || ps.status !== 0) return null;
+  const ids = ps.stdout.split(/\s+/).filter(Boolean);
+  if (!ids.every((i) => /^[0-9a-f]{64}$/.test(i))) return null; // not a container id list: unknown
+  if (!ids.length) return [];
+  const ins = run(['inspect', '--type', 'container', ...ids]);
+  if (!ins) return null;
+  const list = JSON.parse(ins.stdout);
+  if (!Array.isArray(list)) return null;
+  // A container removed between ps and inspect is reported on stderr ("No such container", one
+  // line each) and gone (nothing to keep). The answer must cover every id; anything else is unknown.
+  if (ins.status === 0) return list.length === ids.length ? list : null;
+  const missing = String(ins.stderr).split('\n').filter((l) => l.trim());
+  if (!missing.length || !missing.every((l) => /no such (container|object)/i.test(l))) return null;
+  return list.length + missing.length === ids.length ? list : null;
+}
 
 /**
  * The rendered digests a workload still mounts (Docker containers, all states, and PRoot processes),
@@ -120,32 +150,9 @@ export function digestsInUse({ docker = 'docker', proc = '/proc', budgetMs = SCA
   try {
     const deadline = Date.now() + budgetMs;
     const out = new Set();
-    const run = (args) => {
-      const left = deadline - Date.now();
-      if (left <= 0) return null;
-      const r = spawnSync(docker, args, { encoding: 'utf8', timeout: left, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024, env: DOCKER_ENV });
-      return r.error || r.status === null ? null : r;
-    };
-    const ps = run(['ps', '-aq', '--no-trunc']);
-    if (!ps || ps.status !== 0) return null;
-    const ids = ps.stdout.split(/\s+/).filter(Boolean);
-    if (!ids.every((i) => /^[0-9a-f]{64}$/.test(i))) return null; // not a container id list: unknown
-    if (ids.length) {
-      const ins = run(['inspect', '--type', 'container', ...ids]);
-      if (!ins) return null;
-      const list = JSON.parse(ins.stdout);
-      if (!Array.isArray(list)) return null;
-      // A container removed between ps and inspect is reported on stderr ("No such container", one
-      // line each) and gone (nothing to keep). The answer must cover every id; anything else is unknown.
-      if (ins.status === 0) {
-        if (list.length !== ids.length) return null;
-      } else {
-        const missing = String(ins.stderr).split('\n').filter((l) => l.trim());
-        if (!missing.length || !missing.every((l) => /no such (container|object)/i.test(l))) return null;
-        if (list.length + missing.length !== ids.length) return null;
-      }
-      digestsInDockerInspect(list).forEach((d) => out.add(d));
-    }
+    const list = inspectAllContainers({ docker, deadline });
+    if (!list) return null;
+    digestsInDockerInspect(list).forEach((d) => out.add(d));
     const pids = readdirSync(proc).filter((e) => /^\d+$/.test(e));
     if (!pids.length) return null;
     // (A /proc mounted with hidepid would hide other users' pids silently; the shell's /proc is not.)
