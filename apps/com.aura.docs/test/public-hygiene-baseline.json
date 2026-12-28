@@ -5,8 +5,7 @@
       "phase-label": 5
     },
     "alpha/security-model.mdx": {
-      "decision-id": 4,
-      "owner-date": 1,
+      "decision-id": 3,
       "planned-wording": 1
     },
     "app-composition.mdx": {
@@ -19,22 +18,16 @@
       "planned-wording": 1
     },
     "developer-mode.mdx": {
-      "decision-id": 1,
-      "phase-label": 2,
-      "owner-date": 1,
-      "container-name": 2
+      "phase-label": 2
     },
     "infrastructure-configuration.mdx": {
-      "private-ref": 2,
-      "container-name": 1,
-      "private-ip": 1
+      "private-ref": 2
     },
     "install-corporate-network.mdx": {
       "planned-wording": 1
     },
     "installation.mdx": {
-      "private-ref": 1,
-      "container-name": 4
+      "private-ref": 1
     },
     "interfaces.mdx": {
       "planned-wording": 2

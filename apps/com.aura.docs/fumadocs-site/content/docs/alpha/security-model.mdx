@@ -46,7 +46,7 @@ already has every resolved critical security fix.
 ## System delegations (alpha)
 
 Three existing ways of acting for you stay in the alpha as explicit,
-transitional system delegations (owner decision D131). Each is limited to its
+transitional system delegations. Each is limited to its
 existing purpose, listed in [Security options](/docs/security-options),
 audited with the real caller (never shown as you acting directly), and
 revocable. None may be widened, and no new one may be added. Replacing each
@@ -61,13 +61,13 @@ mandatory beta work.
 
 ## Temporary SELinux label exceptions (E1-E3)
 
-**Temporary alpha compatibility, owner-approved 2026-12-07.** On a host where
+**Temporary alpha compatibility.** On a host where
 Docker labels containers (SELinux enforcing, see
 [Hosts with SELinux](/docs/installation#hosts-with-selinux-fedora-rhel)), the
 containers that bind the Docker socket run unlabelled (`label=disable`,
 `spc_t`). The host stays enforcing. Every code and config site carries the
-marker `TEMPORARY ALPHA COMPATIBILITY (owner-approved E1/E2/E3, 2026-12-07)`
-and points here.
+marker `TEMPORARY ALPHA COMPATIBILITY` with its id (E1, E2 or E3) and points
+here.
 
 | Id | Socket holder | Sites |
 |---|---|---|
