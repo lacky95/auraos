@@ -449,6 +449,16 @@ test('an existing aura-shell: the preflight warns, an install refuses before it 
   assert.doesNotMatch(r.calls, /docker (compose .* up|run |volume create)/);
 });
 
+test('a newer installation on the daemon: an install refuses and names how that one is updated, never its removal', () => {
+  const src = signedSource();
+  const fake = fakeBin();
+  fake.env.FAKE_OTHER_SHELL = 'aura-1ed9012b-shell';
+  const r = install(['--source', src.url, '--trusted-key', src.keyFile], { fake });
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /\(shell aura-1ed9012b-shell\): nothing was changed\. .*Update that one instead: Settings > About, or aura update where its version has that command\. Removing it is not an update/);
+  assert.doesNotMatch(r.out, /aura release\b|remove it first/);
+});
+
 test('the trust anchor: the shipped keys are listed with their fingerprints and need an explicit --accept-shipped-key unattended', () => {
   // A copy of this installer that ships one key (the repository ships none yet).
   const key = throwawayKey();

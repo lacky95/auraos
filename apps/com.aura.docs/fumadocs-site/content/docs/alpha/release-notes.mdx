@@ -36,21 +36,23 @@ released version yet. Items marked *(verify at the gate)* are not confirmed.
 
 ## Upgrading
 
-- **Supported starting point:** the 5-main release is the oldest one that can
-  upgrade to the alpha directly *(verify at the gate: the release metadata's
-  minimum)*. Older installations upgrade through that release first. This
-  is a transitional rule for the first alpha; from the first public alpha on
-  an explicit upgrade compatibility policy applies.
+- **Oldest version that can be moved:** the migration tool accepts 0.0.70 and
+  later *(verify at the gate: the release's upgrade floor)*. An older
+  installation has to get to 0.0.70 or later first; the steps for that are not
+  published yet. This is a transitional rule for the first alpha; from the
+  first public alpha on an explicit upgrade compatibility policy applies.
 - **From 0.0.x there is no self-service upgrade yet.** The alpha uses new names
   and settings for its containers, volumes and network, so an existing
   installation has to be moved with the migration tool that comes with the
   release (`os/release/migrate-d121.mjs`). Its steps for owners are not
   published yet. Until they are, keep your installation as it is.
-- **Settings → About → Update on 0.0.72 does not lead to the alpha.** The old
-  updater cannot write the new settings, so Docker Compose refuses the new
-  version. The updater then restores the previous one, and AuraOS should come
-  back as it was *(verify at the gate, on a real 0.0.72 installation)*. Trying
-  again gives the same result.
+- **On 0.0.x, do not press Settings → About → Update to get the alpha.** It
+  does not lead there. *(Verify this whole point at the gate, on a real 0.0.72
+  installation: so far it is read from the old updater's code and simulated.)*
+  The old updater does not know the new settings, so Docker Compose should
+  refuse the new version, and the updater should then restore the previous
+  one. If that restore fails, AuraOS may stay off and the updater asks for
+  manual attention. Pressing it again should end the same way.
 - **Removing the `aura-shell` container and installing again is not an
   upgrade:** the new installation starts without your apps and data. The
   installer refuses while that container exists.

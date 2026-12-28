@@ -24,6 +24,8 @@ if (a[0] === 'compose') { if (a[1] === 'version') console.log(env('FAKE_COMPOSE_
 if (a[0] === 'inspect') { console.log('running'); exit(0); }
 // install.sh: a fresh host has no aura-shell yet (FAKE_SHELL_EXISTS: one is there).
 if (a[0] === 'container' && a[1] === 'inspect') exit(env('FAKE_SHELL_EXISTS') ? 0 : 1);
+// A D121 installation's shell on this daemon (install.sh finds it by its label).
+if (a[0] === 'ps' && a.includes('label=aura.kind=shell') && env('FAKE_OTHER_SHELL')) { console.log(env('FAKE_OTHER_SHELL')); exit(0); }
 if (a[0] === 'exec') exit(a.join(' ').includes('credentialsImported') ? 1 : 0);
 // D121 O3: a fresh host has no installation network yet (install.sh's collision check and ensure_network).
 if (a[0] === 'network' && a[1] === 'inspect') exit(1);

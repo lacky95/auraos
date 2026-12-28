@@ -427,7 +427,7 @@ fi
 docker container inspect aura-shell >/dev/null 2>&1 \
   && die 1 "an AuraOS shell (container aura-shell) already exists on this host: nothing was changed. $LEGACY_ADVICE"
 [ -z "$(other_shells)" ] \
-  || die 1 "an AuraOS installation already runs on this Docker daemon (shell $(other_shells)): nothing was changed. One installation per daemon in the alpha (D121 D-14). Update that one instead (aura release, or Settings > About); removing it is not an update"
+  || die 1 "an AuraOS installation already runs on this Docker daemon (shell $(other_shells)): nothing was changed. One installation per daemon in the alpha (D121 D-14). Update that one instead: Settings > About, or aura update where its version has that command. Removing it is not an update"
 
 # ── 2. config before any download or build (D94 §6.2) ───────────────────────
 mkdir -p "$STATE_DIR"; chmod 750 "$STATE_DIR"; hmount "$STATE_DIR"
