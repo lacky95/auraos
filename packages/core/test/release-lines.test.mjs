@@ -470,7 +470,7 @@ const CONTROL = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u202
 
 test('what the source server writes reaches an error only as plain text: the resolver and the builder', async () => {
   assert.equal(PROC.plainText(ESC), 'Run: aura login gnp');
-  for (const [u, want] of [['https://u:p@ss@h/x', 'https://h/x'], ['https://h/x.git?token=T', 'https://h/x.git'], ['https://u:p@h/x?a=b/c@d', 'https://h/x'], ["at 'https://h/x?t=T/': no", "at 'https://h/x': no"], ['/srv/a?b', '/srv/a?b']]) assert.equal(PROC.shownUrl(u), want);
+  for (const [u, want] of [['https://u:p@ss@h/x', 'https://h/x'], ['https://u:12/p@ss@h/x', 'https://h/x'], ["unable to access 'https://u:12/pw@h/x/': no", "unable to access 'https://h/x/': no"], ['https://h/x.git?token=T', 'https://h/x.git'], ['https://u:p@h/x?a=b/c@d', 'https://h/x'], ["at 'https://h/x?t=T/': no", "at 'https://h/x': no"], ['/srv/a?b', '/srv/a?b']]) assert.equal(PROC.shownUrl(u), want);
   assert.equal(PROC.plainText('a\r\nb\rc\td'), 'a\nb\nc\td');
   assert.equal(PROC.fetchFailure('remote: x\rfatal: unable to access https://u:pw@h/x\n'), 'remote: x / fatal: unable to access https://h/x');
   const server = createServer((_q, r) => { r.writeHead(403, { 'content-type': 'text/plain' }); r.end(`${ESC}\nsecond ${ESC}\n`); });
