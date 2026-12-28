@@ -54,8 +54,8 @@ test('files that cannot import the source carry its exact text', () => {
 // The label form reaches one running AuraOS only: with none or several it fails or takes the wrong one (tried on a VM).
 test('pages that show the label form say how to name the container instead', () => {
   const DOCS = 'apps/com.aura.docs/fumadocs-site/content/docs';
-  const pages = ['README.md', ...files(DOCS)].filter((p) => read(p).includes(hostShellCommand('aura setup-code')));
-  assert.ok(pages.includes('README.md') && pages.includes(join(DOCS, 'installation.mdx')), pages.join(', '));
+  const pages = ['README.md', ...files(DOCS)].filter((p) => read(p).includes('docker ps -q --filter label=aura.kind=shell'));
+  for (const p of ['README.md', join(DOCS, 'installation.mdx'), join(DOCS, 'infrastructure-configuration.mdx')]) assert.ok(pages.includes(p), `${p}: ${pages.join(', ')}`);
   for (const p of pages) assert.match(read(p), /troubleshooting\/?#find-the-auraos-container-on-the-host|^## Find the AuraOS container on the host$/m, p);
   const text = read(join(DOCS, 'troubleshooting.mdx')).replace(/\s+/g, ' ');
   for (const said of ['No such container: aura', 'executable file not found', 'docker ps -a --filter label=aura.kind=shell']) assert.ok(text.includes(said), said);
