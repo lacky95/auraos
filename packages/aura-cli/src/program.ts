@@ -51,6 +51,7 @@ export const HELP_SECTIONS: Array<{ title: string; lines: Array<[string, string]
     ['aura jump', 'Pick a running app or service and shell into it'],
     ['aura jump <app|inst>', 'Shell into an app sandbox'],
     ['aura jump <app> --sidecar <name>', 'Shell into a sidecar'],
+    ['aura session ls|attach|end', 'Your detachable sessions (aura jump --detach)'],
     ['aura mount', 'Pick apps to mount into a container, live (wizard)'],
     ['aura mount add <app...>', 'Mount apps into this app (--wr writable, --instance <inst>)'],
     ['aura cap grant', 'Pick the CLI tools an app may use'],

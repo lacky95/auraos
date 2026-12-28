@@ -141,7 +141,7 @@ const SOURCES = [
   'components/shell/notifications/NotificationButton.astro',
   'components/shell/notifications/NotificationCenter.astro',
   'components/shell/keyboard/KeyboardButton.astro',
-  'pages/index.astro',
+  'desktop-pages/index.astro',
 ].map((rel) => ({ rel, src: readFileSync(new URL(`../src/${rel}`, import.meta.url), 'latin1') }));
 
 test('the shell id list equals the SDK SHELL_ANCHORS', () => {

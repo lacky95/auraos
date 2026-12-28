@@ -614,7 +614,7 @@ test('a confirm result holds only {confirmed, approvalId?}: no password, no reas
   for (const outcome of ['denied', 'expired', 'unavailable'] as const) {
     const reply = approvalReply('confirm', 'r1', id, outcome);
     assert.deepEqual(Object.keys(reply).sort(), ['confirmed', 'requestId', 'type'], outcome);
-    assert.equal(reply.confirmed, false);
+    assert.equal((reply as { confirmed?: boolean }).confirmed, false);
   }
   assert.deepEqual(approvalReply('approval', 'r2', id, 'denied'), { type: 'aura.approval.result', requestId: 'r2', approvalId: id, ok: false, error: 'denied' });
   assert.equal(outcomeOf('pending'), null);
