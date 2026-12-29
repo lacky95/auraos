@@ -178,6 +178,21 @@ test('dev new in a sandbox: its own /data never decides — an old local dir doe
   assert.equal(existsSync(join(process.env['AURA_DATA_DIR']!, 'scopes', 'users', 'default', 'apps', 'com.example.sbx2')), false, 'nothing written in the sandbox');
 });
 
+test('dev new on the host: a refusal by the shell is shown and never worked around by a local write', async () => {
+  for (const k of ['AURA_INSTANCE_TOKEN', 'APP_INSTANCE_ID', 'AURA_INSTANCE_ID']) delete process.env[k];
+  await fakeShell((r) => (r.url === '/api/admin/scaffold'
+    ? [409, { error: 'replaces-caller', category: 'conflict', message: 'This command runs inside com.example.refused.', hint: 'Use another app id.' }] : undefined));
+  const errors: string[] = [];
+  const p = new Command(); p.exitOverride(); registerDev(p);
+  await assert.rejects(quiet(async () => {
+    const was = console.error;
+    console.error = (m?: unknown) => { errors.push(String(m)); };
+    try { await p.parseAsync(['node', 'aura', 'dev', 'new', 'com.example.refused', '--non-interactive']); } finally { console.error = was; }
+  }), /exit/);
+  assert.match(errors.join('\n'), /refused by the shell: This command runs inside com\.example\.refused\.[^]*Fix: Use another app id\./);
+  assert.equal(existsSync(join(process.env['AURA_DATA_DIR']!, 'scopes', 'users', 'default', 'apps', 'com.example.refused')), false, 'nothing written locally');
+});
+
 test('dev new via the shell: the payload carries AGENTS.md (no CLAUDE.md), .gitignore and source.defaultMode', async () => {
   let files: Array<{ relPath: string; content: string }> = [];
   await fakeShell((r) => {

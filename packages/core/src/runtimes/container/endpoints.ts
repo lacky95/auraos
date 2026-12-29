@@ -125,7 +125,7 @@ function inspectLabels(name: string): { id: string; labels: Record<string, strin
 /** `deps.systemId`: this installation's D47 systemId (D121): its forwarders carry it; only those are listed and removed. */
 export function containerEndpoints(facts: () => ForwarderFacts, deps: { systemId: () => string }): RuntimeEndpoints {
   return {
-    list() {
+    list(opts) {
       let out = '';
       let systemId = '';
       try {
@@ -137,6 +137,7 @@ export function containerEndpoints(facts: () => ForwarderFacts, deps: { systemId
           { stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, encoding: 'utf-8' },
         );
       } catch (err) {
+        if (opts?.strict) throw new Error(`the port exposures can't be read: ${stderrOf(err)}`);
         console.warn(`[PortManager] snapshot failed: ${(err as Error).message}`);
         return [];
       }

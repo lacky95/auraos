@@ -221,6 +221,8 @@ interface PermEditResult {
   /** Whether the running registry picked the change up. False ⇒ needs a restart. */
   reloaded?: boolean;
   reloadError?: string;
+  /** Revoking apps.port: exposures that could not be closed, each with the reason. */
+  portsStillOpen?: string[];
 }
 
 async function editPerm(
@@ -251,6 +253,7 @@ function reportPerm(res: PermEditResult, verb: string): void {
   if (verb === 'granted' && res.changed && (res.permission === 'shell.flight' || res.permission === 'shell.overlays')) {
     info(`'${res.permission}' is privileged: the manifest now requests it; the owner must also grant it: aura grant notif-perms ${res.appId} ${res.permission}`);
   }
+  for (const why of res.portsStillOpen ?? []) warn(`a port of ${res.appId} may still be open (${why}); AuraOS keeps trying to close it. Check: aura get ports; aura stop app ${res.appId} ends its instances.`);
   if (res.reloaded === false) {
     warn(`manifest written but the running registry did NOT reload${res.reloadError ? ` (${res.reloadError})` : ''} — restart the shell for it to take effect.`);
   }

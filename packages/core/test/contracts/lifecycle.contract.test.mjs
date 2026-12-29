@@ -15,7 +15,7 @@
 
 import { after, mock, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LifecycleEngine } from '../../dist/app-manager/LifecycleEngine.js';
@@ -316,7 +316,7 @@ function holdings() {
   return {
     h,
     mounts: { reapply: async (id) => { h.binds.add(id); return { restored: 1, failed: 0 }; }, removeAll: (id) => h.binds.delete(id), forget: (id) => h.binds.delete(id), dataConsumers: () => [] },
-    portExpose: { reapply: async (id) => { h.forwarders.add(id); return { restored: 1, failed: 0 }; }, removeAll: (id) => h.forwarders.delete(id) },
+    portExpose: { reapply: async (id) => { h.forwarders.add(id); return { restored: 1, failed: 0 }; }, removeAll: (id) => h.forwarders.delete(id), closeUnpermitted: () => {} },
     osSidecars: { removeAll: (id) => h.osSidecars.delete(id), forget: (id) => h.osSidecars.delete(id) },
     interfaceWriter: { registerInstance: (i) => h.interfaces.add(i.instanceId), unregisterInstance: (i) => h.interfaces.delete(i.instanceId), reconcile: () => ({ dropped: 0, restored: 0 }) },
     lifecycle: {
@@ -327,14 +327,14 @@ function holdings() {
   };
 }
 
-async function exitEngine(mode) {
+async function exitEngine(mode, { endpoints, permissions = [] } = {}) {
   const { AppManifestSchema } = await import('../../dist/types/manifest.js');
   const { buildSnapshotDir } = await import('../../dist/builds/appBuild.js');
   const dataDir = mkdtempSync(join(ROOT, 'exit-'));
   const port = await freePort();
   const { module, rt } = exitRuntime(dataDir, buildSnapshotDir);
   const held = holdings();
-  const manifest = { ...AppManifestSchema.parse({ id: EXIT_APP, name: 'Crashy', version: '1.0.0', instanceMode: mode }), appDir: join(dataDir, 'app'), scopeId: 'user' };
+  const manifest = { ...AppManifestSchema.parse({ id: EXIT_APP, name: 'Crashy', version: '1.0.0', instanceMode: mode, permissions }), appDir: join(dataDir, 'app'), scopeId: 'user' };
   const registry = { getById: (id) => (id === EXIT_APP ? manifest : undefined), getAll: () => [manifest], getScopeId: () => 'user' };
   const engine = new LifecycleEngine({
     appsDir: join(dataDir, 'apps'), dataDir, baseRootfs: dataDir, toolchainDir: join(dataDir, 'tc'), runtimes: [module],
@@ -361,12 +361,14 @@ async function exitEngine(mode) {
   engine.runtimes.list = () => [module];
   engine.resolveRuntime = async () => ({ runtime: 'mock', source: 'manifest', module, capabilities: module.capabilities(), settings: {}, installationId: 'i-crashy' });
   engine.mounts = held.mounts;
-  engine.portExpose = held.portExpose;
+  // The engine's own port manager over a recorder, when a case brings one (the mock runtime exposes no ports).
+  if (endpoints) Object.assign(engine.portExpose.opts, { endpoints, runner: { isRunning: (id) => rt.running.has(id) } });
+  else engine.portExpose = held.portExpose;
   engine.osSidecars = held.osSidecars;
   // The app starts an OS sidecar while it runs (SidecarManager's live view).
   const spawn = module.runner.spawn;
   module.runner.spawn = async (id, ...rest) => { const pid = await spawn(id, ...rest); held.h.osSidecars.add(id); return pid; };
-  return { engine, rt, held, port, dataDir };
+  return { engine, rt, held, port, dataDir, manifest };
 }
 
 /** Nothing of `id`'s run is held any more (its record may stay, in `error`, without a port). */
@@ -440,6 +442,41 @@ contractCase('restart-keeps-mount-declarations', 'a restart stop detaches the bi
     const b = await t.engine.start(EXIT_APP);
     await t.engine.stop(b);
     assert.deepEqual(calls, [['forget', b]], 'a user stop forgets');
+  } finally { console.log = log; console.warn = warn; }
+});
+
+contractCase('port-replay-permission', 'a start restores saved port exposures only while the app holds apps.port', async () => {
+  const live = [];
+  const endpoints = {
+    list: () => [...live],
+    expose: async (e) => { live.push({ ...e, containerName: e.id }); return live.at(-1); },
+    remove: (name) => { live.splice(live.findIndex((e) => e.containerName === name), 1); },
+  };
+  const t = await exitEngine('single', { endpoints, permissions: ['apps.port'] });
+  const state = join(t.dataDir, 'aura', 'ports', '.state');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, `${EXIT_APP}.json`), JSON.stringify([
+    { kind: 'into', sourceAppId: 'com.x.db', sourcePort: 5432, sticky: true },
+    { kind: 'host', sourceAppId: EXIT_APP, sourcePort: 80, port: 8080, bindAddr: '0.0.0.0', sticky: true },
+  ]));
+  const own = t.engine.portExpose.opts.resolveRunningInstance;
+  t.engine.portExpose.opts.resolveRunningInstance = (id) => (id === 'com.x.db' ? { instanceId: id } : own(id));
+  const warnings = [];
+  const log = console.log; const warn = console.warn; console.log = () => {}; console.warn = (m) => warnings.push(String(m));
+  try {
+    const id = await t.engine.start(EXIT_APP);
+    assert.deepEqual(live.map((e) => e.id), ['into-5432'], 'held: restored; its own host exposure stays closed');
+    await t.engine.stop(id);
+    assert.deepEqual(live, []);
+    const again = await t.engine.start(EXIT_APP);
+    assert.equal(live.length, 1);
+    t.manifest.permissions = []; // by whatever way: the engine reads the effective manifest
+    await t.engine.reconcileInstances();
+    assert.deepEqual(live, [], 'lost while it runs: closed at the next heartbeat');
+    await t.engine.stop(again);
+    await t.engine.start(EXIT_APP);
+    assert.deepEqual(live, [], 'revoked: not restored');
+    assert.ok(warnings.some((m) => /not restoring into-5432/.test(m)), 'and said so');
   } finally { console.log = log; console.warn = warn; }
 });
 

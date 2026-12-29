@@ -194,6 +194,16 @@ export async function postManifestEdit(ctx: Parameters<APIRoute>[0], ownerDeps: 
     // starts, and neither revoke lands one.
     if (changed && perm === 'shell.overlays' && action !== 'add-permission') overlayService().revokeApp(appId);
 
+    // Losing apps.port closes what the app has open, on the host and in other apps. Before the reload too. The
+    // heartbeat (PortManager.closeUnpermitted) retries a failure; the owner is told meanwhile.
+    const portErrors: string[] = [];
+    if (perm === 'apps.port' && action !== 'add-permission') {
+      for (const i of mgr.getInstancesByApp(appId)) {
+        try { mgr.portExpose.revoke(i.instanceId); } catch (err) { portErrors.push((err as Error).message); }
+      }
+    }
+    const ports = portErrors.length ? { portsStillOpen: portErrors } : {};
+
     // Reload even on a no-op. The in-memory registry can drift from disk (a
     // manifest or overlay edited outside the OS), and in that state the
     // permission LOOKS granted in the file while every request still 403s.
@@ -215,12 +225,12 @@ export async function postManifestEdit(ctx: Parameters<APIRoute>[0], ownerDeps: 
       // D108: a ready (or blocked) setup counts the edit now: a revoked permission blocks the app.
       // (A failed re-check is retried by the engine's periodic pass.)
       if (changed) await recheckSetup(mgr, appId, admin);
-      return json({ ok: true, appId, action, permission: perm, changed, permissions: next, unknown, ...(suggest ? { suggest: [suggest] } : {}), reloaded: true });
+      return json({ ok: true, appId, action, permission: perm, changed, permissions: next, unknown, ...(suggest ? { suggest: [suggest] } : {}), ...ports, reloaded: true });
     } catch (err) {
       // The file is written but the running registry still has the old value,
       // so the grant won't take effect until a restart. Say so rather than
       // reporting a success the caller can't actually use.
-      return json({ ok: true, appId, action, permission: perm, changed, permissions: next, unknown, ...(suggest ? { suggest: [suggest] } : {}), reloaded: false, reloadError: (err as Error).message });
+      return json({ ok: true, appId, action, permission: perm, changed, permissions: next, unknown, ...(suggest ? { suggest: [suggest] } : {}), ...ports, reloaded: false, reloadError: (err as Error).message });
     }
   }
 

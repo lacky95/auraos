@@ -13,6 +13,8 @@
  * installation id): deleting an app's data, and any new installation that
  * replaces an earlier one of the same id and scope, revoke the grants given
  * to that id in that scope, before the new installation exists.
+ * Saved port exposures (`aura port expose --sticky`) follow it more strictly: a
+ * keep-data uninstall ends them too, as it ends the owner's settings of the app.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -79,6 +81,11 @@ export interface AppHostLifecycleOpts {
    * the new installation and one that started earlier can no longer write.
    */
   forgetSetupState?: (appId: string, scope: ScopeId) => void;
+  /**
+   * Drop the app's saved port exposures (`PortManager.forgetApp`): the installation they were made for
+   * ended. Not on a FIRST installation: the boot migration creates one for every app there already is.
+   */
+  forgetPorts?: (appId: string, scope: ScopeId) => void;
 }
 
 export class AppHostLifecycle {
@@ -94,11 +101,18 @@ export class AppHostLifecycle {
   /**
    * The app under `appId` in `scope` is gone or another app now: what was
    * granted to that id there must not pass on. Throws when it cannot, so the
-   * caller stops before the next app is installed under the id.
+   * caller stops before the next app is installed under the id. Its saved port exposures stay: the caller ends
+   * them once the next app has landed (else `sync` does, for another origin).
    */
   async revokeGrants(appId: string, scope: ScopeId): Promise<void> {
     await this.opts.revokeAppGrants?.(appId, scope);
     this.opts.forgetSetupState?.(appId, scope);
+  }
+
+  /** What the owner gave the installation that ended: its grants and its saved port exposures. */
+  private async endedGrants(appId: string, scope: ScopeId): Promise<void> {
+    await this.opts.revokeAppGrants?.(appId, scope);
+    this.opts.forgetPorts?.(appId, scope);
   }
 
   /**
@@ -137,18 +151,18 @@ export class AppHostLifecycle {
       // The first installation keeps what was granted before installations
       // existed; one after an earlier (retired) installation does not.
       if ((await this.registry.listInstallations(app.appId)).some((i) => i.scope === app.scope)) {
-        await this.opts.revokeAppGrants?.(app.appId, app.scope);
+        await this.endedGrants(app.appId, app.scope);
       }
       return this.created({ ...app, userId: ownerUserId(), runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     if (bound.state === 'reserved') {
       if (bound.originId === app.originId && sameAppSource(bound.source, app.source)) return this.reactivated(bound, app);
-      await this.opts.revokeAppGrants?.(app.appId, app.scope);
+      await this.endedGrants(app.appId, app.scope);
       return this.created({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     // Active. Two different known origins are two different apps.
     if (bound.originId && app.originId && bound.originId !== app.originId) {
-      await this.opts.revokeAppGrants?.(app.appId, app.scope);
+      await this.endedGrants(app.appId, app.scope);
       await this.registry.reserve(bound.installationId);
       return this.created({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
@@ -238,12 +252,13 @@ export class AppHostLifecycle {
     const i = await this.registry.findInstallation(appId, scope);
     if (i && i.state !== 'retired') await this.registry.reserve(i.installationId);
     this.opts.forgetSetupState?.(appId, scope);
+    this.opts.forgetPorts?.(appId, scope);
   }
 
   /** Delete app data: every installation of this app in this scope, for good. */
   async retireApp(appId: string, scope: ScopeId): Promise<string[]> {
     const ids: string[] = [];
-    await this.opts.revokeAppGrants?.(appId, scope);
+    await this.endedGrants(appId, scope);
     for (const i of await this.registry.listInstallations(appId)) {
       if (i.scope !== scope || i.state === 'retired') continue;
       await this.opts.forgetSetup?.(i.installationId, i.userId);

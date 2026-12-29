@@ -26,9 +26,11 @@
  *
  * Exposes are ephemeral by default. A `sticky` expose ALSO writes a declaration
  * to `<dataDir>/aura/ports/.state/<ownerInstanceId>.json`, which `reapply()`
- * replays after the owner's container comes back up (mirrors MountManager).
+ * replays after the owner's container comes back up (mirrors MountManager), as
+ * far as the app holds `apps.port` at that moment. The declarations end with the
+ * app's installation (`forgetApp`).
  */
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { AppRegistry } from '../catalog/index.js';
 import type { ContainerPortBackend } from '../runtimes/container/backends.js';
@@ -65,9 +67,24 @@ interface PortManagerOpts {
   registry: AppRegistry;
   /** Resolve an appId to its running instance (any running one). Null if none. */
   resolveRunningInstance(appId: string): { instanceId: string } | null;
+  /** Whether the app holds `apps.port` now: what the port routes require of it for every caller, the owner included. */
+  mayExpose(appId: string): boolean;
+  /** The instance behind the id now: its app and this run of it (ids are reused). Null when there is none. */
+  owner(instanceId: string): { appId: string; lifetime: string | null } | null;
 }
 
+/** How long after a boot an app never seen with `apps.port` keeps its exposures (`closeUnpermitted`). */
+const UNSEEN_GRACE_MS = 60_000;
+/** The pause after a failed read or close there: a runtime that hangs must not hold up every beat. */
+const RETRY_MS = 30_000;
+
 export class PortManager {
+  /** Instances that may have live exposures, for the heartbeat: whether their app was seen with the permission. */
+  private readonly watched = new Map<string, { held: boolean; since: number }>();
+  /** The exposures that survived the last kernel were read into `watched`. */
+  private adopted = false;
+  private retryAt = 0;
+
   constructor(private readonly opts: PortManagerOpts) {}
 
   // ─── Declarations (sticky) ───────────────────────────────────────────────
@@ -107,6 +124,28 @@ export class PortManager {
     this.writeDecls(instanceId, kept);
   }
 
+  /**
+   * Drop the declarations of every instance of `appId`: its installation ended, with or without its data,
+   * or another copy runs under the id now. An exposure was the owner's decision for that installation.
+   * App ids hold no `-`, so `<appId>-` starts this app's instance ids only. Returns how many exposures ended.
+   */
+  forgetApp(appId: string): number {
+    const dir = dirname(this.declFile(appId));
+    let files: string[];
+    try { files = readdirSync(dir); } catch { return 0; }
+    let dropped = 0;
+    for (const file of files) {
+      if (file !== `${appId}.json` && !(file.startsWith(`${appId}-`) && file.endsWith('.json'))) continue;
+      const instanceId = file.slice(0, -'.json'.length);
+      const count = this.readDecls(instanceId).length;
+      // A leftover that cannot be deleted would be replayed for the next app under the id.
+      rmSync(join(dir, file), { force: true });
+      dropped += count;
+    }
+    if (dropped) console.log(`[PortManager] ${appId}: dropped ${dropped} saved port exposure(s)`);
+    return dropped;
+  }
+
   // ─── Identity ────────────────────────────────────────────────────────────
 
   private specId(spec: ExposeSpec): string {
@@ -131,9 +170,15 @@ export class PortManager {
   // ─── Mutations ───────────────────────────────────────────────────────────
 
   async expose(ownerInstanceId: string, spec: ExposeSpec): Promise<AuraPortExpose> {
+    // A replay runs before its own instance counts as running here, so an app's own saved `host` exposures (and
+    // its manifest's `hostPublish`) do not come back at its start. On purpose for now: old saved ones, 0.0.0.0
+    // among them, would open after an update with no notice. Restoring them needs a list, a way to remove one
+    // and the owner's confirmation first.
     const source = this.opts.resolveRunningInstance(spec.sourceAppId);
     if (!source) throw new Error(`source app ${spec.sourceAppId} has no running instance to expose`);
     const id = this.specId(spec);
+    const owner = this.opts.owner(ownerInstanceId);
+    if (!owner) throw new Error(`instance ${ownerInstanceId} is not running`);
 
     // Already exposed? Deterministic ids make this a cheap check and give a
     // clean 409 upstream instead of a runtime name-conflict stack trace.
@@ -151,6 +196,17 @@ export class PortManager {
       ...(spec.kind === 'host' ? { bindAddr: spec.bindAddr ?? '127.0.0.1' } : {}),
       sticky: spec.sticky === true,
     });
+    if (!this.watched.has(ownerInstanceId)) this.watched.set(ownerInstanceId, { held: true, since: Date.now() });
+    // It took a while: the instance may have gone (an uninstall dropped its declarations: none may be written
+    // again) or lost the permission. Then this exposure ends here.
+    const now = this.opts.owner(ownerInstanceId);
+    const ended = !now || now.lifetime !== owner.lifetime ? `${ownerInstanceId} stopped meanwhile`
+      : !this.opts.mayExpose(owner.appId) ? `${owner.appId} lost 'apps.port' meanwhile` : null;
+    if (ended) {
+      try { this.opts.endpoints.remove(record.containerName); }
+      catch (err) { throw new Error(`${ended}, and ${id} could not be closed again: ${(err as Error).message}`); }
+      throw new Error(`${id} was closed again: ${ended}`);
+    }
     if (record.sticky) this.addDecl(ownerInstanceId, spec);
     return record;
   }
@@ -174,6 +230,55 @@ export class PortManager {
     }
   }
 
+  /**
+   * The app lost `apps.port`: close what `instanceId` has open. Unlike `removeAll` it throws when one is
+   * still open or the runtime can't tell. The declarations stay (a replay asks for the permission).
+   */
+  revoke(instanceId: string): void {
+    const failed: string[] = [];
+    for (const e of this.opts.endpoints.list({ strict: true }).filter((x) => x.ownerInstanceId === instanceId)) {
+      try { this.opts.endpoints.remove(e.containerName); }
+      catch (err) { failed.push(`${e.id}: ${(err as Error).message}`); }
+    }
+    if (failed.length) throw new Error(`still open on ${instanceId}: ${failed.join('; ')}`);
+    this.watched.delete(instanceId);
+  }
+
+  /**
+   * Heartbeat: close the exposures of every app that does not hold `apps.port` any more, however it lost it
+   * (an overlay or manifest change, a setup profile), and retry a close that failed. Cheap: the runtime is
+   * asked only when there is something to close. An app this kernel never saw with the permission gets a
+   * minute: after a boot a setup profile's permissions count only once the setup engine has recovered.
+   */
+  closeUnpermitted(now = Date.now()): void {
+    if (now < this.retryAt) return;
+    if (!this.adopted) {
+      try {
+        for (const e of this.opts.endpoints.list({ strict: true })) {
+          if (!this.watched.has(e.ownerInstanceId)) this.watched.set(e.ownerInstanceId, { held: false, since: now });
+        }
+        this.adopted = true;
+      } catch (err) {
+        this.retryAt = now + RETRY_MS;
+        console.warn(`[PortManager] ${(err as Error).message}; trying again`);
+        return;
+      }
+    }
+    for (const [instanceId, seen] of this.watched) {
+      const owner = this.opts.owner(instanceId);
+      if (!owner) continue; // gone, or not adopted yet: `reconcile` and the stop paths take care of it
+      if (this.opts.mayExpose(owner.appId)) { seen.held = true; continue; }
+      if (!seen.held && now - seen.since < UNSEEN_GRACE_MS) continue;
+      try {
+        this.revoke(instanceId);
+        console.warn(`[PortManager] closed the port exposures of ${instanceId}: ${owner.appId} does not hold 'apps.port' any more`);
+      } catch (err) {
+        this.retryAt = now + RETRY_MS;
+        console.warn(`[PortManager] ${owner.appId} does not hold 'apps.port' any more, but: ${(err as Error).message}; trying again`);
+      }
+    }
+  }
+
   // ─── Replay & reconcile ──────────────────────────────────────────────────
 
   /**
@@ -181,9 +286,17 @@ export class PortManager {
    * `manifestSpecs` are the always-on exposes from the app's manifest — applied
    * every start but NOT persisted (the manifest is their source of truth).
    * Best-effort: a source that isn't up yet must not fail the spawn.
+   *
+   * Only what the app may do NOW: without `apps.port` nothing saved is replayed. The declarations stay,
+   * so granting it again brings them back at the next start.
    */
-  async reapply(instanceId: string, manifestSpecs: ExposeSpec[] = []): Promise<{ restored: number; failed: number }> {
-    const declared = this.readDecls(instanceId);
+  async reapply(instanceId: string, appId: string, manifestSpecs: ExposeSpec[] = []): Promise<{ restored: number; failed: number }> {
+    let declared = this.readDecls(instanceId);
+    if (declared.length && !this.opts.mayExpose(appId)) {
+      console.warn(`[PortManager] ${instanceId}: not restoring ${declared.map((s) => this.specId(s)).join(', ')}: `
+        + `${appId} does not hold 'apps.port' (aura grant perms ${appId} apps.port)`);
+      declared = [];
+    }
     // Manifest specs are always sticky-at-runtime but not re-persisted; dedupe
     // against declarations by id so a manifest expose the user also made sticky
     // isn't created twice.

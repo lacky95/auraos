@@ -937,12 +937,17 @@ test('the running AuraOS wires it: ending an installation reaches the engine of 
   const key = '__aura_app_manager__';
   const had = globalThis[key];
   const forgotten = [];
+  const ports = [];
   try {
-    globalThis[key] = { setup: { forgetApp: (id, scope) => forgotten.push([id, scope]) } };
+    globalThis[key] = {
+      setup: { forgetApp: (id, scope) => forgotten.push([id, scope]) },
+      registry: { getScopeId: () => 'user' }, portExpose: { forgetApp: (id) => { ports.push(id); return 0; } },
+    };
     const { lifecycle } = createAppHostServices();
     lifecycle.registry = registry;
     await lifecycle.reserveApp(REUSED, 'user');
     assert.deepEqual(forgotten, [[REUSED, 'user']]);
+    assert.deepEqual(ports, [REUSED], 'and its saved port exposures');
     globalThis[key] = undefined;
     await lifecycle.reserveApp(REUSED, 'user'); // before boot: nothing to forget, no throw
   } finally { globalThis[key] = had; }

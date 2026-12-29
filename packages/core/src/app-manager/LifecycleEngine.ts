@@ -600,6 +600,11 @@ export class LifecycleEngine {
         );
         return inst ? { instanceId: inst.instanceId } : null;
       },
+      mayExpose: (appId) => this.permissions.hasPermission(appId, 'apps.port'),
+      owner: (instanceId) => {
+        const inst = this.instances.get(instanceId);
+        return inst ? { appId: inst.appId, lifetime: this.tokens.lifetimeId(instanceId) } : null;
+      },
     });
     // The runtime that realises OS sidecars (D-S): the one with the `workloads` group (the container module).
     const sidecarWorkloads = this.runtimes.list().find((m) => m.workloads)?.workloads;
@@ -2172,7 +2177,7 @@ export class LifecycleEngine {
       await this.mounts.reapply(instanceId).catch((err: unknown) => {
         console.warn(`[AppManager] mount reapply failed for ${instanceId}: ${(err as Error).message}`);
       });
-      await this.portExpose.reapply(instanceId, this.manifestExposeSpecs(manifest)).catch((err: unknown) => {
+      await this.portExpose.reapply(instanceId, appId, this.manifestExposeSpecs(manifest)).catch((err: unknown) => {
         console.warn(`[AppManager] port reapply failed for ${instanceId}: ${(err as Error).message}`);
       });
 
@@ -2827,6 +2832,9 @@ export class LifecycleEngine {
         this.dropRecord(inst.instanceId, inst.appId);
       }
     }
+
+    // An app that lost apps.port keeps no port open.
+    this.portExpose.closeUnpermitted();
 
     // Force the interface projection back into agreement with the instance
     // table. Principle: the registry is derived state, so a bug in ANY of the

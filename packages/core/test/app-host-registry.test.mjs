@@ -535,6 +535,46 @@ test('grants: another origin under the id (clone --force, origin --reassign) rev
   assert.deepEqual(await grantsOf(id), [], 'a new origin is another app');
 });
 
+test('ports: saved exposures end with the installation (also with keep-data), and only then', async () => {
+  const forgot = [];
+  const life = new AppHostLifecycle(registry, null, { forgetPorts: (appId, scope) => forgot.push(`${appId}@${scope}`) });
+  const took = () => forgot.splice(0);
+  const id = 'com.example.ports';
+  const app = { appId: id, originId: randomUUID(), scope: 'user', source: SRC };
+  await life.sync(app);
+  assert.deepEqual(took(), [], 'a first installation keeps them: the boot migration creates one for every app');
+  await life.sync({ ...app, source: { ...SRC, ref: 'reg.example/apps/notes:1.1.0' } });
+  assert.deepEqual(took(), [], 'an update keeps them');
+  await life.reserveApp(id, 'user');
+  assert.deepEqual(took(), [`${id}@user`], 'keep-data uninstall');
+  await life.sync(app);
+  assert.deepEqual(took(), [], 'the restored app starts with none left to drop');
+  await life.revokeGrants(id, 'user');
+  assert.deepEqual(took(), [], 'an overwrite that may still fail: the route ends them once the copy has landed');
+  await life.sync({ ...app, originId: randomUUID() });
+  assert.deepEqual(took(), [`${id}@user`], 'another app under the id');
+  await life.retireApp(id, 'user');
+  assert.deepEqual(took(), [`${id}@user`], 'delete app data');
+});
+
+test('ports: the composed lifecycle drops them in the running port manager, unless another copy is the visible one', async () => {
+  const { createAppHostServices } = await import('../dist/system/compose.js');
+  const key = '__aura_app_manager__';
+  const before = globalThis[key];
+  const forgot = [];
+  const visible = { 'com.example.a': 'user', 'com.example.b': 'user' };
+  globalThis[key] = { registry: { getScopeId: (id) => visible[id] }, portExpose: { forgetApp: (id) => forgot.push(id) } };
+  try {
+    const { forgetPorts } = createAppHostServices().lifecycle.opts;
+    forgetPorts('com.example.a', 'user');
+    forgetPorts('com.example.b', 'global'); // a hidden copy: the exposures are the user copy's
+    forgetPorts('com.example.gone', 'user'); // no longer registered
+    assert.deepEqual(forgot, ['com.example.a', 'com.example.gone']);
+  } finally {
+    if (before === undefined) delete globalThis[key]; else globalThis[key] = before;
+  }
+});
+
 test('grants: a failed revoke stops the replacement before a new installation exists', async () => {
   const id = 'com.example.failclosed';
   const life = new AppHostLifecycle(registry, null, { revokeAppGrants: async () => { throw new Error('kv down'); } });
