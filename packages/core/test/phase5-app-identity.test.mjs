@@ -453,6 +453,63 @@ test('privilege review: verdicts, elevated reasons and mismatched instances', ()
   assert.equal(rv.summary.blocked, 2);
 });
 
+const APP_UID = 200_007;
+const OWNER_UID = 1000;
+const PRIVATE = { environment: 'private', userUid: OWNER_UID };
+/** One `runAs: app` installation with one running instance, reviewed. */
+const reviewed = (instance, over = {}) => {
+  const row = buildPrivilegeReview([{
+    appId: 'org.p.webui', scope: 'user', installationId: 'i', runAs: 'app', identity: { uid: APP_UID, gid: APP_UID }, needs: [],
+    instances: [{ instanceId: 'w', ...instance }], ...over,
+  }], () => 0).rows[0];
+  const { uid, expectedUid, expectedReason } = row.instances[0];
+  return { ok: row.mismatched.length === 0, uid, expectedUid, expectedReason };
+};
+
+test('privilege review: an app with an authorized Private Home is expected to run as its user, and only as that user', () => {
+  const right = reviewed({ uid: OWNER_UID, runAs: 'user', home: PRIVATE });
+  assert.deepEqual([right.ok, right.expectedUid], [true, OWNER_UID]);
+  assert.match(right.expectedReason, /runs as its user: Private Home, authorized by a home\.private grant/);
+  for (const [name, instance] of Object.entries({
+    'another user': { uid: 100_000, runAs: 'user' },
+    'uid 0': { uid: 0, runAs: 'root' },
+    'the app uid where the user\'s is expected': { uid: APP_UID, runAs: 'app' },
+    'an unknown uid': { uid: null, runAs: null },
+    'the user\'s uid, not started as the user': { uid: OWNER_UID, runAs: 'app' },
+    'the user\'s uid, how it was started unknown': { uid: OWNER_UID },
+  })) {
+    const r = reviewed({ ...instance, home: PRIVATE });
+    assert.deepEqual([r.ok, r.expectedUid], [false, OWNER_UID], name);
+  }
+});
+
+test('privilege review: without an authorized Private Home the user\'s uid stays a mismatch', () => {
+  const app = reviewed({ uid: OWNER_UID, runAs: 'user', home: { environment: 'app' } });
+  assert.deepEqual([app.ok, app.expectedUid, app.expectedReason], [false, APP_UID, 'its app identity']);
+  const ordinary = reviewed({ uid: APP_UID, runAs: 'app', home: { environment: 'app' } });
+  assert.deepEqual([ordinary.ok, ordinary.expectedUid], [true, APP_UID]);
+  // A root installation never gets a Private Home, whatever is claimed for the instance.
+  const root = reviewed({ uid: OWNER_UID, runAs: 'user', home: PRIVATE }, { runAs: 'root', identity: null });
+  assert.deepEqual([root.ok, root.expectedUid], [false, 0]);
+});
+
+test('privilege review: an unknown state is a mismatch whatever the uid is, never ok', () => {
+  for (const [name, home, reason] of [
+    ['revoked or unreadable', { environment: 'unknown', reason: 'the grant was revoked' }, /not known to be authorized: the grant was revoked/],
+    ['not given', undefined, /not known to be authorized: not read/],
+    ['a user without an identity', { environment: 'private', userUid: null }, /no active Linux identity/],
+    ['a user recorded as uid 0', { environment: 'private', userUid: 0 }, /no active Linux identity/],
+  ]) {
+    for (const [uid, runAs] of [[OWNER_UID, 'user'], [APP_UID, 'app'], [0, 'root'], [null, null]]) {
+      const r = reviewed({ uid, runAs, ...(home ? { home } : {}) });
+      assert.deepEqual([r.ok, r.expectedUid], [false, null], `${name}, uid ${uid}`);
+      assert.match(r.expectedReason, reason);
+    }
+  }
+  const none = reviewed({ uid: null, runAs: null, home: { environment: 'app' } }, { identity: null });
+  assert.deepEqual([none.ok, none.expectedUid], [false, null], 'no uid and no identity never compare as equal');
+});
+
 test('D64: the per-installation runAs is listed in the security options registry', () => {
   const o = securityOption('app-run-as');
   assert.deepEqual([o.source, o.type, o.change], ['record', 'record', 'fresh']);

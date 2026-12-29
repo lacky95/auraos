@@ -142,7 +142,7 @@ export {
 export { RUN_AS_MIGRATION_AUDIT_ACTIONS, runAsMigrationBlock, runAsOwnershipPaths, runAsOwnershipPlan } from './identity/runAsOwnership.js';
 export type { RunAsOwnershipApply, RunAsOwnershipInput, RunAsOwnershipPlan, RunAsTarget } from './identity/runAsOwnership.js';
 export {
-  manifestPrivilegeNeeds, type PrivilegeReviewInput, type PrivilegeReview, buildPrivilegeReview, RUN_AS_AUDIT_ACTIONS,
+  manifestPrivilegeNeeds, type InstanceHomeNow, type PrivilegeReviewInput, type PrivilegeReview, buildPrivilegeReview, RUN_AS_AUDIT_ACTIONS,
 } from './identity/privilegeReview.js';
 // D116 Q1-Q3: the one username policy (a contract leaf).
 export {
@@ -171,6 +171,8 @@ import { composeKernel } from './system/compose.js';
 export { installationSealPort } from './system/compose.js';
 /** D107-a: the start path's effective home environment, for the read-only home plan (shell identityReports). */
 export { privateHomeForSpawn } from './system/compose.js';
+/** D107-a: the same rule without the setup gate, for the read-only privilege review (shell identityReports). */
+export { homeEnvironmentPort } from './system/compose.js';
 export { ExecutionSealError, EXECUTION_SEAL_AUDIT_ACTIONS, type ExecutionMigrationRow, systemIdentityRefusal, declaresSystemIdentity } from './security/index.js';
 export { userIdMigrationDeps } from './system/compose.js';
 export { readBootStatus } from './system/status.js';

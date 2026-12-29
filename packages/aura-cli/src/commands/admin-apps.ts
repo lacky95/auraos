@@ -36,7 +36,8 @@ interface ReviewRow {
   appId: string; scope: string; installationId: string | null; runAs: 'root' | 'app' | null;
   identity: { uid: number; gid: number } | null; verdict: string; elevated: string[]; mismatched: string[];
   migration: { wave: number | string; expect: string; note: string } | null;
-  instances: Array<{ instanceId: string; uid: number | null }>;
+  /** `expectedUid`/`expectedReason`: the uid it should run as now (null: none is right) and why; absent from an older shell. */
+  instances: Array<{ instanceId: string; uid: number | null; expectedUid?: number | null; expectedReason?: string }>;
   /** app | session-host | approved-root | legacy-root | not-approved | unrecorded (owner decision 5-main item 3). */
   execution?: string;
   lastAppStart?: { at: string; ok: boolean; error?: string };
@@ -57,6 +58,18 @@ function refusal(err: unknown): string {
     } catch { return body; }
   }
   return (err as Error).message;
+}
+
+/** One line per instance that doesn't run as it should; a restart is advised only where it would give the expected uid. */
+export function mismatchLines(x: Pick<ReviewRow, 'appId' | 'mismatched' | 'instances'>): string[] {
+  return x.mismatched.map((id) => {
+    const i = x.instances.find((n) => n.instanceId === id);
+    if (!i?.expectedReason) return `${x.appId}: instance not running as recorded: ${id} (restart it)`;
+    const runs = `${x.appId}: ${id} runs as ${i.uid === null ? 'an unknown uid' : `uid ${i.uid}`}`;
+    return typeof i.expectedUid === 'number'
+      ? `${runs}, expected ${i.expectedUid} (${i.expectedReason}): restart it`
+      : `${runs}, not as it should: ${i.expectedReason}`;
+  });
 }
 
 const VERDICT: Record<string, (s: string) => string> = {
@@ -88,7 +101,7 @@ export function registerAdminApps(admin: Command): void {
       }))));
       for (const x of r.rows) {
         for (const e of x.elevated) console.log(`  ${x.appId}: ${e}`);
-        if (x.mismatched.length) warn(`${x.appId}: instance(s) not running as recorded: ${x.mismatched.join(', ')} (restart them)`);
+        for (const w of mismatchLines(x)) warn(w);
         if (x.lastAppStart && !x.lastAppStart.ok) warn(`${x.appId}: last app start failed: ${x.lastAppStart.error ?? ''}`);
       }
       info(Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(', '));

@@ -99,6 +99,37 @@ export function manifestPrivilegeNeeds(
   return out;
 }
 
+/**
+ * The home environment an instance of a `runAs: app` installation is
+ * authorized for NOW (never what it was started with), which decides whose
+ * uid it runs as (identity/appIdentityProvider.ts):
+ *   app      its App Home: the app identity
+ *   private  its owner's Private Home, by a `home.private` grant that counts
+ *            now: that user's uid (null: the user has no active identity)
+ *   unknown  it can't be read, or a start would be refused (a revoked grant,
+ *            a setup that isn't ready): no uid is right
+ */
+export type InstanceHomeNow =
+  | { environment: 'app' }
+  | { environment: 'private'; userUid: number | null }
+  | { environment: 'unknown'; reason: string };
+
+export interface PrivilegeReviewInstance {
+  instanceId: string;
+  /** The uid it runs as (latched at spawn or read on adoption). */
+  uid: number | null;
+  /** How it was started, from the same source as `uid`. */
+  runAs?: 'root' | 'app' | 'user' | null;
+  /** Absent: unknown. */
+  home?: InstanceHomeNow;
+}
+
+/** One instance as reported: the uid it should run as now, and why. `null`: no single uid is right (the reason says why). */
+export interface PrivilegeReviewInstanceRow extends Omit<PrivilegeReviewInstance, 'home'> {
+  expectedUid: number | null;
+  expectedReason: string;
+}
+
 export interface PrivilegeReviewInput {
   appId: string;
   scope: string;
@@ -108,8 +139,8 @@ export interface PrivilegeReviewInput {
   /** The allocated app identity, if any. */
   identity: { uid: number; gid: number } | null;
   needs: PrivilegeNeed[];
-  /** Running instances and the uid each runs as (latched at spawn or read on adoption). */
-  instances: Array<{ instanceId: string; uid: number | null }>;
+  /** Running instances: the uid each runs as and the home environment each is authorized for now. */
+  instances: PrivilegeReviewInstance[];
   /** The last start under `runAs: app` since the shell started. */
   lastAppStart?: { at: string; ok: boolean; error?: string };
   /** The manifest's root request (identity/execution.ts): its digest and the author's reason. */
@@ -128,7 +159,8 @@ export type PrivilegeVerdict = 'app' | 'ready' | 'needs-review' | 'blocked' | 'r
  */
 export type ExecutionState = 'app' | 'session-host' | 'approved-root' | 'legacy-root' | 'not-approved' | 'unrecorded';
 
-export interface PrivilegeReviewRow extends PrivilegeReviewInput {
+export interface PrivilegeReviewRow extends Omit<PrivilegeReviewInput, 'instances'> {
+  instances: PrivilegeReviewInstanceRow[];
   migration: AppMigrationEntry | null;
   /**
    *   app           runs as its app identity
@@ -142,7 +174,10 @@ export interface PrivilegeReviewRow extends PrivilegeReviewInput {
   verdict: PrivilegeVerdict;
   /** "needs elevated privileges: <reason>" rows for the owner's review. */
   elevated: string[];
-  /** Instances whose actual uid does not match the recorded runAs (a session host: those whose sessions run as uid 0). */
+  /**
+   * Instances that don't run as `expectedUid` (a session host: those whose sessions run as uid 0).
+   * Fail closed: an unknown uid or an unknown expectation is a mismatch, except a session host's unknown uid.
+   */
   mismatched: string[];
   execution: ExecutionState;
 }
@@ -154,6 +189,23 @@ export interface PrivilegeReview {
   summary: Record<PrivilegeVerdict, number>;
 }
 
+/** Whose uid one instance should run as now: the rules of identity/appIdentityProvider.ts, read back. */
+function expectedIdentity(i: PrivilegeReviewInput, x: PrivilegeReviewInstance, sessionHost: boolean): { uid: number | null; reason: string } {
+  if (sessionHost) return { uid: null, reason: 'a session host runs as its own user, never as uid 0' };
+  if (i.runAs === null) return { uid: 0, reason: 'no recorded installation: root' };
+  if (i.runAs !== 'app') return { uid: 0, reason: 'its installation runs as root' };
+  const home: InstanceHomeNow = x.home ?? { environment: 'unknown', reason: 'not read' };
+  if (home.environment === 'private') {
+    return home.userUid !== null && home.userUid > 0
+      ? { uid: home.userUid, reason: 'it runs as its user: Private Home, authorized by a home.private grant' }
+      : { uid: null, reason: 'it runs as its user (Private Home), and that user has no active Linux identity' };
+  }
+  if (home.environment === 'app') {
+    return i.identity ? { uid: i.identity.uid, reason: 'its app identity' } : { uid: null, reason: 'no app identity is allocated' };
+  }
+  return { uid: null, reason: `its home environment is not known to be authorized: ${home.reason}` };
+}
+
 export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], now: () => number = Date.now): PrivilegeReview {
   const rows = [...inputs].sort((a, b) => a.appId.localeCompare(b.appId)).map((i): PrivilegeReviewRow => {
     const migration = APP_MIGRATION[i.appId] ?? null;
@@ -162,14 +214,21 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
       ...(migration && migration.expect !== 'convert' && migration.expect !== 'session-host' ? [`needs elevated privileges: ${migration.note}`] : []),
     ];
     const sessionHost = migration?.expect === 'session-host';
-    const mismatched = i.instances.filter((x) => {
-      if (x.uid === null) return false;
+    const instances = i.instances.map((x): PrivilegeReviewInstanceRow => {
+      const { home: _home, ...rest } = x;
+      const want = expectedIdentity(i, x, sessionHost);
+      return { ...rest, expectedUid: want.uid, expectedReason: want.reason };
+    });
+    const mismatched = i.instances.filter((x, n) => {
       // A session host runs its sessions as its user's uid (any user's) through the session launcher, never 0.
       // uid 0 is a legacy instance (from before the launcher, or started inside the deploy window): its ordinary
       // sessions run as root and write root-owned files into the Private Home (root cause 2026-12-02).
       // @security-control inv.private-home-no-root-writes
       if (sessionHost) return x.uid === 0;
-      return i.runAs === 'app' ? x.uid !== i.identity?.uid : x.uid !== 0;
+      const want = instances[n]!.expectedUid;
+      if (want === null || x.uid !== want) return true;
+      // The user's uid is right only for an instance the kernel started as that user.
+      return i.runAs === 'app' && x.home?.environment === 'private' && x.runAs !== 'user';
     }).map((x) => x.instanceId);
     const approvedRoot = i.runAs === 'root' && i.rootApproval?.runAs === 'root'
       && (!i.rootRequest || i.rootApproval.digest === i.rootRequest.digest);
@@ -199,7 +258,7 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     else if (i.needs.some((n) => n.level === 'blocks') || migration?.expect === 'blocked') verdict = 'blocked';
     else if (migration?.expect === 'review') verdict = 'needs-review';
     else verdict = 'ready';
-    return { ...i, migration, verdict, elevated, mismatched, execution };
+    return { ...i, instances, migration, verdict, elevated, mismatched, execution };
   });
   const summary: Record<PrivilegeVerdict, number> = {
     app: 0, ready: 0, 'needs-review': 0, blocked: 0, root: 0, 'approved-root': 0, 'not-approved': 0,

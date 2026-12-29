@@ -189,6 +189,29 @@ export async function identityCheck(): Promise<IdentityCheck> {
   return { registry: await svc.identity.check(), accounts: await svc.users.checkAccounts(), enabledWithoutIdentity, auditUsernameTargets };
 }
 
+/**
+ * The home environment an instance is authorized for now, for the privilege review. Reads only: the configuration the
+ * setup engine holds as validated, then the rule every start applies (home.private and its conditions, read now). Not
+ * the start gate itself (`setup.check`, `privateHomeForSpawn`): on a lost authorization that one also blocks and stops
+ * the app. An app that doesn't declare the Private Home never gets one. A refusal or a failed read is `unknown`, never `app`.
+ */
+async function homeNow(mgr: Mgr, m: ReturnType<Mgr['registry']['getAll']>[number], installationId: string | null, userId: string | undefined): Promise<core.InstanceHomeNow> {
+  if (!m.homeEnvironments?.supported.includes('private')) return { environment: 'app' };
+  const unknown = (reason: string): core.InstanceHomeNow => ({ environment: 'unknown', reason });
+  try {
+    const home = mgr.setup?.effectiveHome(m.id) ?? null;
+    if (home === 'app') return { environment: 'app' };
+    if (!mgr.setup || home === null) return unknown(mgr.setup?.knownBlock(m.id)?.message ?? 'its setup has no validated configuration');
+    if (!installationId || !userId) return unknown(installationId ? 'the instance has no recorded user' : 'it has no recorded installation');
+    const d = await core.homeEnvironmentPort(mgr).homePrivateDecision!({ appId: m.id, installationId, userId, manifest: mgr.setup.manifestView(m.id, m) });
+    if (!d.ok) return unknown(d.error.message);
+    const user = await core.getAuthServices().identity.getUser(userId);
+    return { environment: 'private', userUid: user?.state === 'active' ? user.uid : null };
+  } catch (err) {
+    return unknown((err as Error).message);
+  }
+}
+
 /** The privilege review (P5-3, stream A): per installed app, how it runs and what it would need. */
 export async function privilegeReview(): Promise<core.PrivilegeReview> {
   const svc = core.getAuthServices();
@@ -209,8 +232,10 @@ export async function privilegeReview(): Promise<core.PrivilegeReview> {
       runAs: inst ? inst.runAs ?? 'root' : null,
       identity: app ? { uid: app.uid, gid: app.gid } : null,
       needs: core.manifestPrivilegeNeeds(m, runtime, core.BASE_IMAGE),
-      instances: instances.filter((i) => i.appId === m.id && !i.inPool)
-        .map((i) => ({ instanceId: i.instanceId, uid: typeof i.uid === 'number' ? i.uid : null })),
+      instances: await Promise.all(instances.filter((i) => i.appId === m.id && !i.inPool).map(async (i) => ({
+        instanceId: i.instanceId, uid: typeof i.uid === 'number' ? i.uid : null, runAs: i.runAs ?? null,
+        home: await homeNow(mgr, m, inst?.installationId ?? null, i.owner),
+      }))),
       ...(last ? { lastAppStart: last } : {}),
       rootRequest: (() => {
         const c = core.executionConfigOf(m);

@@ -1338,6 +1338,8 @@ How installed apps run: their own non-root app identity or root.
 
 The privilege review: per installation its runAs, app uid, last app start and what it would need beyond a non-root process.
 
+It warns about each running instance that doesn't run as it should now. An app that runs with your Private Home, by a `home.private` grant that still counts, is expected to run as you; every other `app` installation as its app identity. If that can't be determined (a revoked grant, a setup that isn't ready), the instance is listed too. With `-o json`, each entry of `instances` has `expectedUid` (null when no uid is right) and `expectedReason`.
+
 | Flag | Meaning |
 |---|---|
 | `-o, --output <format>` | json |

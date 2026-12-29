@@ -7,7 +7,8 @@ import { privilegeReview } from '../../../../lib/identityReports.ts';
  * The privilege review (Phase 5 stream A, P5-3):
  *
  *   GET → { version, generatedAt, rows: [{ appId, scope, installationId, runAs,
- *           identity, verdict, elevated, mismatched, migration, lastAppStart, … }], summary }
+ *           identity, verdict, elevated, mismatched, migration, lastAppStart,
+ *           instances: [{ instanceId, uid, runAs, expectedUid, expectedReason }], … }], summary }
  *
  * Read-only: per installation, how it runs and every "needs elevated
  * privileges" reason, for the owner's review. An owner view.
