@@ -844,7 +844,7 @@ test('askSecret: apps with the same last id part, and fields that read the same,
   // One vault: what the owner types for one app is never bound to, or stored over the entry of, the other.
   const evil = await world(asking('org.evil.mailer'));
   const good = await world(asking('com.good.mailer'));
-  const evilAsk = (await approvals.get((await evil.svc.askSecret(evil.appId, 'password', OWNER)).approvalId)).payload;
+  const evilAsk = (await approvals.get((await evil.svc.askSecret(evil.appId, 'password', TERMINAL)).approvalId)).payload;
   const goodAsk = (await approvals.get((await good.svc.askSecret(good.appId, 'password', OWNER)).approvalId)).payload;
   await evil.vault.store('default', evilAsk.name, 'one', { consumer: evilAsk.for });
   await evil.vault.store('default', goodAsk.name, 'two', { consumer: goodAsk.for });
@@ -854,15 +854,19 @@ test('askSecret: apps with the same last id part, and fields that read the same,
 });
 
 test('askSecret: the approval names the app by its full id, the secret and the field', async () => {
-  for (const id of ['com.good.mailer', 'org.evil.mailer']) {
+  const titles = new Set();
+  // Two requesters: one may have only one request waiting.
+  for (const [id, actor] of [['com.good.mailer', OWNER], ['org.evil.mailer', TERMINAL]]) {
     const w = await world(asking(id));
-    const { display, payload } = await approvals.get((await w.svc.askSecret(id, 'password', OWNER)).approvalId);
+    const { display, payload } = await approvals.get((await w.svc.askSecret(id, 'password', actor)).approvalId);
+    titles.add(display.title);
     assert.deepEqual(payload, { name: askSecretName(id, 'password'), for: id });
     assert.equal(display.title, `Enter the secret ${askSecretName(id, 'password')}`);
     assert.ok(display.details[0].startsWith('Used by: ') && display.details[0].includes(id), display.details[0]);
     assert.ok(display.details[1].includes(askSecretName(id, 'password')));
     assert.equal(display.reason, 'Setup field: SMTP password');
   }
+  assert.equal(titles.size, 2, 'two apps, two names');
 });
 
 test('a value under the old shared name: an existing setup keeps its handle; a new one is asked, never bound to it', async () => {
@@ -889,7 +893,9 @@ test('a secret entered again replaces a handle to the old shared name, and no ot
   const { handle: again } = await w.vault.store('default', askSecretName(w.appId, 'password'), 'after', { consumer: w.appId });
   // Named in the change itself: the owner's pick counts.
   assert.equal((await w.svc.apply(w.appId, { secrets: { password: old } }, OWNER)).status, 'unchanged');
+  assert.equal((await w.svc.changePlan(w.appId, {})).unchanged, false, 'the preview says so');
   assert.equal((await w.svc.apply(w.appId, {}, OWNER)).status, 'ready');
+  assert.equal((await w.gate()).effective.secrets.password, again);
   assert.equal((await w.record()).secrets.password, again);
   assert.equal(await w.vault.reveal('default', OLD_NAME, w.appId), 'before', 'the old entry is left alone');
   // A stored secret the owner picked is not replaced.

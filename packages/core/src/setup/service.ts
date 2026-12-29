@@ -190,6 +190,13 @@ function keysOf(missing: string[]): { permissions: string[]; tools: string[] } {
   return { permissions, tools };
 }
 
+/** Does the change bind another vault handle than the stored records? `configDigest` covers the secret fields' names only. */
+function otherSecrets(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null): boolean {
+  const differ = (a: Record<string, string> = {}, b: Record<string, string> = {}): boolean =>
+    [...new Set([...Object.keys(a), ...Object.keys(b)])].some((k) => a[k] !== b[k]);
+  return differ(desired.secrets, ctx.desired.value?.secrets) || (userDesired !== null && differ(userDesired.secrets, ctx.userDesired.value?.secrets));
+}
+
 // @security-control inv.setup-requests-never-grant
 export class SetupService implements SetupEngine {
   private readonly now: () => Date;
@@ -591,7 +598,7 @@ export class SetupService implements SetupEngine {
       return this.refused(ctx, setupError('setup-blocked', `this change of ${ctx.appId} changes what it may do (${dryPayload ? 'it adds privileges' : 'its privilege-bearing part'}); `
         + 'a plain value change cannot: apply it as a setup, which asks for your approval', { state: ctx.state, target: ctx.appId }), dry);
     }
-    if (ctx.state === 'ready' && dry.effective && dry.configDigest === ctx.summary?.configDigest && !dryPayload) {
+    if (ctx.state === 'ready' && dry.effective && dry.configDigest === ctx.summary?.configDigest && !dryPayload && !otherSecrets(ctx, desired, userDesired)) {
       return { status: 'unchanged', state: this.viewOf(ctx, dry) };
     }
 
@@ -1266,7 +1273,7 @@ export class SetupService implements SetupEngine {
     const from = ctx.desired.value ? await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value) : null;
     const s = ctx.summary;
     const approval = setupApplyPayload(to, ctx.m);
-    const unchanged = ctx.state === 'ready' && to.effective !== null && to.configDigest === s?.configDigest && !approval;
+    const unchanged = ctx.state === 'ready' && to.effective !== null && to.configDigest === s?.configDigest && !approval && !otherSecrets(ctx, desired, userDesired);
     return {
       appId,
       from: from ? { profile: from.profile, configDigest: s?.configDigest ?? null, grantDigest: s?.grantDigest ?? null } : null,
