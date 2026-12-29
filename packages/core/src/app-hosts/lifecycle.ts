@@ -74,10 +74,11 @@ export interface AppHostLifecycleOpts {
    */
   forgetSetup?: (installationId: string, userId: string) => Promise<unknown>;
   /**
-   * D108: drop what the setup engine keeps in memory under the app id (`SetupGate.forgetApp`). The
-   * authorization reads it, so the next app under the id would hold the approved permissions of this one.
+   * D108: drop what the setup engine keeps in memory for the app in this scope (`SetupGate.forgetApp`): the
+   * authorization reads it. Always AFTER the registry holds the change, so a check that starts later reads
+   * the new installation and one that started earlier can no longer write.
    */
-  forgetSetupState?: (appId: string) => void;
+  forgetSetupState?: (appId: string, scope: ScopeId) => void;
 }
 
 export class AppHostLifecycle {
@@ -97,7 +98,7 @@ export class AppHostLifecycle {
    */
   async revokeGrants(appId: string, scope: ScopeId): Promise<void> {
     await this.opts.revokeAppGrants?.(appId, scope);
-    this.opts.forgetSetupState?.(appId);
+    this.opts.forgetSetupState?.(appId, scope);
   }
 
   /**
@@ -136,26 +137,32 @@ export class AppHostLifecycle {
       // The first installation keeps what was granted before installations
       // existed; one after an earlier (retired) installation does not.
       if ((await this.registry.listInstallations(app.appId)).some((i) => i.scope === app.scope)) {
-        await this.revokeGrants(app.appId, app.scope);
+        await this.opts.revokeAppGrants?.(app.appId, app.scope);
       }
-      return this.registry.createInstallation({ ...app, userId: ownerUserId(), runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
+      return this.created({ ...app, userId: ownerUserId(), runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     if (bound.state === 'reserved') {
       if (bound.originId === app.originId && sameAppSource(bound.source, app.source)) return this.reactivated(bound, app);
-      await this.revokeGrants(app.appId, app.scope);
-      return this.registry.createInstallation({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
+      await this.opts.revokeAppGrants?.(app.appId, app.scope);
+      return this.created({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     // Active. Two different known origins are two different apps.
     if (bound.originId && app.originId && bound.originId !== app.originId) {
-      await this.revokeGrants(app.appId, app.scope);
+      await this.opts.revokeAppGrants?.(app.appId, app.scope);
       await this.registry.reserve(bound.installationId);
-      return this.registry.createInstallation({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
+      return this.created({ ...app, userId: bound.userId, replaces: bound.installationId, runAs: newInstallationRunAs(app.scope, app.systemIdentity) });
     }
     const originId = app.originId ?? bound.originId;
     const sourceChanged = bound.source.kind !== app.source.kind || bound.source.ref !== app.source.ref
       || bound.source.digest !== app.source.digest;
     if (originId === bound.originId && !sourceChanged) return bound;
     return this.registry.updateInstallation(bound.installationId, { originId, source: app.source });
+  }
+
+  private async created(input: Parameters<AppHostStore['createInstallation']>[0]): Promise<AppInstallation> {
+    const installation = await this.registry.createInstallation(input);
+    this.opts.forgetSetupState?.(input.appId, input.scope as ScopeId);
+    return installation;
   }
 
   private async reactivated(installation: AppInstallation, app: AppIdentityFacts): Promise<AppInstallation> {
@@ -230,21 +237,20 @@ export class AppHostLifecycle {
   async reserveApp(appId: string, scope: ScopeId): Promise<void> {
     const i = await this.registry.findInstallation(appId, scope);
     if (i && i.state !== 'retired') await this.registry.reserve(i.installationId);
-    this.opts.forgetSetupState?.(appId);
+    this.opts.forgetSetupState?.(appId, scope);
   }
 
   /** Delete app data: every installation of this app in this scope, for good. */
   async retireApp(appId: string, scope: ScopeId): Promise<string[]> {
     const ids: string[] = [];
-    await this.revokeGrants(appId, scope);
+    await this.opts.revokeAppGrants?.(appId, scope);
     for (const i of await this.registry.listInstallations(appId)) {
       if (i.scope !== scope || i.state === 'retired') continue;
       await this.opts.forgetSetup?.(i.installationId, i.userId);
       await this.registry.retire(i.installationId);
       ids.push(i.installationId);
     }
-    // Again: the grant revocation above starts a setup re-check, which may have validated the old installation once more.
-    this.opts.forgetSetupState?.(appId);
+    this.opts.forgetSetupState?.(appId, scope);
     return ids;
   }
 
