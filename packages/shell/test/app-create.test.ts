@@ -282,19 +282,21 @@ test('scaffold and clone-app validate, ask for every create, then revalidate bef
   const read = (f: string) => readFileSync(new URL(`../src/pages/api/admin/${f}`, import.meta.url), 'utf8');
   const scaffold = read('scaffold.ts');
   const first = scaffold.indexOf('validateScaffold(');
-  const ask = scaffold.indexOf('await ownerAction(ctx, v.request)');
+  const ask = scaffold.indexOf('await ownerAction(ctx, v.request, owner)');
   const second = scaffold.indexOf('validateScaffold(', ask);
   const write = scaffold.indexOf('writeFileSync(target');
   assert.ok(first > 0 && first < ask, 'validated before the owner is asked');
   assert.ok(ask < second && second < write, 'validated again after the approval and before anything is written');
   assert.ok(scaffold.indexOf('changedSinceApproval(') < write && scaffold.indexOf('setAsideForOverwrite') > second, 'refused before an overwrite sets anything aside');
+  assert.ok(ask > 0 && scaffold.indexOf('await stopReplacedApp(') > second, 'and before the app it replaces is stopped');
   assert.doesNotMatch(scaffold, /if \(replacing\) \{\n\s*const admin = await ownerAction/, 'no create path without the owner');
   const clone = read('clone-app.ts');
-  const cAsk = clone.indexOf('await ownerAction(ctx, asked)');
+  const cAsk = clone.indexOf('await ownerAction(ctx, asked, owner)');
   assert.ok(clone.indexOf('if (body.dryRun)') < cAsk, 'a dry run asks nobody');
   assert.ok(clone.indexOf('const again = decision()') > cAsk, 'revalidated after the approval');
   assert.ok(clone.indexOf('changedSinceApproval(asked, again)') < clone.indexOf('renameSync(staging, dest)'), 'nothing lands before the revalidation');
   assert.ok(clone.indexOf('changedSinceApproval(asked, again)') < clone.indexOf('setAsideForOverwrite'), 'nothing is set aside before it');
+  assert.ok(cAsk > 0 && clone.indexOf('changedSinceApproval(asked, again)') < clone.indexOf('await stopReplacedApp('), 'nothing is stopped before it');
 });
 
 // ── owner decision 12: one validation, before the approval and again before execution ──

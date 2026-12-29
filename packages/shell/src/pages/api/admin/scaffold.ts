@@ -5,11 +5,12 @@ import { join, dirname, resolve } from 'node:path';
 import {
   getAppManager, getNexusManager, initRepo, installAppDepsUnprivileged, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS,
 } from '@aura/core';
-import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
+import { auditOwner, liveOwnerActionDeps, ownerAction, type OwnerActionDeps } from '../../../lib/approvals/admin.ts';
 import {
   changedSinceApproval, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
+import { hidesVisibleApp, replaceRefusal, stopReplacedApp } from '../../../lib/replacedApp.ts';
 import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
 import { liveScaffoldConfigDeps, resolveScaffoldConfig, type ScaffoldConfigDeps } from '../../../lib/scaffoldConfig.ts';
 
@@ -93,7 +94,24 @@ interface ScaffoldRequest {
 
 export const POST: APIRoute = (ctx) => postScaffold(ctx);
 
-export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () => ScaffoldConfigDeps = liveScaffoldConfigDeps): Promise<Response> {
+/** The running AppManager, or null right after first boot (nothing runs then). */
+function runningManager(): ReturnType<typeof getAppManager> | null {
+  try { return getAppManager(); } catch { return null; }
+}
+
+export async function postScaffold(
+  ctx: Parameters<APIRoute>[0], configDeps: () => ScaffoldConfigDeps = liveScaffoldConfigDeps,
+  ownerDeps: () => OwnerActionDeps = liveOwnerActionDeps,
+): Promise<Response> {
+  const release: Array<() => void> = [];
+  try { return await scaffold(ctx, configDeps, ownerDeps, release); }
+  finally { for (const done of release.splice(0)) done(); }
+}
+
+/** `release`: what ends when the app is registered, or the request does (the hold on warm instances). */
+async function scaffold(
+  ctx: Parameters<APIRoute>[0], configDeps: () => ScaffoldConfigDeps, ownerDeps: () => OwnerActionDeps, release: Array<() => void>,
+): Promise<Response> {
   const { request } = ctx;
   let body: ScaffoldRequest;
   try { body = await request.json() as ScaffoldRequest; }
@@ -124,7 +142,18 @@ export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () 
   // D34: the system scope of a release is read-only; nothing to ask the owner.
   const readOnly = refuseReleaseWrite(v.dest, `Creating ${v.appId} in the ${v.scope} scope`);
   if (readOnly) return readOnly;
-  const admin = await ownerAction(ctx, v.request);
+  // The app under this id stops when the new one overwrites or hides it: refused where that would end the
+  // caller's own session, before the owner is asked.
+  const owner = ownerDeps();
+  const running = runningManager();
+  const stops = (): boolean => running !== null && (existsSync(v.dest) || hidesVisibleApp(running, v.appId, v.scope));
+  if (running && stops()) {
+    const caller = await owner.authenticate(request);
+    if (caller instanceof Response) return caller;
+    const refused = replaceRefusal(running, caller, v.appId);
+    if (refused) return json(refused, 409);
+  }
+  const admin = await ownerAction(ctx, v.request, owner);
   if (admin instanceof Response) return admin;
   // …and revalidate the approved request in full right before it executes: anything that fails now, or
   // differs from what was approved (action, level, files, target), writes nothing.
@@ -149,10 +178,15 @@ export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () 
   // keep-data uninstall left is set aside for its installation instead of
   // being handed to the new app. Same as `aura dev clone --force`.
   const warnings: string[] = [];
+  if (running && stops()) {
+    // No instance of the old code may run on under the new app's id (lib/replacedApp.ts), nor a warm one
+    // start before the new app is registered.
+    running.markUninstalling(appId, true);
+    release.push(() => running.markUninstalling(appId, false));
+    try { warnings.push(...await stopReplacedApp(running, appId)); }
+    catch (err) { return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.` }, 500); }
+  }
   if (replacing) {
-    const mgr = getAppManager();
-    try { await mgr.stopAll(appId); }
-    catch (err) { warnings.push(`stopping ${appId} failed: ${(err as Error).message}; continuing with the overwrite.`); }
     try {
       const aside = await getNexusManager().setAsideForOverwrite(appId, scope);
       if (aside.trash) warnings.push(`previous ${appId} moved to ${aside.trash}`);
@@ -194,6 +228,7 @@ export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () 
   try {
     const mgr = getAppManager();
     mgr.reloadScopedApp(appId);
+    for (const done of release.splice(0)) done();
     const hostError = await mgr.syncAppHost(appId, scope);
     if (hostError) warnings.push(`${appId} has no installation record yet (${hostError}); a shell restart allocates it.`);
   } catch (err) {

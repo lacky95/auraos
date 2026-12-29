@@ -10,7 +10,7 @@ import { color, error, fail, info, ok, warn } from '../lib/format.js';
 import { CONTRACT_DOCS_HINT, DOCS_HINT, lintAppSources, lintContract, issueText, lintManifestKeys, lintReleaseBuild, lintSetup, lintSystemIdentity, lintTrackedRuntimeData, type Finding } from '../lib/apphost-lint.js';
 import { promptText, promptChoice, promptConfirm, promptMultiSelect, PromptCancelled, BACK, type MultiSelectMode } from '../lib/prompts.js';
 import { fetchCapabilities, loadState } from '../lib/registry.js';
-import { api } from '../lib/client.js';
+import { api, shellErrorText, type ShellError } from '../lib/client.js';
 import { inSandbox } from '../lib/identity.js';
 import {
   ALL_SCOPES, PKG_RE, SELECTABLE_SCOPES, defaultIconFor, scopeAppsDir, stdoutDivider,
@@ -507,6 +507,8 @@ async function scaffoldFromConfig(cfg: ScaffoldConfig): Promise<void> {
     gitError = res.git ? res.git.error : 'the shell did not report a git step (older shell)';
     for (const w of res.warnings ?? []) warn(w);
   } catch (err) {
+    // The shell answered and refused: its reason, never a local write around it.
+    if ((err as ShellError).status) fail(`scaffold refused by the shell: ${shellErrorText(err)}`);
     // Shell isn't running (or we hit a network error). Fall back to a local
     // write — useful for `aura dev new` on the host with no aura-os up.
     // If we're inside a sliced-bind sandbox, the write will succeed in our

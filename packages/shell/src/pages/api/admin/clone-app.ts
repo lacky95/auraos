@@ -8,11 +8,12 @@ import {
   getAppManager, getNexusManager, rewriteAppIdentity,
   type ManifestPatch, type ScopeDefinition, type ScopeId,
 } from '@aura/core';
-import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
+import { auditOwner, liveOwnerActionDeps, ownerAction, type OwnerActionDeps } from '../../../lib/approvals/admin.ts';
 import {
   changedSinceApproval, checkCreateInputs, createRequest, manifestFromDir, revalidationRefusal, treeDigest,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
+import { hidesVisibleApp, replaceRefusal, stopReplacedApp } from '../../../lib/replacedApp.ts';
 
 /**
  * Server-side app cloning — the engine behind `aura dev clone`.
@@ -68,7 +69,9 @@ interface CloneRequest {
   plan?:         unknown;
 }
 
-export const POST: APIRoute = async (ctx) => {
+export const POST: APIRoute = (ctx) => postClone(ctx);
+
+export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => OwnerActionDeps = liveOwnerActionDeps): Promise<Response> {
   const { request } = ctx;
   let body: CloneRequest;
   try { body = await request.json() as CloneRequest; }
@@ -167,6 +170,17 @@ export const POST: APIRoute = async (ctx) => {
     .map((s) => s.id);
   const shadows = shadowed.length > 0 ? shadowed[shadowed.length - 1]! : null;
 
+  // The app under the target id stops when the copy overwrites or hides it: refused where that would end
+  // the caller's own session, before anything is staged or asked. A dry run stops nothing and says so.
+  const owner = ownerDeps();
+  if (destExists || hidesVisibleApp(mgr, targetAppId, targetScopeId)) {
+    const caller = await owner.authenticate(request);
+    if (caller instanceof Response) return caller;
+    const refused = replaceRefusal(mgr, caller, targetAppId);
+    if (refused && !body.dryRun) return json(refused, 409);
+    if (refused) warnings.push(`the real run is refused: ${refused.message} ${refused.hint}`);
+  }
+
   const running = mgr.getInstancesByApp(sourceAppId).length;
   if (running > 0) {
     warnings.push(`${sourceAppId} has ${running} running instance(s); the copy is a point-in-time snapshot of its files.`);
@@ -191,6 +205,7 @@ export const POST: APIRoute = async (ctx) => {
     .filter((e) => e.isDirectory() && e.name.startsWith(sourceAppId))
     .map((e) => e.name);
 
+  let held = false; // no warm instance of the target may start (markUninstalling)
   try {
     mkdirSync(join(targetDef.dataDir, 'clone-staging'), { recursive: true });
     try { copyTree(srcDir, staging, excludes, rootExcludes); }
@@ -244,7 +259,7 @@ export const POST: APIRoute = async (ctx) => {
     const asked = decision();
     if ('status' in asked) return json(asked.body, asked.status);
     if (existsSync(dest) !== destExists) return json(revalidationRefusal('the target appeared or went away').body, 409);
-    const admin = await ownerAction(ctx, asked);
+    const admin = await ownerAction(ctx, asked, owner);
     if (admin instanceof Response) return admin;
     // …and revalidate it in full right before it lands: the staged manifest, its level and tree, the target.
     const again = decision();
@@ -261,12 +276,15 @@ export const POST: APIRoute = async (ctx) => {
     });
 
     // ─── Land it ───────────────────────────────────────────────────────────
+    if (destExists || hidesVisibleApp(mgr, targetAppId, targetScopeId)) {
+      // No instance of the old code may run on under the copy's id (lib/replacedApp.ts), nor a warm one
+      // start before the copy is registered.
+      mgr.markUninstalling(targetAppId, true);
+      held = true;
+      try { warnings.push(...await stopReplacedApp(mgr, targetAppId)); }
+      catch (err) { return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.` }, 500); }
+    }
     if (destExists) {
-      // Stop instances first so lifecycle hooks can flush state to /data
-      // before the files move. Warn-only: a half-stopped app shouldn't block
-      // the overwrite the caller explicitly asked for.
-      try { await mgr.stopAll(targetAppId); }
-      catch (err) { warnings.push(`stopAll(${targetAppId}) failed: ${(err as Error).message} — continuing with the overwrite.`); }
       // Grants revoked, the tree to trash (an undo window), its stale install
       // record dropped, kept data set aside for its installation (Nexus
       // `setAsideForOverwrite`, shared with `aura dev new --force`).
@@ -326,6 +344,7 @@ export const POST: APIRoute = async (ctx) => {
     // `app:installed` never fired and the clone never got an installation.
     try {
       mgr.reloadScopedApp(targetAppId);
+      if (held) { mgr.markUninstalling(targetAppId, false); held = false; }
       const hostError = await mgr.syncAppHost(targetAppId, targetScopeId);
       if (hostError) warnings.push(`${targetAppId} has no installation record yet (${hostError}); a shell restart allocates it.`);
     } catch (err) {
@@ -338,9 +357,10 @@ export const POST: APIRoute = async (ctx) => {
       dest, fileCount, bytes, ported, rewrittenFiles, strippedFields, shadows, warnings,
     });
   } finally {
+    if (held) mgr.markUninstalling(targetAppId, false);
     rmSync(staging, { recursive: true, force: true });
   }
-};
+}
 
 function scopeDef(scopes: ScopeDefinition[], id: ScopeId): ScopeDefinition {
   return scopes.find((s) => s.id === id)!;

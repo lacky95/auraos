@@ -1,0 +1,65 @@
+/**
+ * A clone or scaffold that lands on an id some app already runs under: it
+ * overwrites that app, or hides it (the copy lies in a higher-priority scope).
+ * Either way the id names the copy from then on, so an instance of the old
+ * code that kept running would count as the copy: its instances are stopped
+ * first (`stopReplacedApp`). A stop that would end the session the command
+ * runs in, or the System Terminal's sessions, is refused before the owner is
+ * asked and before anything is written (`replaceRefusal`).
+ */
+import type { AppManager } from '@aura/core';
+import { isUserEnvironment } from '@aura/core';
+import { actingInstance, type CallerPrincipal } from './access/identify.ts';
+
+export type ReplaceManager = Pick<AppManager, 'getInstancesByApp' | 'getScopeDefinitions' | 'markUninstalling' | 'stopAll' | 'forceKill'> & {
+  registry: Pick<AppManager['registry'], 'getScopeId'>;
+  portExpose: Pick<AppManager['portExpose'], 'forgetApp'>;
+};
+
+/** Whether a copy of `appId` landing in `scope` hides the copy that counts now (one in a lower-priority scope). */
+export function hidesVisibleApp(mgr: ReplaceManager, appId: string, scope: string): boolean {
+  const visible = mgr.registry.getScopeId(appId);
+  if (!visible) return false;
+  const priority = (id: string): number => mgr.getScopeDefinitions().find((s) => s.id === id)?.priority ?? 0;
+  return priority(visible) < priority(scope);
+}
+
+/** Why the instances of `appId` may not be stopped for this caller, or null. Nothing running: nothing to refuse. */
+export function replaceRefusal(
+  mgr: ReplaceManager, caller: CallerPrincipal, appId: string,
+): { error: string; category: string; message: string; hint: string } | null {
+  if (mgr.getInstancesByApp(appId).length === 0) return null;
+  const hint = 'Use another app id.';
+  if (isUserEnvironment({ appId })) {
+    return {
+      error: 'replaces-system-terminal', category: 'conflict',
+      message: `A copy under ${appId} would stop the System Terminal and end every session in it. Nothing was written.`, hint,
+    };
+  }
+  if (actingInstance(caller)?.appId === appId) {
+    return {
+      error: 'replaces-caller', category: 'conflict',
+      message: `This command runs inside ${appId}; a copy under that id would stop it and end this session. Nothing was written.`,
+      hint: `${hint} Or run the command from the System Terminal.`,
+    };
+  }
+  return null;
+}
+
+/**
+ * Stop every instance of `appId` and end its saved port exposures, right
+ * before the copy lands. Throws when one is still there: the copy must not
+ * land then. Returns what the caller should be told.
+ */
+export async function stopReplacedApp(mgr: ReplaceManager, appId: string): Promise<string[]> {
+  const notes: string[] = [];
+  // Graceful first, so lifecycle hooks can flush state; then by force, as an uninstall does.
+  try { await mgr.stopAll(appId); }
+  catch (err) { notes.push(`stopping ${appId} failed: ${(err as Error).message}; its remaining instances were killed.`); }
+  for (const i of mgr.getInstancesByApp(appId)) mgr.forceKill(i.instanceId);
+  const left = mgr.getInstancesByApp(appId).map((i) => i.instanceId);
+  if (left.length) throw new Error(`${left.join(', ')} could not be stopped`);
+  const ports = mgr.portExpose.forgetApp(appId);
+  if (ports) notes.push(`${ports} saved port exposure(s) of the previous ${appId} ended; expose them again if the copy needs them.`);
+  return notes;
+}
