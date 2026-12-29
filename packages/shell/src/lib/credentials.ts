@@ -118,6 +118,9 @@ export async function requestCredential(request: Request, deps: CredentialDeps):
   if (consumer === 'invalid' || consumer === null) return json({ error: 'invalid-scope', message: 'scope is "app" or {app: "<app id>"}' }, 400);
   const ask = credentialAsk({ name: body['name'], for: consumer });
   if (!ask) return json({ error: 'invalid-name', message: `name must match ${core.CREDENTIAL_NAME_RE.source}` }, 400);
+  if (core.isAskSecretName(ask.name)) {
+    return json({ error: 'reserved-name', message: `${ask.name} is a name AuraOS keeps for the secrets of an app's setup: choose another name, or enter the secret in that app's setup.` }, 400);
+  }
   const consumerName = deps.appName(ask.for);
   if (consumerName === null) return json({ error: 'unknown-app', message: `No app ${ask.for} is installed.` }, 404);
   const label = requesterReason(body['label']);

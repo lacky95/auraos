@@ -838,7 +838,7 @@ test('askSecret: apps with the same last id part, and fields that read the same,
   ];
   const names = pairs.map(([a, f]) => askSecretName(a, f));
   assert.equal(new Set(names).size, pairs.length);
-  for (const n of names) assert.ok(core.isCredentialName(n) && !n.startsWith(core.SETUP_SECRET_PREFIX), n);
+  for (const n of names) assert.ok(core.isCredentialName(n) && core.isAskSecretName(n) && !n.startsWith(core.SETUP_SECRET_PREFIX), n);
   assert.match(askSecretName('com.good.mailer', 'password'), /^SETUP_MAILER_PASSWORD_[0-9A-F]{24}$/, 'still readable');
 
   // One vault: what the owner types for one app is never bound to, or stored over the entry of, the other.
@@ -886,23 +886,16 @@ test('a value under the old shared name: an existing setup keeps its handle; a n
   assert.deepEqual(await fresh.svc.secretHandles(fresh.appId, OWNER), [{ handle, label: OLD_NAME }]);
 });
 
-test('a secret entered again replaces a handle to the old shared name, and no other handle', async () => {
+test('a secret entered again under the field\'s own name reaches the ready app: same entry, same handle, the new value', async () => {
   const w = await world(asking());
-  const { handle: old } = await w.vault.store('default', OLD_NAME, 'before', { consumer: w.appId });
-  assert.equal((await w.svc.apply(w.appId, { secrets: { password: old } }, OWNER)).status, 'ready');
-  const { handle: again } = await w.vault.store('default', askSecretName(w.appId, 'password'), 'after', { consumer: w.appId });
-  // Named in the change itself: the owner's pick counts.
-  assert.equal((await w.svc.apply(w.appId, { secrets: { password: old } }, OWNER)).status, 'unchanged');
-  assert.equal((await w.svc.changePlan(w.appId, {})).unchanged, false, 'the preview says so');
+  const name = askSecretName(w.appId, 'password');
+  const { handle } = await w.vault.store('default', name, 'before', { consumer: w.appId });
   assert.equal((await w.svc.apply(w.appId, {}, OWNER)).status, 'ready');
-  assert.equal((await w.gate()).effective.secrets.password, again);
-  assert.equal((await w.record()).secrets.password, again);
-  assert.equal(await w.vault.reveal('default', OLD_NAME, w.appId), 'before', 'the old entry is left alone');
-  // A stored secret the owner picked is not replaced.
-  const { handle: picked } = await w.vault.store('default', 'SMTP_PASSWORD', 'picked', { consumer: w.appId });
-  assert.equal((await w.svc.apply(w.appId, { secrets: { password: picked } }, OWNER)).status, 'ready');
-  assert.equal((await w.svc.apply(w.appId, {}, OWNER)).status, 'unchanged');
-  assert.equal((await w.record()).secrets.password, picked);
+  assert.equal((await w.gate()).effective.secrets.password, handle);
+  const { payload } = await approvals.get((await w.svc.askSecret(w.appId, 'password', OWNER)).approvalId);
+  assert.equal((await w.vault.store('default', payload.name, 'after', { consumer: payload.for })).handle, handle);
+  assert.equal((await w.gate()).effective.secrets.password, handle);
+  assert.equal(await w.vault.reveal('default', (await w.vault.resolve('default', handle)).name, w.appId), 'after');
 });
 
 test('approval wording: one item per added privilege, high-risk first', () => {

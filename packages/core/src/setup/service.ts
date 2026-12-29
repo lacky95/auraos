@@ -64,7 +64,7 @@ import {
   type SetupErrorBody, type SetupErrorCode, type SetupOutcome, type SetupPlan, type SetupPlanStep, type SetupProposal,
   type SetupReason, type SetupStateView, type SetupValuesView, type SetupStep,
 } from './contracts.js';
-import { approvable, askSecretDisplay, askSecretName, missingAuthorizations, setupApplyDisplay, setupApplyPayload, setupRequesterLabel, sharedAskSecretName } from './approval.js';
+import { approvable, askSecretDisplay, askSecretName, missingAuthorizations, setupApplyDisplay, setupApplyPayload, setupRequesterLabel } from './approval.js';
 import { needsHooks, runSetupHooks, SetupHookError } from './hooks.js';
 import type { ApprovedRequests, SetupAppManifest, SetupEngine, SetupEngineDeps, SetupGateDecision } from './ports.js';
 import { effectiveManifestView } from './merge.js';
@@ -188,13 +188,6 @@ function keysOf(missing: string[]): { permissions: string[]; tools: string[] } {
     else if (m.startsWith('capability:')) tools.push(m.slice('capability:'.length));
   }
   return { permissions, tools };
-}
-
-/** Does the change bind another vault handle than the stored records? `configDigest` covers the secret fields' names only. */
-function otherSecrets(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null): boolean {
-  const differ = (a: Record<string, string> = {}, b: Record<string, string> = {}): boolean =>
-    [...new Set([...Object.keys(a), ...Object.keys(b)])].some((k) => a[k] !== b[k]);
-  return differ(desired.secrets, ctx.desired.value?.secrets) || (userDesired !== null && differ(userDesired.secrets, ctx.userDesired.value?.secrets));
 }
 
 // @security-control inv.setup-requests-never-grant
@@ -359,23 +352,15 @@ export class SetupService implements SetupEngine {
     return { desired, userDesired: keepUser ? userDesired : null };
   }
 
-  /**
-   * A `source: ask` secret the owner stored through the shell's dialog: bound by its vault name (D56). A field keeps
-   * the handle it has, with one exception: a handle to the old name apps could share gives way once the owner has
-   * entered the secret again (kept under the field's own name), unless this change itself names the handle (`named`).
-   */
-  private async bindAsked(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null, named: Readonly<Record<string, string>> = {}): Promise<void> {
+  /** A `source: ask` secret the owner stored through the shell's dialog: bound by its vault name (D56). */
+  private async bindAsked(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null): Promise<void> {
     for (const [name, d] of Object.entries(fieldDecls(ctx.m))) {
       if (!d.secret || d.source !== 'ask') continue;
       const target = d.scope === 'user' ? userDesired : desired;
-      const held = target?.secrets[name];
-      if (!target || (held && Object.prototype.hasOwnProperty.call(named, name))) continue;
-      try {
-        const handle = await this.deps.vault.handleOf(ctx.userId, askSecretName(ctx.appId, name), ctx.appId);
-        if (!handle || handle === held) continue;
-        if (held && (await this.deps.vault.resolve(ctx.userId, held))?.name !== sharedAskSecretName(ctx.appId, name)) continue;
-        target.secrets[name] = handle;
-      } catch { /* the vault cannot be read: the field stays as it is */ }
+      if (!target || target.secrets[name]) continue;
+      let handle: string | null = null;
+      try { handle = await this.deps.vault.handleOf(ctx.userId, askSecretName(ctx.appId, name), ctx.appId); } catch { handle = null; }
+      if (handle) target.secrets[name] = handle;
     }
   }
 
@@ -467,7 +452,7 @@ export class SetupService implements SetupEngine {
       };
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
-    await this.bindAsked(ctx, desired, userDesired, proposal.secrets);
+    await this.bindAsked(ctx, desired, userDesired);
     const ports = await this.deps.resolverPorts({ appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
     const pctx = { appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired };
     // D16: the default an interactive client pre-selects (a read; a change never picks it).
@@ -585,7 +570,7 @@ export class SetupService implements SetupEngine {
     // D16 (owner, 2026-12-06): a change never picks a profile for the caller, interactive or not. Refused
     // before anything is written: no record, no state change, no approval, no grant.
     if ((ctx.m.profiles ?? []).length && desired.profile === null) return this.refused(ctx, await this.profileChoiceRequired(ctx, desired, userDesired));
-    await this.bindAsked(ctx, desired, userDesired, explicit ? { ...desired.secrets, ...userDesired?.secrets } : proposal.secrets);
+    await this.bindAsked(ctx, desired, userDesired);
     // 1. Resolve without writing: a refused proposal changes nothing.
     const dry = await this.resolveCurrent(ctx, desired, userDesired);
     const hard = this.hardBlockers(ctx, dry);
@@ -598,7 +583,7 @@ export class SetupService implements SetupEngine {
       return this.refused(ctx, setupError('setup-blocked', `this change of ${ctx.appId} changes what it may do (${dryPayload ? 'it adds privileges' : 'its privilege-bearing part'}); `
         + 'a plain value change cannot: apply it as a setup, which asks for your approval', { state: ctx.state, target: ctx.appId }), dry);
     }
-    if (ctx.state === 'ready' && dry.effective && dry.configDigest === ctx.summary?.configDigest && !dryPayload && !otherSecrets(ctx, desired, userDesired)) {
+    if (ctx.state === 'ready' && dry.effective && dry.configDigest === ctx.summary?.configDigest && !dryPayload) {
       return { status: 'unchanged', state: this.viewOf(ctx, dry) };
     }
 
@@ -1267,13 +1252,13 @@ export class SetupService implements SetupEngine {
       };
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
-    await this.bindAsked(ctx, desired, userDesired, proposal.secrets);
+    await this.bindAsked(ctx, desired, userDesired);
     // D16: like the change it previews, no profile is picked here (without one, `blocking` says profile-required).
     const to = await this.resolveCurrent(ctx, desired, userDesired);
     const from = ctx.desired.value ? await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value) : null;
     const s = ctx.summary;
     const approval = setupApplyPayload(to, ctx.m);
-    const unchanged = ctx.state === 'ready' && to.effective !== null && to.configDigest === s?.configDigest && !approval && !otherSecrets(ctx, desired, userDesired);
+    const unchanged = ctx.state === 'ready' && to.effective !== null && to.configDigest === s?.configDigest && !approval;
     return {
       appId,
       from: from ? { profile: from.profile, configDigest: s?.configDigest ?? null, grantDigest: s?.grantDigest ?? null } : null,

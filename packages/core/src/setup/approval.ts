@@ -195,12 +195,14 @@ export function askSecretName(appId: string, field: string): string {
   return `${askSecretPrefix(appId, field).slice(0, 39).replace(/_+$/, '')}_${digest}`;
 }
 
+const ASK_SECRET_NAME_RE = /^SETUP_.*_[0-9A-F]{24}$/;
+
 /**
- * The name before it carried the digest, which apps could share. Only to recognize the handle an existing setup already
- * holds (service.ts `bindAsked`): nothing is stored, looked up or bound under it.
+ * Has `name` the form of `askSecretName`? Such a name is the setup's own: it can be computed for any app, so nobody
+ * may ask for one directly (shell `requestCredential`).
  */
-export function sharedAskSecretName(appId: string, field: string): string {
-  return askSecretPrefix(appId, field).slice(0, 64).replace(/_+$/, '');
+export function isAskSecretName(name: string): boolean {
+  return ASK_SECRET_NAME_RE.test(name);
 }
 
 /** The `credential.store` display (the wording of the shell's `credentialDisplay`). */

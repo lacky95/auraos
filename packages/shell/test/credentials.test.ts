@@ -491,3 +491,27 @@ test('setup secrets of two apps with the same last id part: a read grant of one 
   assert.equal((await readValue(goodHandle, evil)).status, 404);
   assert.equal((await readValue(goodHandle, good)).status, 202, 'the other app needs its own approval');
 });
+
+test('the vault name of a setup secret cannot be asked for directly, by an app or by the CLI (`aura secret ask`); the setup\'s own request is stored', async () => {
+  const name = core.askSecretName('com.example.notes', 'password');
+  // Another app for itself, the CLI for an app (`--for`), and the app itself: refused before the owner is asked.
+  for (const [as, scope] of [[SPY, 'app'], [TERMINAL, { app: 'com.example.spy' }], [TERMINAL, 'app'], [NOTES, 'app']] as const) {
+    const r = await ask(as, { name, scope });
+    assert.deepEqual([r.status, r.body.error], [400, 'reserved-name']);
+    assert.ok(r.body.message.includes(name));
+  }
+  assert.equal(store.records.size, 0, 'no request was made');
+  assert.equal((await ask(SPY, { name: 'SETUP_SPY_PASSWORD' })).status, 201, 'an ordinary name stays free');
+
+  // The setup's own request (the engine's `askSecret` creates it in the approval store): the owner types, the vault keeps it.
+  const payload = { name, for: 'com.example.notes' };
+  const requester = core.approvalRequester(NOTES as never)!;
+  const made = await store.create({
+    requester, action: 'credential.store', payloadHash: core.payloadHash(payload), payload, level: 'session',
+    display: core.askSecretDisplay(payload, 'Notes', 'You, in AuraOS', 'SMTP password'),
+  } as never);
+  assert.ok(made.ok);
+  assert.equal((await ownerDecides((made as { record: ApprovalRecord }).record.id, 'approve', { secret: SECRET })).status, 200);
+  assert.ok(await vault.handleOf('default', name, 'com.example.notes'));
+  assert.equal(await vault.handleOf('default', name, 'com.example.spy'), null);
+});

@@ -30,7 +30,7 @@ export {
 // ── P3 engine, gate, hooks ──────────────────────────────────────────────────
 export { SetupService, SetupEngineError, MAX_INIT_ATTEMPTS } from './service.js';
 export {
-  setupApplyPayload, setupApprovalItems, setupApplyDisplay, setupRequesterLabel, askSecretName, askSecretDisplay, missingAuthorizations, approvable,
+  setupApplyPayload, setupApprovalItems, setupApplyDisplay, setupRequesterLabel, askSecretName, isAskSecretName, askSecretDisplay, missingAuthorizations, approvable,
   type SetupApprovalItem,
 } from './approval.js';
 export { runSetupHooks, migrateConfig, needsHooks, appWords, SetupHookError, NO_MAINTENANCE_HINT, type RunSetupHooksInput } from './hooks.js';
