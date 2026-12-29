@@ -149,7 +149,13 @@ Still open: TO BE FILLED IN BEFORE PUBLICATION.
 - A plan saved by an older build can lose the recorded network address and PRoot
   setting. Make a new plan.
 - `release-ctl.sh rollback` is not the way back to the old installation;
-  `release-ctl.sh migrate-d121 <id> rollback` is, until you accept the result.
+  `release-ctl.sh migrate-d121 <release> rollback --id <migration>` is, until you
+  accept the result.
+- **That way back loses everything written after the switch.** You get the data
+  from before the switch. App data, files and settings added or changed since
+  then are gone: the rollback deletes the new installation's volumes, so they
+  can't be recovered from there. First copy the files you want to keep to a
+  place outside AuraOS.
 
 ### Apps and patches
 
