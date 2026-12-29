@@ -219,6 +219,10 @@ Still open: TO BE FILLED IN BEFORE PUBLICATION.
 - **Manifest `dependencies`** are declarations only: the installer does not
   install or refuse by them.
 - **Interface permissions** (`provides[].permission`) are advisory.
+- **Input piped into a session without a command can lose output,** and a program
+  started that way can keep running. Examples: `echo ls | aura exec inst <instance>`
+  and `aura inst shell <instance> </dev/null`. Pass the command instead:
+  `aura exec inst <instance> -- ls`. This is not new: 0.0.72 does the same.
 - **Exit code `5`** means "not approved" for most CLI commands but "invalid
   input" for `aura app setup|config|profile`
   ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).
