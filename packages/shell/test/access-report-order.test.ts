@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path, { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as core from '@aura/core';
+import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import type { AccessPrincipal } from '@aura/core';
 import { accessGate, type GateDeps } from '../src/lib/access/enforce.ts';
 import * as guard from '../src/lib/access/guard.ts';
@@ -112,7 +113,7 @@ beforeEach(() => {
 });
 
 interface Sent { status: number; body: string; ran: boolean; event: AccessEvent | undefined; notes: string[] }
-async function send(call: { method: string; route: string; path: string; params?: Record<string, string>; auth?: string; headers?: Record<string, string> }, handler: () => void = () => undefined): Promise<Sent> {
+async function send(call: { method: string; route: string; path: string; params?: Record<string, string>; auth?: string; headers?: Record<string, string> }, handler: () => unknown = () => undefined): Promise<Sent> {
   await refreshAccessPolicy({ force: true });
   events.length = 0; notes.length = 0;
   let ran = false;
@@ -120,7 +121,7 @@ async function send(call: { method: string; route: string; path: string; params?
   const request = new Request(url, { method: call.method, headers: { ...(call.auth ? { authorization: `Bearer ${call.auth}` } : {}), ...call.headers } });
   const r = await onRequest(
     { request, url, routePattern: call.route, params: call.params ?? {}, locals: {}, clientAddress: '127.0.0.1' },
-    async () => { ran = true; handler(); return new Response('{"done":true}', { status: 200 }); },
+    async () => { ran = true; const own = await handler(); return own instanceof Response ? own : new Response('{"done":true}', { status: 200 }); },
   );
   const body = await r.text();
   await new Promise((res) => setTimeout(res, 20));
@@ -196,6 +197,39 @@ test('503 before the caller is known (starting, writes held, the check failed): 
   }
 });
 
+test('the counter holds closed labels only: no path, query or method of the request', async () => {
+  mode = 'report';
+  ready = false; (handle as { ready: Promise<unknown> }).ready = Promise.resolve();
+  const kv = await send({ method: 'BREW', route: '/api/kv/[...path]', path: '/api/kv/os/private-key?token=query-secret', params: { path: 'os/private-key' } });
+  assert.deepEqual([kv.status, kv.event, kv.notes], [503, undefined, ['undecided|starting|/api/kv/[...path]|OTHER']]);
+  const page = await send({ method: 'GET', route: '/404', path: '/private-page?token=query-secret' });
+  assert.deepEqual([page.status, page.event, page.notes], [503, undefined, ['undecided|starting|unmatched|GET']]);
+});
+
+test('a route that ran and answered 503 itself keeps its row: a served would-deny is never a counter', async () => {
+  mode = 'report';
+  const r = await send({
+    method: 'POST', route: '/api/activities/[activityId]/close', path: `/api/activities/${encodeURIComponent(`${OTHER}#a1`)}/close`,
+    params: { activityId: encodeURIComponent(`${OTHER}#a1`) }, auth: token(OWN),
+  }, () => new Response('{}', { status: 503 }));
+  assert.deepEqual([r.status, r.ran, r.event?.reason, r.event?.status, r.event?.wouldEnforce, r.notes], [503, true, 'wrong-target', '5xx', true, []]);
+});
+
+test('App Host gateway: a refusal keeps its row; a check that fails is the counter', async () => {
+  for (mode of ['report', 'enforce']) {
+    const call = { ...LIST, auth: undefined, headers: { [GATEWAY_IDENTITY_HEADER]: 'agw1.not.valid' } };
+    const refused = await send(call);
+    assert.deepEqual([refused.status, refused.ran, JSON.parse(refused.body).error], [401, false, 'gateway-identity-invalid'], mode);
+    assert.deepEqual([refused.event?.decision, refused.event?.status, refused.notes], ['deny', '4xx', []], mode);
+
+    delete g[APP];   // the gateway's check can't run
+    const failed = await send(call);
+    assert.deepEqual([failed.status, failed.ran, JSON.parse(failed.body).error], [503, false, 'access-unavailable'], mode);
+    assert.deepEqual([failed.event, failed.notes], [undefined, ['undecided|check-failed|/api/apps|POST']], mode);
+    g[APP] = mgr;
+  }
+});
+
 test('an early refusal for access reasons still counts: 401 without a caller, in both modes', async () => {
   for (mode of ['report', 'enforce']) {
     const r = await send({ ...LIST, auth: undefined });
@@ -221,6 +255,11 @@ test('an early decision that throws or hangs never reaches the response', async 
     mgr.getActivity = () => { throw new Error('boom'); };
     const r = await close(OWN, OWN);
     assert.deepEqual([r.status, r.ran, r.event, r.notes], [200, true, undefined, ['errors']]);
+    // A slow route: the failed decision is there long before anyone asks for it.
+    const slow = await send({
+      method: 'POST', route: '/api/activities/[activityId]/close', path: '/api/activities/x/close', params: { activityId: 'x' }, auth: token(OTHER),
+    }, () => new Promise((res) => setTimeout(res, 30)));
+    assert.deepEqual([slow.status, slow.ran, slow.event, slow.notes], [200, true, undefined, ['errors']]);
   } finally { mgr.getActivity = getActivity; process.off('unhandledRejection', count); }
   assert.equal(unhandled, 0);
 

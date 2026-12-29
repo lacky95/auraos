@@ -474,7 +474,11 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
     return { method, page, route, isApi, surface, subject };
   }
 
-  /** The decision on the live state; that state is read synchronously, before the first await. */
+  /**
+   * The decision on the live state. The target and the caller are read synchronously, before the first await; a
+   * session host's owner, the target's permissions and some grants after one, so a route that removes a session host
+   * in the same tick could still be counted on the state after it.
+   */
   async function decideRequest(s: RequestSnapshot, seen: Observed) {
     const { method, page, route, isApi, surface, subject } = labelsOf(s);
     const mgr = deps.mgr();
