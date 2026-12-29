@@ -44,6 +44,7 @@ beforeEach(() => {
     registry: { getScopeId: (id: string) => visible[id], getById: (id: string) => (visible[id] ? { id, scopeId: visible[id] } : undefined), getAppDir: (id: string) => dir(visible[id]!, id) },
     getScopeDefinitions: () => [['system', 0], ['global', 1], ['user', 2]].map(([id, priority]) => (
       { id, priority, immutable: id === 'system', appsDir: join(root, String(id), 'apps'), dataDir: join(root, String(id)) })),
+    getDataDir: () => root,
     getInstancesByApp: (id: string) => (running.get(id) ?? []).map((instanceId) => ({ instanceId, appId: id })),
     stopAll: async (id: string) => {
       calls.push(`stop ${id} ${landed(id)}`);
