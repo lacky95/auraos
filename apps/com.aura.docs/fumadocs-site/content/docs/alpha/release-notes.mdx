@@ -72,7 +72,15 @@ What changes at the first start:
 - **Permissions and tools you granted or revoked are now stored per installed
   copy of an app.** If an app is installed twice (for example built in and in
   your own scope), AuraOS can't tell which copy an old grant was for: it drops
-  the grants and keeps the revokes for both. Grant again what you need.
+  the grants you added and keeps the revokes for both. Grant again what you need.
+
+## Tests still running
+
+This is a release candidate. The complete test run on exactly this version
+continues after it is published.
+
+{/* COORDINATOR-FILL-IN before the pin: replace the next line with the open runs, then remove this comment */}
+Still open: TO BE FILLED IN BEFORE PUBLICATION.
 
 ## Known limitations
 
@@ -87,9 +95,12 @@ What changes at the first start:
 - **The switch to Normal needs a Git remote with an `https` address,** or `ssh`
   on the standard port. With no remote, an `http` address or a local directory
   it is refused.
-- **The switch to Normal needs a branch `main` at your version.** A folder
-  cloned at a tag has none, and the switch is refused. Run
-  `git switch -c main` in it first.
+- **Updates and the switch to Normal need a local branch `main` at your
+  version.** The [installation steps](/docs/installation#run-auraos) create it. A
+  folder cloned at a tag without that line has none: the switch is refused, and
+  an update can put the folder back to an old version while AuraOS runs. Run
+  `git switch -c main` in the folder. Do this before any update. If Git says
+  `main` already exists, stop and check what it holds.
 - **The switch to Normal works once.** After going
   [back to Developer Mode](/docs/developer-mode#back-to-developer-mode-after-converting),
   a second conversion is refused. AuraOS then stays on the checkout and updates in
@@ -98,15 +109,16 @@ What changes at the first start:
   update the checkout.** Docs can't rebuild itself there, because the system code
   is read-only. Turn Developer Mode on, wait until Docs opens again, then turn it
   off. The same can happen when you turn Developer Mode off right after you
-  edited Docs: the switch fails, Developer Mode stays on, and Docs stays stopped
-  until you start it (`aura start app com.aura.docs`). Wait until Docs opens, then
+  edited Docs: the switch can then fail. Developer Mode stays on, and Docs can
+  stay stopped until you start it (`aura start app com.aura.docs`). Wait until Docs opens, then
   switch again. Installed releases are not affected.
 - **Going back from this version to an older build ignores your permission
   changes.** The older build does not read the new storage, so a permission or
   tool you revoked counts again. In Normal Mode an update that fails before it is
   healthy puts the data from before it back, and so does
   `aura release rollback --restore-data` (every change since then is lost);
-  `aura release rollback` alone keeps the data. In Developer Mode going back
+  `aura release rollback` alone keeps the data. `release-ctl.sh rollback` on the
+  host also keeps the data. In Developer Mode going back
   resets only the code. Check your apps' permissions afterwards.
 - **Failed switches leave files behind in Developer Mode.** A release that was
   built but never started stays on disk. The first update after a successful
@@ -150,9 +162,12 @@ What changes at the first start:
 - If you take the port permission away from an app, its open ports close at
   once. Its saved connections to other apps stay stored: if you grant the
   permission again, they come back at the app's next start.
-- **An app from Nexus with the id of a built-in app** takes its place, but the
-  built-in one keeps running until you stop it. Stop it after the install, then
-  open the app again.
+- **An app you install from Nexus over a built-in app with the same id** does not
+  stop the built-in one. If that is running, it keeps running until you stop it.
+- **`aura admin overlay apply` can lose a grant under an old permission name.**
+  This is about `system.overlay`, now called `shell.flight`, which the Webviewer
+  still declares under the old name. Check that permission afterwards and grant
+  it again if it is gone.
 - **Many patches block AuraOS.** While it checks a patch series, AuraOS answers
   nothing else: in one measurement about 3 seconds for 50 patches and 26 seconds
   for 400.
@@ -173,7 +188,9 @@ What changes at the first start:
 
 - **Docs loses its window after a reload.** If you follow a link in Docs and then
   reload its page, the page no longer knows which window it is in, and its
-  history of visited pages is gone. Close the window and open Docs again.
+  history of visited pages is gone. Close the window and open Docs again. Other
+  apps that change their own address can also lose their window after a reload:
+  closing it from the app and saving its state then fail.
 - **Plain HTTP by default.** For access from other devices set up HTTPS
   ([Reaching AuraOS](/docs/reaching-auraos)).
 - **PRoot runtime:** `aura jump`, closed installs and cross-app mounts are

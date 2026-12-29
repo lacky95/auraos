@@ -111,18 +111,20 @@ The agents do the work; a human reviews and keeps the leash.
 ```bash
 git clone --branch v0.1.0-alpha.rc.10 https://github.com/lacky95/auraos.git
 cd auraos
+git switch -c main
 sh os/install/identity-env.sh .env &&
   sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 docker compose up
 ```
 
-`--branch` checks out exactly this version, by its tag. Git calls that a "detached HEAD";
-that is expected. Without it you get the branch `main`, which can be an older version
-where these steps fail.
+`--branch` checks out exactly this version, by its tag; without it you get the public `main`,
+which can be an older version where these steps fail. Git then prints a note about a
+"detached HEAD". The line `git switch -c main` ends that state.
+This makes your local `main` this version. Updates need it.
 
-**Settings → About → Update** compares your folder with `main`. While `main` is older than
+**Settings → About → Update** compares your folder with the public `main`. While that is older than
 your version, it refuses ("… local commit(s) are not on main") and changes nothing: there is
-nothing to push or move. Once `main` has this version or a newer one of the same release
+nothing to push or move. Once it has this version or a newer one of the same release
 line, Update can take you there.
 
 The two `sh` lines run once per checkout. The first creates this
