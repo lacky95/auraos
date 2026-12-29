@@ -15,6 +15,8 @@
  * `/api/proxy/<terminal>/api/sessions/events` read, which D28 identifies only
  * from a container: a PRoot app has no network identity.
  */
+import { passBody } from '../../server/upstream-body.mjs';
+
 /** How often a running stream checks that its app still holds the grant. */
 export const GRANT_RECHECK_MS = 30_000;
 
@@ -82,21 +84,8 @@ export function createSessionEventsRoute(deps: SessionEventsDeps): (request: Req
     }
     const done = () => { clearInterval(timer); request.signal.removeEventListener('abort', stop); };
     upstream.signal.addEventListener('abort', done, { once: true });
-    const reader = res.body.getReader();
-    const body = new ReadableStream<Uint8Array>({
-      async pull(ctrl) {
-        try {
-          const chunk = await reader.read();
-          if (chunk.done) { done(); ctrl.close(); } else ctrl.enqueue(chunk.value);
-        } catch (err) {
-          done();
-          ctrl.error(err);
-        }
-      },
-      // The client went away: so does the upstream.
-      cancel: () => { stop(); },
-    });
-    return new Response(body, {
+    // The Terminal stops, the grant ends or the client leaves: the stream ends, and so does the upstream.
+    return new Response(passBody(res, stop), {
       headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' },
     });
   };

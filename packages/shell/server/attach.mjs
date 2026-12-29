@@ -20,6 +20,7 @@ import {
   countSurfaceEvent, followIdentity, instanceOwnerOf, internalServiceHeaders, relayClaimOf, releaseRelayOf, reportSurface, requestIdentity, surfaceGate, surfaceIdentity,
 } from './access-bridge.mjs';
 import { stripShellCredentials } from './shell-credentials.mjs';
+import { attachResponseContext } from './upstream-body.mjs';
 import { RELAY_CLAIM_HEADER } from '@aura/core/relay-claim';
 import { attachExecBridge } from './exec-bridge.mjs';
 
@@ -538,6 +539,7 @@ export function attachAppHosts(httpServer) {
     log: (...args) => { if (nsEnabled(APPHOST_NS, process.env.AURA_LOG ?? '')) console.log(`[${APPHOST_NS}]`, ...args); },
   });
   appHostRouter.attach(httpServer);
+  attachResponseContext(httpServer);
   // A destroyed Terminal instance takes its sessions' embed grants along.
   void watchTerminalInstances().catch(() => {});
   // D104 apps.embed: a revoked or lapsed embed grant retires its embed origin (a shell subscription).

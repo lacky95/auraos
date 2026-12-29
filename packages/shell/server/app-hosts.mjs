@@ -403,6 +403,8 @@ export function createAppHostRouter({
         return reply(res, 502, `${t.appName} is restarting`, 'This page reloads by itself.', { refresh: 2 });
       }
       res.writeHead(ures.statusCode ?? 502, ures.statusMessage, responseHeaders(ures.rawHeaders));
+      // The app stopped in the middle: `pipe` would leave the browser waiting for the rest.
+      ures.on('close', () => { if (!ures.complete) res.destroy(); });
       ures.pipe(res);
     });
     up.on('error', (err) => {

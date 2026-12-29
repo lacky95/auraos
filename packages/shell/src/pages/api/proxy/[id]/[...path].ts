@@ -2,6 +2,7 @@ import { APP_HOST_ROUTE_HEADER, lifecycleRequestPath } from '@aura/core/host-rul
 import type { APIContext, APIRoute } from 'astro';
 import { browserDocumentRequest, plainProxyPath } from '../../../../../server/host-policy.mjs';
 import { dropServiceWorkerScope, stripShellCredentials } from '../../../../../server/shell-credentials.mjs';
+import { isExpectedAbort, passBody } from '../../../../../server/upstream-body.mjs';
 import { getAppManager, operationalBlockOf, resolveProxyConfig, INTERFACE_PATH_KINDS, RELAY_CLAIM_HEADER } from '@aura/core';
 import type { AccessPrincipal } from '@aura/core';
 import { relayCaller, relayClaimFor, relayGrantNoteFor, releaseRelayNote, type RelaySigner } from '../../../../lib/access/relay.ts';
@@ -366,7 +367,7 @@ const forward = async ({ params, request, locals }: APIContext): Promise<Respons
     }
 
     if (!upstream.body) ended();
-    return new Response(upstream.body ? wrapSafeStream(upstream.body, ended) : null, {
+    return new Response(upstream.body ? passBody(upstream, ended) : null, {
       status:  upstream.status,
       headers: outHeaders,
     });
@@ -418,40 +419,4 @@ function identityGate(upstream: Response, instance: { appId: string; instanceId:
     return jsonError(502, { error: 'identity-mismatch', id });
   }
   return null;
-}
-
-/**
- * Wrap an upstream `ReadableStream` so that aborts / socket terminations
- * during forwarding don't bubble up as uncaught errors. These happen
- * constantly during normal operation — every time a caller drops an SSE
- * stream, the proxy aborts the upstream fetch, undici tears down the socket,
- * and the read throws `TypeError: terminated` or a `UND_ERR_SOCKET`. We close
- * the stream cleanly instead so the response pipeline doesn't log noise.
- */
-function wrapSafeStream(body: ReadableStream<Uint8Array>, onEnd: () => void = () => {}): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) { onEnd(); controller.close(); return; }
-        controller.enqueue(value);
-      } catch (err) {
-        onEnd();
-        if (isExpectedAbort(err)) { controller.close(); return; }
-        controller.error(err);
-      }
-    },
-    cancel(reason) { onEnd(); reader.cancel(reason).catch(() => { /* ignore */ }); },
-  });
-}
-
-function isExpectedAbort(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const e = err as { name?: string; code?: string; message?: string; cause?: { code?: string; name?: string } };
-  if (e.name === 'AbortError') return true;
-  if (e.code === 'UND_ERR_SOCKET' || e.code === 'UND_ERR_ABORTED') return true;
-  if (typeof e.message === 'string' && /terminated|aborted|socket hang up/i.test(e.message)) return true;
-  if (e.cause && (e.cause.code === 'UND_ERR_SOCKET' || e.cause.code === 'UND_ERR_ABORTED' || e.cause.name === 'AbortError')) return true;
-  return false;
 }

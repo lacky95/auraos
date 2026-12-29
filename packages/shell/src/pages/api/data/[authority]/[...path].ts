@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { getAppManager } from '@aura/core';
 import { actingInstance } from '../../../../lib/access/identify.ts';
 import { dropServiceWorkerScope, stripShellCredentials } from '../../../../../server/shell-credentials.mjs';
+import { passBody } from '../../../../../server/upstream-body.mjs';
 
 /**
  * Content-Provider Proxy.
@@ -60,7 +61,7 @@ export const ALL: APIRoute = async ({ params, request, locals }) => {
       duplex: 'half',
     });
 
-    return dropServiceWorkerScope(new Response(upstream.body, {
+    return dropServiceWorkerScope(new Response(upstream.body ? passBody(upstream) : null, {
       status:  upstream.status,
       headers: upstream.headers,
     }));

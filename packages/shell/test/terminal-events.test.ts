@@ -58,7 +58,7 @@ test('session events: a revoked grant ends the stream; a client that leaves ends
   const reader = res.body!.getReader();
   assert.equal(new TextDecoder().decode((await reader.read()).value), ': hello\n\n');
   held = false;
-  await assert.rejects(reader.read(), 'the stream ends once the grant is gone');
+  assert.equal((await reader.read()).done, true, 'the stream ends once the grant is gone, and is no error');
   assert.equal(upstreamSignal!.aborted, true);
 
   const client = new AbortController();

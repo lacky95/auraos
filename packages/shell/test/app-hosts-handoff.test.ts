@@ -36,6 +36,7 @@ const upstream = http.createServer((req, res) => {
   res.setHeader('set-cookie', ['own=1; Path=/', 'aura_app=forged; Path=/', 'aura_session=forged; Domain=desk.example']);
   res.setHeader('x-frame-options', 'DENY');
   res.writeHead(200, { 'content-type': 'text/plain' });
+  if (req.url === '/breaks') { res.write('first part;'); setTimeout(() => req.socket.destroy(), 20); return; }
   res.end('app');
 });
 upstream.on('upgrade', (req, socket) => {
@@ -141,6 +142,20 @@ async function signIn(): Promise<string> {
   assert.equal(r.status, 303);
   return String(r.headers['set-cookie']![0]).split(';')[0]!;
 }
+
+test('an app that stops in the middle of an answer: the browser sees it break, it is not left waiting', async () => {
+  const cookie = await signIn();
+  const how = await new Promise<string>((resolve, reject) => {
+    const late = setTimeout(() => resolve('still waiting'), 3000);
+    const req = http.request({ port, path: '/breaks', agent: false, headers: { host: HOST, cookie } }, (res) => {
+      let body = ''; res.on('data', (c) => { body += c; }); res.on('error', () => {});
+      res.on('close', () => { clearTimeout(late); resolve(`${body} ${res.complete ? 'whole' : 'broken'}`); });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(how, 'first part; broken');
+});
 
 // ── handoff ─────────────────────────────────────────────────────────────────
 
