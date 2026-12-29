@@ -305,7 +305,7 @@ decides what happens with the result:
 | Mode | Effect |
 |---|---|
 | `enforce` (default) | Requests the manifest denies are refused. The report keeps counting. |
-| `report` | Nothing is refused because of the manifest. Every decision is counted in the access report, and a row the manifest would refuse is marked `wouldEnforce`. |
+| `report` | Nothing is refused because of the manifest. Every decision is counted in the access report, and a row the manifest would refuse is marked `wouldEnforce`. A request answered 503 before it could be checked (AuraOS starts, a release holds writes, the check failed) is no row: it is a counter, `undecided`. |
 | `off` | No access report at all. |
 
 `report` and `off` switch the policy's authorization off for everyone: routes

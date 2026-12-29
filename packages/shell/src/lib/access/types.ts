@@ -400,7 +400,14 @@ export interface RequestSnapshot {
    * them matched); absent when it did not read it. The id only, never the body.
    */
   bodyVariant?: string | null;
+  /** Answered before anyone was identified or decided (`UndecidedWhy`): counted apart, never a would-deny. */
+  undecided?: UndecidedWhy;
 }
+/**
+ * Why a request was answered 503 before the access decision: the kernel starts, a release holds writes, or the
+ * check itself failed. No policy refused it.
+ */
+export type UndecidedWhy = 'starting' | 'writes-held' | 'check-failed';
 
 /**
  * App contract signals (D48), counted per app as `contract|<signal>|<appId>`:

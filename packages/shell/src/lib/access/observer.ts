@@ -209,6 +209,11 @@ export async function observeIdentity(identity: SurfaceIdentity | null, deps: Ob
   if (!identity) return { principal: ANONYMOUS, via: 'none', hintAppId: null };
   let verified: unknown = null;
   try { verified = await identity.verified; } catch { /* unverified below */ }
+  return observed(identity, verified, deps);
+}
+
+/** `observeIdentity` once the verdict is there. */
+function observed(identity: SurfaceIdentity, verified: unknown, deps: ObserverDeps): Observed {
   const v: VerifiedIdentity = isVerified(verified) ? verified : { principal: ANONYMOUS, via: 'unverified' };
   if (v.principal.kind !== 'anonymous') {
     return { principal: v.principal, via: v.via, hintAppId: null, ...(v.relayedFor === 'owner' ? { relayedFor: 'owner' as const } : {}) };
@@ -458,29 +463,21 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
 
   const isInternal = (s: RequestSnapshot): boolean => isInternalCall(s, deps.internalSecret());
 
-  async function evaluateRequest(s: RequestSnapshot): Promise<AccessEvent> {
+  /** A request's route in the report's closed labels. */
+  function labelsOf(s: RequestSnapshot) {
     const method = normalizeMethod(s.method);
     const page = pagesByRoute.get(s.routePattern);
     const route = manifestRoute(manifest, s.routePattern);
     const isApi = route.startsWith('/api/');
     const surface: AccessEventSurface = page ? 'page' : 'api';
     const subject = page?.id ?? (isApi ? route : 'unmatched');
-    const status = statusClass(s.status);
+    return { method, page, route, isApi, surface, subject };
+  }
 
-    if (isInternal(s)) {
-      return {
-        surface, subject: label(subject), method, variant: null, principal: 'system', appId: null,
-        decision: 'allow', reason: 'system', status, via: 'internal', wouldEnforce: false,
-      };
-    }
-
-    const observed = await observeIdentity(s.identity, deps);
-    if (observed.failed) report.note('errors');
+  /** The decision on the live state; that state is read synchronously, before the first await. */
+  async function decideRequest(s: RequestSnapshot, seen: Observed) {
+    const { method, page, route, isApi, surface, subject } = labelsOf(s);
     const mgr = deps.mgr();
-    if (tokenAddressMismatch(observed, s.identity?.peer, mgr)) {
-      const p = observed.principal as InstancePrincipal;
-      noteAddressMismatch(report, knownApp(p.appId), p.instanceId, s.identity?.peer);
-    }
     let candidates: ReadonlyArray<{ variant: string | null; rule: AccessRule }> = [];
     if (page) candidates = [{ variant: null, rule: page.rule }];
     else if (isApi) {
@@ -491,8 +488,7 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
         { query: new URLSearchParams(s.search), namespace: kvNamespace(s), params: s.params, bodyVariant: s.bodyVariant },
       );
     }
-
-    const seen = observed;
+    const targetApp = candidates[0] ? resourceFor(candidates[0].rule, s, mgr).appId : null;
     const req: CandidateRequest = {
       snapshot: s, principal: seen.principal, via: seen.via, surface, subject, method, strict: true,
       ...(seen.relayedFor === 'owner' ? { relayedFor: 'owner' as const } : {}),
@@ -502,10 +498,39 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
         variant, result: await decideRule(decideFn, mgr, rule, variant, req),
       })))
       : [{ variant: null, result: await policy(null, { target: 'system' }, seen.principal, seen.via, s.https, { surface, subject, method, variant: null }) }];
+    return { ...combineCandidates(results), targetApp };
+  }
 
-    const { variant, result } = combineCandidates(results);
+  /** Decisions started before their route ran (`decideBefore`). */
+  const early = new WeakMap<RequestSnapshot, ReturnType<typeof decideRequest>>();
+
+  function decideBefore(s: RequestSnapshot): void {
+    // Only on a verdict that is there already (the gate's): waiting for one would let the route run first.
+    if (isInternal(s) || !isVerified(s.identity.verified)) return;
+    const decision = decideRequest(s, observed(s.identity, s.identity.verified, deps));
+    decision.catch(() => undefined);   // counted when the request is observed
+    early.set(s, decision);
+  }
+
+  async function evaluateRequest(s: RequestSnapshot): Promise<AccessEvent> {
+    const { method, surface, subject } = labelsOf(s);
+    const status = statusClass(s.status);
+
+    if (isInternal(s)) {
+      return {
+        surface, subject: label(subject), method, variant: null, principal: 'system', appId: null,
+        decision: 'allow', reason: 'system', status, via: 'internal', wouldEnforce: false,
+      };
+    }
+
+    const seen = await observeIdentity(s.identity, deps);
+    if (seen.failed) report.note('errors');
+    if (tokenAddressMismatch(seen, s.identity?.peer, deps.mgr())) {
+      const p = seen.principal as InstancePrincipal;
+      noteAddressMismatch(report, knownApp(p.appId), p.instanceId, s.identity?.peer);
+    }
+    const { variant, result, targetApp } = await (early.get(s) ?? decideRequest(s, seen));
     const callerApp = principalApp(seen.principal) ?? seen.hintAppId;
-    const targetApp = candidates[0] ? resourceFor(candidates[0].rule, s, mgr).appId : null;
     return {
       surface, subject: label(subject), method,
       variant: variant ? label(variant) : null,
@@ -521,6 +546,11 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
 
   async function observeRequest(snapshot: RequestSnapshot): Promise<void> {
     try {
+      if (snapshot.undecided) {
+        const { method, subject } = labelsOf(snapshot);
+        report.note(`undecided|${snapshot.undecided}|${subject}|${method}`);
+        return;
+      }
       report.add(await evaluateRequest(snapshot));
     } catch {
       report.note('errors');
@@ -623,7 +653,7 @@ export function createObserver({ deps, report, manifest = ROUTE_ACCESS_MANIFEST,
     },
   };
 
-  return { observeRequest, bridge };
+  return { observeRequest, decideBefore, bridge };
 }
 
 // ── the running shell ───────────────────────────────────────────────────────
@@ -702,6 +732,11 @@ export function ensureAccessBridge(): void {
 
 export function observeRequest(snapshot: RequestSnapshot): Promise<void> {
   return install().observeRequest(snapshot);
+}
+
+/** Starts the decision of a request before its route runs (guard.ts `decideBefore`). */
+export function decideBefore(snapshot: RequestSnapshot): void {
+  install().decideBefore(snapshot);
 }
 
 /** The verified identity of an Astro request, started by the middleware (guard.ts). */

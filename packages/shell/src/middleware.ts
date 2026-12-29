@@ -5,7 +5,7 @@ import * as core from '@aura/core';
 import { noteClientConnected } from './lib/onboarding/index.js';
 import { startFlightService } from './lib/flight/service.js';
 import { compositionOf } from './integrations/composition.mjs';
-import { captureAccess, createAccessReporter } from './lib/access/guard.ts';
+import { captureAccess, createAccessReporter, decideBefore, type AccessObserverModule } from './lib/access/guard.ts';
 import { GATEWAY_IDENTITY_HEADER } from '@aura/core/host-rules';
 import { shellFramePolicy } from './lib/desktop/shellFramePolicy.ts';
 import { runAfterResponse } from './lib/afterResponse.ts';
@@ -61,22 +61,24 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   }
   // The access mode follows the owner's sealed policy record (lib/access/policyMode.ts), read through the
   // access bridge by server/access-mode.mjs. Fail-closed: until both are in place the mode is enforce.
+  let observer: AccessObserverModule | null = null;
   try {
-    const [policy, observer] = await Promise.all([import('./lib/access/policyMode.ts'), import('./lib/access/observer.ts')]);
-    observer.ensureAccessBridge();
+    const [policy, mod] = await Promise.all([import('./lib/access/policyMode.ts'), import('./lib/access/observer.ts')]);
+    observer = mod;
+    mod.ensureAccessBridge();
     await policy.refreshAccessPolicy();
   } catch { /* enforce (server/access-mode.mjs) */ }
   const access = captureAccess(ctx);
   const notReady = await kernelReady(ctx.url.pathname);
   if (notReady) {
-    reportAccess(access, notReady.status);
+    reportAccess.undecided(access, notReady.status, 'starting');
     return notReady;
   }
   core.getSystem()?.noteFirstRequest();
   // ── Phase 6 U: the release write gate (lib/release/writeGate.ts) ──
   const held = writeGate(ctx.request.method, ctx.url.pathname);
   if (held) {
-    reportAccess(access, held.status);
+    reportAccess.undecided(access, held.status, 'writes-held');
     return held;
   }
   // ── end of the write gate ──
@@ -94,7 +96,8 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
       refused = await (await import('./lib/access/gatewayCaller.ts')).enforceGateway(ctx);
     } catch {
       // The check failed, not the policy: fails closed, as the gate below does.
-      refused = accessUnavailable();
+      reportAccess.undecided(access, 503, 'check-failed');
+      return accessUnavailable();
     }
     if (refused) {
       // The report counts the variant the body settles (the gate below never sees this request).
@@ -114,7 +117,7 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
   try {
     gate = await (await import('./lib/access/enforce.ts')).liveAccessGate(ctx);
   } catch {
-    reportAccess(access, 503);
+    reportAccess.undecided(access, 503, 'check-failed');
     return accessUnavailable();
   }
   if (gate.identity) {
@@ -128,6 +131,7 @@ export const onRequest = defineMiddleware(async (ctx, next) => {
     return gate.refused;
   }
   reportAccess.identify(access, ctx.request);
+  decideBefore(access, observer);
   let res: Response;
   let status = 500;
   try {

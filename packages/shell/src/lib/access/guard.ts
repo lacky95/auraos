@@ -1,5 +1,5 @@
 import { accessMode } from '../../../server/access-mode.mjs';
-import type { RequestSnapshot, VerifiedIdentity } from './types.ts';
+import type { RequestSnapshot, UndecidedWhy, VerifiedIdentity } from './types.ts';
 
 /**
  * The report's part of the request path. Its one import has no imports of
@@ -64,6 +64,18 @@ export interface AccessObserverModule {
   observeRequest(snapshot: RequestSnapshot): unknown;
   /** Absent in an observer built before identity resolution: the snapshot stays unverified. */
   identifyAccess?(request: Request): Promise<VerifiedIdentity | null>;
+  /** Absent in an older observer: the request is then decided after its response, as before. */
+  decideBefore?(snapshot: RequestSnapshot): void;
+}
+
+/**
+ * Starts the report's decision before the route runs, on the state `enforce` decides on: a route that closes its own
+ * window or stops its own instance leaves no owner to compare with afterwards. Synchronous and never awaited; what
+ * can't be decided here is decided after the response.
+ */
+export function decideBefore(snapshot: RequestSnapshot | null, observer: AccessObserverModule | null): void {
+  if (!snapshot) return;
+  try { observer?.decideBefore?.(snapshot); } catch { /* report-only */ }
 }
 
 /**
@@ -91,5 +103,10 @@ export function createAccessReporter(load: () => Promise<AccessObserverModule>) 
         .catch(() => null);
     } catch { /* report-only */ }
   };
-  return Object.assign(report, { identify });
+  /** A 503 given before the access decision: its own counter, no decision row. */
+  const undecided = (snapshot: RequestSnapshot | null, status: number, why: UndecidedWhy): void => {
+    if (snapshot) snapshot.undecided = why;
+    report(snapshot, status);
+  };
+  return Object.assign(report, { identify, undecided });
 }

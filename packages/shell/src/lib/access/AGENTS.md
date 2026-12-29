@@ -11,7 +11,7 @@ This is the transport-side enforcement point for every `/api` request, plus the 
 | Principal | `identify.ts` | One verified principal per request, including the D28 network caller and the workload token (D89). Never trust the client's address alone |
 | Modes | `enforce.ts`, `server/access-mode.mjs`, `policyMode.ts` | `enforce` (default, fail-closed) / `report` / `off`, from the owner's sealed policy (`access-enforce`); the host variable only tightens. report/off turn authorization off, never authentication: anonymous is 401 outside `public` rules in every mode (`enforce.ts` authentication floor, owner Q5; `authenticationFloor` dep for a later own control). Security options, approvals, password and user routes are `guard`ed (every mode) |
 | Interface grants (D112) | `interfaceGrants.ts` | The one resolver for `interface.use` grants (`interfaceGrantFor`: decide's proxy-upstream exception, the proxy's MCP filter, relay notes), the in-flight table of relayed calls to a deputy (P2), and the delegated principal's UI and listing rules (P3/P4). It gathers live facts only; core `interfaceGrantState` gives the verdict. No decision cache |
-| Observer | `observer.ts` | Counts in `report` mode. Registered at the first request today (Phase 6 K: at boot). **Before it is registered, the surfaces fail closed** |
+| Observer | `observer.ts` | Counts in `report` mode, decided before the route runs (`decideBefore`). A 503 before the decision is a counter `undecided\|…`, no row. Registered at the first request today (Phase 6 K: at boot). **Before it is registered, the surfaces fail closed** |
 
 ## Invariants
 
