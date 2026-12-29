@@ -214,5 +214,9 @@ test('per-shell workspaces: the default shell is the `workspaces` pref with its 
   await assert.rejects(readShellWorkspaces(kv, 'default', '../x'), /invalid shell session id/);
   await assert.rejects(writeShellWorkspaces(kv, 'default', 'sh-x', own), /invalid shell session id/);
   assert.equal(shellWorkspacesKey('default'), 'workspaces');
+  // userData restates the id rules (no import of auth): both must agree.
+  for (const x of ['default', 'sh-AAAAAAAAAAAAAAAA', 'sh-a_b-c_d-e_f-g_h-', 'sh-short', 'Default', 'sh-AAAAAAAAAAAAAAAAA', '']) {
+    assert.equal(shellWorkspacesKey(x) !== null, isShellSessionId(x), x);
+  }
   assert.equal(shellWorkspacesKey('nope'), null);
 });

@@ -21,7 +21,6 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KvValue } from '@aura/kv-store';
-import { DEFAULT_SHELL_SESSION_ID, SHELL_SESSION_ID_PATTERN } from '../auth/shellSessionContracts.js';
 
 /**
  * The preferences that are per user. Everything else in `os` stays OS-wide.
@@ -65,6 +64,12 @@ export async function readUserPrefValue<T = unknown>(kv: Pick<UserDataKv, 'get'>
 export function writeUserPref<T = unknown>(kv: Pick<UserDataKv, 'set'>, userId: string, key: UserPrefKey, value: T): Promise<KvValue<T>> {
   return kv.set(userPrefsNamespace(userId), key, value);
 }
+
+// The shell id rules of `auth/shellSessionContracts.ts`, restated: `auth` imports this module
+// (ValkeyUserStore), so importing auth back would entangle the two (`pnpm arch` core-module-cycle).
+// test/shell-sessions.test.mjs pins that both agree.
+const DEFAULT_SHELL_SESSION_ID = 'default';
+const SHELL_SESSION_ID_PATTERN = /^sh-[A-Za-z0-9_-]{16}$/;
 
 /**
  * D163: the key of a shell session's workspaces document in the user's
