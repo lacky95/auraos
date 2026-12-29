@@ -100,7 +100,7 @@ function fakeStarter(hooks = {}) {
 /** One app's world: the engine with fakes around the real records. */
 async function world(manifest, o = {}) {
   const appId = manifest.id;
-  const inst = await registry.createInstallation({ appId, originId: randomUUID(), scope: 'user', source: SRC });
+  const inst = await registry.createInstallation({ appId, originId: randomUUID(), scope: o.scope ?? 'user', source: SRC });
   const held = new Set(o.grants ?? []);
   const features = { ...ALL, ...(o.features ?? {}) };
   const policy = { 'app-private-home': 'grant', ...(o.policy ?? {}) };
@@ -834,24 +834,26 @@ test('approval wording: one item per added privilege, high-risk first', () => {
 
 const REUSED = 'com.example.reused';
 /** Two profiles: `power` adds enforced permissions (needs the approval), `plain` adds nothing (none asked); `over`: e.g. init hooks. */
-const reused = (over = {}) => profiled([
+const reused = (over = {}, scopeId = 'user') => ({ ...profiled([
   { id: 'power', title: 'Power', overlay: { permissions: ['apps.port'], tools: ['docker'] } },
   { id: 'plain', title: 'Plain', overlay: {} },
-], { id: REUSED, ...over });
+], { id: REUSED, ...over }), scopeId });
 
 /** The app hosts lifecycle as compose.ts wires it, over this world's engine. */
 const lifecycleOf = (w) => new AppHostLifecycle(registry, null, {
   forgetSetup: (id, userId) => store.forgetInstallation(id, userId),
-  forgetSetupState: (appId) => w.svc.forgetApp(appId),
+  forgetSetupState: (appId, scope) => w.svc.forgetApp(appId, scope),
 });
 /** The authorization path: PermissionManager over the effective manifest (LifecycleEngine `getById`). */
 const authz = (w) => new PermissionManager({ getById: (id) => (id === w.appId ? w.svc.manifestView(id, w.manifest) : null) });
-const facts = (originId, source = SRC) => ({ appId: REUSED, originId, scope: 'user', source });
+const facts = (originId, scope = 'user') => ({ appId: REUSED, originId, scope, source: SRC });
+const holds = (w, permission = 'apps.port') => authz(w).hasPermission(REUSED, permission);
 
 /** `power` approved and ready, seen by the gate: apps.port really held. */
 async function approvedPower(o = {}) {
-  const w = await world(reused(), o);
-  w.deps.installation = async () => { const i = await registry.findInstallation(REUSED, 'user'); return i?.state === 'active' ? { installationId: i.installationId } : null; };
+  const w = await world(reused({}, o.scope), o);
+  // The copy the registry serves (its manifest's scope), as ExecutionContexts `installationRunAs`.
+  w.deps.installation = async () => { const i = await registry.findInstallation(REUSED, w.manifest.scopeId); return i?.state === 'active' ? { installationId: i.installationId } : null; };
   const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
   assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
   assert.equal(authz(w).hasPermission(REUSED, 'apps.port'), false, 'control: a request is not a permission');
@@ -936,12 +938,90 @@ test('the running AuraOS wires it: ending an installation reaches the engine of 
   const had = globalThis[key];
   const forgotten = [];
   try {
-    globalThis[key] = { setup: { forgetApp: (id) => forgotten.push(id) } };
+    globalThis[key] = { setup: { forgetApp: (id, scope) => forgotten.push([id, scope]) } };
     const { lifecycle } = createAppHostServices();
     lifecycle.registry = registry;
     await lifecycle.reserveApp(REUSED, 'user');
-    assert.deepEqual(forgotten, [REUSED]);
+    assert.deepEqual(forgotten, [[REUSED, 'user']]);
     globalThis[key] = undefined;
     await lifecycle.reserveApp(REUSED, 'user'); // before boot: nothing to forget, no throw
   } finally { globalThis[key] = had; }
+});
+
+/** The next resolution waits until `release()`; `reached` settles when it is there. */
+function holdResolution(w) {
+  const real = w.deps.resolverPorts;
+  let release; let arrived;
+  const gate = new Promise((ok) => { release = ok; });
+  const reached = new Promise((ok) => { arrived = ok; });
+  w.deps.resolverPorts = async (q) => { w.deps.resolverPorts = real; const ports = await real(q); arrived(); await gate; return ports; };
+  return { release, reached };
+}
+
+for (const [name, begin] of [
+  ['start check', (w) => w.gate()],
+  ['re-check', (w) => w.svc.recheck(REUSED)],
+]) {
+  test(`a ${name} still under way when the app is removed writes nothing for the next app under the id`, async () => {
+    const w = await approvedPower();
+    const life = lifecycleOf(w);
+    const held = holdResolution(w);
+    const late = begin(w);
+    await held.reached;
+    await life.retireApp(REUSED, 'user');
+    await life.sync(facts(randomUUID()));
+    w.stopped.length = 0;
+    held.release();
+    const d = await late;
+    if (d) assert.equal(d.ok, false, 'the removed app does not start any more');
+    assert.equal(holds(w), false, 'apps.port was approved for the removed app only');
+    assert.equal(w.svc.knownBlock(REUSED), null, 'nor its refusal');
+    assert.deepEqual(w.stopped, [], 'and it stops nothing of the new app');
+  });
+}
+
+test('a copy landing in a higher scope inherits nothing from the approved app it shadows, which keeps its own', async () => {
+  const w = await approvedPower({ scope: 'global' });
+  const life = lifecycleOf(w);
+  const shadowed = w.manifest;
+  w.manifest = reused();
+  assert.equal(holds(w), false, 'as soon as the registry serves the copy');
+  const { installation } = await life.sync(facts(randomUUID(), 'user'));
+  await w.svc.recheck(REUSED);
+  assert.equal(holds(w), false, 'after its installation and a re-check');
+  assert.equal((await w.svc.check(REUSED, w.manifest, { installationId: installation.installationId })).ok, false, 'not set up');
+  assert.equal(w.svc.effectiveHome(REUSED), null);
+  await life.retireApp(REUSED, 'user');
+  w.manifest = shadowed;
+  assert.equal(holds(w), true, 'the copy is gone: the global app has what was approved for it');
+  assert.equal(w.svc.knownBlock(REUSED), null, 'and not the refusal of the copy');
+});
+
+test('removing a hidden copy in a lower scope takes nothing from the running app, nor its D18 cap', async () => {
+  const w = await approvedPower();
+  const life = lifecycleOf(w);
+  await life.sync(facts(randomUUID(), 'global'));
+  assert.equal(holds(w), true, 'a hidden copy landing changes nothing');
+  await life.retireApp(REUSED, 'global');
+  assert.equal(holds(w), true, 'nor its removal');
+  // A direct manifest edit, refused at the next start: the last validated configuration stays the cap.
+  await life.sync(facts(randomUUID(), 'global'));
+  w.manifest = reused({ permissions: ['apps.mount'] });
+  assert.equal((await w.gate()).ok, false);
+  await life.reserveApp(REUSED, 'global');
+  assert.deepEqual(w.svc.manifestView(REUSED, w.manifest).permissions, []);
+});
+
+test('a check whose own read records the installation (an app discovered moments ago) still counts', async () => {
+  const w = await world(reused());
+  const life = lifecycleOf(w);
+  await life.retireApp(REUSED, 'user');
+  // As ExecutionContexts `installationRecord` (`ensureInstallation`): a missing record is created on the read.
+  const origin = randomUUID();
+  w.deps.installation = async () => ({ installationId: (await life.sync(facts(origin))).installation.installationId });
+  assert.equal((await w.svc.check(REUSED, w.manifest, { installationId: 'none-yet' })).ok, false);
+  assert.equal(w.svc.knownBlock(REUSED)?.error, 'setup-required', 'its refusal is kept: the supervisor skips the app');
+  assert.equal((await w.svc.apply(REUSED, { profile: 'plain' }, OWNER)).status, 'ready');
+  const { installationId } = await registry.findInstallation(REUSED, 'user');
+  assert.equal((await w.svc.check(REUSED, w.manifest, { installationId })).ok, true);
 });

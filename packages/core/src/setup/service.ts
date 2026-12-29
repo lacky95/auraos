@@ -93,8 +93,16 @@ const fail = (code: SetupErrorCode, message: string, extra: Omit<SetupErrorBody,
   new SetupEngineError(setupError(code, message, extra));
 
 /** Everything one operation reads about an app. */
+/**
+ * Where this engine keeps what it validated for an app: per scope and app id, never the id alone (a copy in
+ * another scope is another installation), and only while `epoch` is the current one (`forgetApp` ends it).
+ */
+interface Slot { key: string; epoch: number }
+
 interface Ctx {
   appId: string;
+  /** Taken before the installation was read: a write for an installation that ended meanwhile is dropped. */
+  slot: Slot;
   m: SetupAppManifest;
   declares: boolean;
   installationId: string;
@@ -190,6 +198,8 @@ export class SetupService implements SetupEngine {
   private readonly running = new Map<string, Promise<void>>();
   /** The non-grantable requests the approval of the current run covers (installationId). */
   private readonly consumed = new Map<string, ApprovedRequests>();
+  // The five below are keyed by `Slot.key` and written only through a `Slot` that is still live.
+  private readonly epochs = new Map<string, number>();
   /** The last gate refusal per app (the supervisor skip). */
   private readonly blocks = new Map<string, OperationalBlock>();
   /** The gate-validated effective configuration of a ready app (sidecar values). */
@@ -252,21 +262,41 @@ export class SetupService implements SetupEngine {
     }
   }
 
-  private async ctx(appId: string): Promise<Ctx> {
+  /** The key of the copy the registry serves (or of `m`, when the caller holds its manifest). */
+  private keyOf(appId: string, m: object | null = this.deps.manifest(appId)): string {
+    return `${(m as { scopeId?: string } | null)?.scopeId ?? ''}/${appId}`;
+  }
+
+  private slotOf(appId: string): Slot {
+    const key = this.keyOf(appId);
+    return { key, epoch: this.epochs.get(key) ?? 0 };
+  }
+
+  private live(slot: Slot): boolean {
+    return (this.epochs.get(slot.key) ?? 0) === slot.epoch;
+  }
+
+  private async ctx(appId: string, attempt = 0): Promise<Ctx> {
+    const slot = this.slotOf(appId);
     const m = this.deps.manifest(appId);
     if (!m) throw fail('setup-blocked', `${appId} is not installed`, { target: appId });
     const inst = await this.deps.installation(appId);
     if (!inst) throw fail('setup-blocked', `${appId} has no installation record yet; try again in a moment`, { target: appId });
+    // Read across a change of it, or this read recorded the installation of an app discovered moments ago: read again.
+    if (!this.live(slot)) {
+      if (attempt >= 3) throw fail('setup-blocked', `the installation of ${appId} keeps changing; try again in a moment`, { target: appId });
+      return this.ctx(appId, attempt + 1);
+    }
     const userId = this.deps.ownerId;
     const declares = declaresSetup(m);
     if (!declares) {
       const none: DesiredRead = { value: null, stored: null, tampered: false };
-      return { appId, m, declares, installationId: inst.installationId, userId, summary: null, state: 'ready', desired: none, userDesired: none };
+      return { appId, slot, m, declares, installationId: inst.installationId, userId, summary: null, state: 'ready', desired: none, userDesired: none };
     }
     const desired = await this.deps.states.desired({ installationId: inst.installationId });
     const userDesired = await this.deps.states.desired({ installationId: inst.installationId, userId });
     const s = await this.deps.states.state(inst.installationId, m);
-    return { appId, m, declares, installationId: inst.installationId, userId, summary: s.summary, state: s.state, desired, userDesired };
+    return { appId, slot, m, declares, installationId: inst.installationId, userId, summary: s.summary, state: s.state, desired, userDesired };
   }
 
   private viewOf(ctx: Ctx, r?: Resolution | null): SetupStateView {
@@ -278,7 +308,7 @@ export class SetupService implements SetupEngine {
       configDigest: s?.configDigest ?? null,
       ...(s?.state === 'awaiting-approval' && s.approvalId ? { approvalId: s.approvalId } : {}),
       ...(s?.error ? { error: s.error } : {}),
-      degraded: r?.degraded ?? this.effective.get(ctx.appId)?.degraded ?? [],
+      degraded: r?.degraded ?? this.effective.get(ctx.slot.key)?.degraded ?? [],
     };
   }
 
@@ -650,7 +680,7 @@ export class SetupService implements SetupEngine {
       if (kept) return kept;
     }
     const body: SetupErrorBody = { ...error, state: 'setup-failed' };
-    this.dropEffective(ctx.appId);
+    this.dropEffective(ctx.slot);
     let summary = s;
     if (s.state !== 'setup-failed') {
       summary = await this.deps.states.transition(ctx.installationId, s, 'setup-failed', { error: body, approvalId: null });
@@ -691,8 +721,8 @@ export class SetupService implements SetupEngine {
       if (!r.effective || r.configDigest !== s.configDigest || r.grantDigest !== s.grantDigest) return null;
       const transit = await this.deps.states.transition(ctx.installationId, s, 'initializing', { step: 'done', approvalId: null });
       const ready = await this.deps.states.markReady(ctx.installationId, transit, { configDigest: r.configDigest, grantDigest: r.grantDigest, profile: r.profile });
-      this.setEffective(ctx.appId, r.effective);
-      this.blocks.delete(ctx.appId);
+      this.setEffective(now.slot, r.effective);
+      this.setBlock(now.slot, null);
       this.emit(ctx, s.state, ready);
       const body: SetupErrorBody = { ...error, state: 'ready', hint: `${ctx.appId} keeps its previous configuration; nothing was changed` };
       return this.refused(this.withSummary(now, ready), body, r);
@@ -850,7 +880,7 @@ export class SetupService implements SetupEngine {
     // Execution starts (decision 13): the previous configuration is no longer kept, and an app that ran
     // with one stops, so its hooks never run beside it and a failure leaves it stopped in `setup-failed`.
     this.previous.delete(ctx.installationId);
-    if (s.configDigest) this.dropEffective(ctx.appId);
+    if (s.configDigest) this.dropEffective(ctx.slot);
     // Also on a first setup: an instance that runs although the app was never ready (adopted from before the setup
     // gate, e.g. an app that gained `setup` with an update) would refuse the maintenance start ("<app> runs: a
     // maintenance start needs it stopped first") and the setup would end setup-failed. Nothing of a not-ready app may
@@ -877,8 +907,8 @@ export class SetupService implements SetupEngine {
       await runSetupHooks({
         appId: ctx.appId, manifest: ctx.m, userId: ctx.userId, starter: this.deps.maintenance(),
         onSession: (id) => {
-          if (id) { this.hookInstances.set(ctx.installationId, id); this.initializing.set(ctx.appId, effective); }
-          else { this.hookInstances.delete(ctx.installationId); this.initializing.delete(ctx.appId); }
+          if (id) { this.hookInstances.set(ctx.installationId, id); this.setInitializing(ctx.slot, effective); }
+          else { this.hookInstances.delete(ctx.installationId); this.setInitializing(ctx.slot, null); }
         },
         hook: { configDigest: effective.configDigest, previousDigest: summary.configDigest, attempt: summary.attempt, reason },
       });
@@ -899,8 +929,8 @@ export class SetupService implements SetupEngine {
     const ready = await this.deps.states.markReady(ctx.installationId, summary, { configDigest: effective.configDigest, grantDigest: effective.grantDigest, profile: effective.profile });
     await this.keepApplied(now, effective);
     this.consumed.delete(ctx.installationId);
-    this.setEffective(ctx.appId, again.effective);
-    this.blocks.delete(ctx.appId);
+    this.setEffective(now.slot, again.effective);
+    this.setBlock(now.slot, null);
     this.emit(ctx, summary.state, ready);
     return { status: 'ready', state: this.viewOf(this.withSummary(ctx, ready), again) };
   }
@@ -941,12 +971,13 @@ export class SetupService implements SetupEngine {
   private async recheckLocked(ctx: Ctx, by?: string): Promise<void> {
     if (!ctx.summary || (ctx.state !== 'ready' && ctx.state !== 'blocked')) return;
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+    if (!this.live(ctx.slot)) return; // another installation's app now: nothing of this one is decided, stopped or kept
     const d = blockingDecision(ctx.summary, r, { appId: ctx.appId, at: this.now().toISOString(), ...(by ? { by } : {}) });
     if (d.kind === 'block') {
       // Enforcement first (D15/D15b amendment: never waits for reporting): the state, the gate, the stop.
       const s = await this.deps.states.transition(ctx.installationId, ctx.summary, 'blocked', { error: d.error });
-      this.dropEffective(ctx.appId);
-      this.blocks.set(ctx.appId, blockedGate(ctx.appId, d.error));
+      this.dropEffective(ctx.slot);
+      this.setBlock(ctx.slot, blockedGate(ctx.appId, d.error));
       this.emit(ctx, ctx.summary.state, s);
       await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} failed: ${(err as Error).message}`));
       // The persisted state is the source; the owner notification only points at it (best effort, not awaited).
@@ -964,19 +995,20 @@ export class SetupService implements SetupEngine {
       });
     } else if (d.kind === 'none' && ctx.state === 'ready' && r.effective && r.configDigest === ctx.summary.configDigest && r.grantDigest === ctx.summary.grantDigest) {
       // A ready app (also after a kernel restart): its validated configuration is what its authorization reads.
-      this.setEffective(ctx.appId, r.effective);
+      this.setEffective(ctx.slot, r.effective);
     } else if (d.kind === 'unblock') {
       const s = await this.deps.states.markReady(ctx.installationId, ctx.summary, { configDigest: r.configDigest, grantDigest: r.grantDigest, profile: r.profile });
-      this.setEffective(ctx.appId, r.effective!);
-      this.blocks.delete(ctx.appId);
+      this.setEffective(ctx.slot, r.effective!);
+      this.setBlock(ctx.slot, null);
       this.emit(ctx, 'blocked', s);
     }
     // D18, after a kernel restart (nothing in memory): the configuration the manifest requests IS the validated one
     // when its digest is the recorded one (e.g. blocked by a revocation only): that is the cap. Otherwise (a direct
     // manifest edit) no request counts until a configuration is validated again: fail closed, never the live base.
-    if (!this.effective.has(ctx.appId) && !this.lastValidated.has(ctx.appId)) {
-      if (r.configDigest === ctx.summary.configDigest) this.lastValidated.set(ctx.appId, r.requested);
-      else this.unvalidated.add(ctx.appId);
+    const { key } = ctx.slot;
+    if (this.live(ctx.slot) && !this.effective.has(key) && !this.lastValidated.has(key)) {
+      if (r.configDigest === ctx.summary.configDigest) this.lastValidated.set(key, r.requested);
+      else this.unvalidated.add(key);
     }
   }
 
@@ -1033,13 +1065,17 @@ export class SetupService implements SetupEngine {
 
   async check(appId: string, manifest: SetupAppManifest, opts: { installationId: string; maintenance?: MaintenanceReason }): Promise<SetupGateDecision> {
     if (!declaresSetup(manifest)) return { ok: true, effective: null };
+    let slot = this.slotOf(appId);
     const decide = (d: SetupGateDecision, keepRunning = false): SetupGateDecision => {
-      if (d.ok) this.blocks.delete(appId); else { this.blocks.set(appId, d.block); if (!keepRunning) this.dropEffective(appId); }
+      this.setBlock(slot, d.ok ? null : d.block);
+      if (!d.ok && !keepRunning) this.dropEffective(slot);
       return d;
     };
+    const ended = (): SetupGateDecision => decide({ ok: false, block: setupGateBlock(appId, 'setup-required', 'setup-required', `${appId}'s installation changed; not started`, `aura app setup ${appId}`) });
     let ctx: Ctx;
     try {
       ctx = await this.ctx(appId);
+      slot = ctx.slot;
     } catch (err) {
       return decide({ ok: false, block: setupGateBlock(appId, 'setup-required', 'setup-required', `${appId}'s setup can't be read (${(err as Error).message}); not started`, `try again; aura app setup ${appId}`) });
     }
@@ -1049,7 +1085,8 @@ export class SetupService implements SetupEngine {
     const name = this.deps.appName(appId) ?? appId;
     if (opts.maintenance === 'setup' && ctx.state === 'initializing') {
       const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
-      if (r.effective) this.initializing.set(appId, r.effective); else this.initializing.delete(appId);
+      if (!this.live(slot)) return ended();
+      this.setInitializing(slot, r.effective);
       return r.effective ? { ok: true, effective: r.effective }
         : decide({ ok: false, block: setupGateBlock(appId, 'setup-required', 'initializing', `${name} can't be initialized: ${refusalOf(r.blocking).message}`, `aura app setup ${appId} --resume`) });
     }
@@ -1064,19 +1101,20 @@ export class SetupService implements SetupEngine {
                 : `${name} is not set up yet: complete its setup first`;
       // Decision 13: while a reconfiguration waits (not executed), the running app keeps its validated configuration.
       const keepRunning = (ctx.state === 'configuring' || ctx.state === 'awaiting-approval')
-        && this.previous.has(ctx.installationId) && this.effective.get(appId)?.configDigest === ctx.summary?.configDigest;
+        && this.previous.has(ctx.installationId) && this.effective.get(slot.key)?.configDigest === ctx.summary?.configDigest;
       // D15/D15b amendment: a block by a revocation carries its persisted reason (what, how to recover).
       if (ctx.state === 'blocked' && ctx.summary?.error?.revoked) return decide({ ok: false, block: blockedGate(appId, ctx.summary.error, name) });
       return decide({ ok: false, block: setupGateBlock(appId, code, ctx.state, message, `open it on the desktop, or run aura app setup ${appId}${ctx.state === 'setup-required' ? '' : ' --resume'}`) }, keepRunning);
     }
     const r = await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value);
+    if (!this.live(slot)) return ended();
     const stale = this.staleOf(ctx, r);
     if (stale) {
       // A lost authorization, policy or feature: the state follows (blocked, workloads stopped).
       if (stale.code === 'setup-blocked') void this.recheck(appId).catch(() => undefined);
       return decide({ ok: false, block: setupGateBlock(appId, stale.code, ctx.state, stale.message, stale.hint, stale.manifestField) });
     }
-    this.setEffective(appId, r.effective!);
+    this.setEffective(slot, r.effective!);
     return decide({ ok: true, effective: r.effective });
   }
 
@@ -1109,55 +1147,70 @@ export class SetupService implements SetupEngine {
   }
 
   /** The configuration being initialized, for the hook instance `instanceId` only (null for every other caller). */
-  private initializingFor(appId: string, instanceId: string | undefined): EffectiveConfig | null {
-    const e = instanceId ? this.initializing.get(appId) : undefined;
+  private initializingFor(key: string, instanceId: string | undefined): EffectiveConfig | null {
+    const e = instanceId ? this.initializing.get(key) : undefined;
     return e && this.hookInstances.get(e.installationId) === instanceId ? e : null;
   }
 
   manifestView<M extends SetupAppManifest>(appId: string, base: M, effective?: EffectiveConfig | null, instanceId?: string): M {
     if (!declaresSetup(base)) return base;
-    const e = effective ?? this.initializingFor(appId, instanceId) ?? this.effective.get(appId);
+    const key = this.keyOf(appId, 'scopeId' in base ? base : undefined);
+    const e = effective ?? this.initializingFor(key, instanceId) ?? this.effective.get(key);
     if (e) return effectiveManifestView(base, e);
     // D18: no configuration in force (refused, blocked, repair, a run): never more than the last validated one.
-    const last = this.lastValidated.get(appId);
+    const last = this.lastValidated.get(key);
     if (last) {
       const capped = (list: readonly string[], ceiling: readonly string[]) => list.filter((x) => ceiling.includes(x));
       const view = { ...base, permissions: capped(base.permissions, last.permissions), tools: capped(base.tools, last.tools), context: capped(base.context, last.context) };
       const same = view.permissions.length === base.permissions.length && view.tools.length === base.tools.length && view.context.length === base.context.length;
       return same ? base : (view as M);
     }
-    return this.unvalidated.has(appId) ? ({ ...base, permissions: [], tools: [], context: [] } as M) : base;
+    return this.unvalidated.has(key) ? ({ ...base, permissions: [], tools: [], context: [] } as M) : base;
   }
 
-  private setEffective(appId: string, e: EffectiveConfig): void {
-    this.effective.set(appId, e);
-    this.lastValidated.set(appId, e);
-    this.unvalidated.delete(appId);
+  private setEffective(slot: Slot, e: EffectiveConfig): void {
+    if (!this.live(slot)) return;
+    this.effective.set(slot.key, e);
+    this.lastValidated.set(slot.key, e);
+    this.unvalidated.delete(slot.key);
   }
 
-  private dropEffective(appId: string): void {
-    this.effective.delete(appId);
+  private dropEffective(slot: Slot): void {
+    if (this.live(slot)) this.effective.delete(slot.key);
   }
 
-  /** See `SetupGate.forgetApp`. Everything keyed by app id goes; the maps keyed by installation id can't be inherited. */
-  forgetApp(appId: string): void {
-    this.effective.delete(appId);
-    this.lastValidated.delete(appId);
-    this.unvalidated.delete(appId);
-    this.blocks.delete(appId);
-    this.initializing.delete(appId);
+  private setBlock(slot: Slot, block: OperationalBlock | null): void {
+    if (!this.live(slot)) return;
+    if (block) this.blocks.set(slot.key, block); else this.blocks.delete(slot.key);
+  }
+
+  private setInitializing(slot: Slot, e: EffectiveConfig | null): void {
+    if (!this.live(slot)) return;
+    if (e) this.initializing.set(slot.key, e); else this.initializing.delete(slot.key);
+  }
+
+  /** See `SetupGate.forgetApp`. The new epoch also drops what a check or run still under way would write. */
+  forgetApp(appId: string, scope: string): void {
+    const key = `${scope}/${appId}`;
+    this.epochs.set(key, (this.epochs.get(key) ?? 0) + 1);
+    this.effective.delete(key);
+    this.lastValidated.delete(key);
+    this.unvalidated.delete(key);
+    this.blocks.delete(key);
+    this.initializing.delete(key);
   }
 
   effectiveHome(appId: string): 'app' | 'private' | null {
-    return this.effective.get(appId)?.homeEnvironment ?? null;
+    return this.effective.get(this.keyOf(appId))?.homeEnvironment ?? null;
   }
 
   knownBlock(appId: string): OperationalBlock | null {
-    return this.blocks.get(appId) ?? null;
+    return this.blocks.get(this.keyOf(appId)) ?? null;
   }
 
   async sidecarValues(appId: string, instanceId?: string): Promise<SidecarSetupValues | null> {
-    const effective = this.initializingFor(appId, instanceId) ?? this.effective.get(appId);
+    const key = this.keyOf(appId);
+    const effective = this.initializingFor(key, instanceId) ?? this.effective.get(key);
     if (!effective) return null;
     const userId = this.deps.ownerId;
     return sidecarSetupValues(effective, vaultSecretReader({
@@ -1300,9 +1353,9 @@ export class SetupService implements SetupEngine {
   private async toRepair(ctx: Ctx, s: InstallationSetupSummary, error: SetupErrorBody, renamed: Array<{ from: string; to: string }> = []): Promise<ManifestChangeOutcome> {
     const body: SetupErrorBody = { ...error, state: 'repair-required' };
     const next = await this.deps.states.transition(ctx.installationId, s, 'repair-required', { error: body });
-    this.dropEffective(ctx.appId);
+    this.dropEffective(ctx.slot);
     const name = this.deps.appName(ctx.appId) ?? ctx.appId;
-    this.blocks.set(ctx.appId, setupGateBlock(ctx.appId, 'repair-required', 'repair-required', `${name}'s setup needs repair: ${body.message}`, `aura app setup ${ctx.appId} --resume`));
+    this.setBlock(ctx.slot, setupGateBlock(ctx.appId, 'repair-required', 'repair-required', `${name}'s setup needs repair: ${body.message}`, `aura app setup ${ctx.appId} --resume`));
     this.emit(ctx, s.state, next);
     await this.deps.stopWorkloads(ctx.appId).catch((err) => console.warn(`[setup] stopping ${ctx.appId} failed: ${(err as Error).message}`));
     return { status: 'repair-required', state: this.viewOf(this.withSummary(ctx, next)), error: body, ...(renamed.length ? { renamed } : {}) };
@@ -1377,7 +1430,7 @@ export class SetupService implements SetupEngine {
     }
     const configuring = await this.deps.states.transition(ctx.installationId, s, 'configuring', { step: 'values', attempt: 0, approvalId: null });
     this.emit(cur, s.state, configuring);
-    this.dropEffective(appId);
+    this.dropEffective(ctx.slot);
     const o = await this.initialize(this.withSummary(cur, configuring), configuring, r, 'migrate');
     return {
       status: o.status === 'ready' ? 'migrated' : 'not-ready', state: o.state, ...migrated, ...(o.error ? { error: o.error } : {}),

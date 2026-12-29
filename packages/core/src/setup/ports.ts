@@ -173,11 +173,12 @@ export type SetupGateDecision =
 export interface SetupGate {
   check(appId: string, manifest: SetupAppManifest, opts: { installationId: string; maintenance?: MaintenanceReason }): Promise<SetupGateDecision>;
   /**
-   * The installation behind this app id ended, or is another one now (AppHostLifecycle): what the gate
-   * validated for it must not reach the next app under the id (its permissions, tools, Context keys, home,
-   * sidecar values, last refusal). The next start validates anew.
+   * The installation of this app id in `scope` ended, or is another one now (AppHostLifecycle, after the
+   * registry says so): what the gate validated for it must not reach the next one there (its permissions,
+   * tools, Context keys, home, sidecar values, last refusal), also not from a check still under way. A copy
+   * in another scope keeps its own. The next start validates anew.
    */
-  forgetApp(appId: string): void;
+  forgetApp(appId: string, scope: string): void;
   /** The last refusal the gate gave for this app (the supervisor loops skip it; the spawn gate decides). */
   knownBlock(appId: string): OperationalBlock | null;
   /**
