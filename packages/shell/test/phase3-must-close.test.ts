@@ -267,6 +267,7 @@ test('manifest-edit: removing shell.overlays removes the drawn overlays of every
   };
   const mgr = {
     registry: { getScopeId: () => 'user', getAppDir: (id: string) => join(root, id) },
+    installationIdOf: async (id: string) => `inst-${id}`,
     getDataDir: () => join(root, 'data'), reloadManifest: () => { if (reloadFails) throw new Error('no reload'); }, getInstancesByApp: () => [],
     effectiveManifest: () => undefined, permissions: { hasPermission: () => true },
   };
@@ -326,6 +327,7 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
       getScopeId: (id: string) => (id === 'com.aura.settings' ? 'system' : 'user'),
       getAppDir: (id: string) => appDir(id),
     },
+    installationIdOf: async (id: string) => `inst-${id}`,
     getDataDir: () => dataDir,
     reloadManifest: (id: string) => { reloaded.push(id); },
     refreshInstanceTools: () => [],

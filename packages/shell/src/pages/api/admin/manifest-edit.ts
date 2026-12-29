@@ -3,11 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   applyManifestOverlay, closestName, closestPermission, editManifestOverlay, isKnownPermission, listToolchainBinaries, namedTools,
-  readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type ManifestOverlay, type OverlayEdit, type ScopeId,
+  readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type AppManager, type ManifestOverlay, type OverlayEdit, type ScopeId,
 } from '@aura/core';
 import { appInstallHomes, liveCapabilityDeps, placeGrantedCapabilities, resolveRegistry } from '../../../lib/capabilities.ts';
 import { overlayService } from '../../../lib/overlays/service.ts';
-import { auditOwner, manifestEditLevel, ownerAction, type OwnerActor } from '../../../lib/approvals/admin.ts';
+import { auditOwner, liveOwnerActionDeps, manifestEditLevel, ownerAction, type OwnerActionDeps, type OwnerActor } from '../../../lib/approvals/admin.ts';
+import { revalidationRefusal } from '../../../lib/approvals/appCreate.ts';
 
 /**
  * An app's grants (tools[], services[].tools, permissions[]): `aura cap
@@ -71,7 +72,9 @@ function editTitle(e: { appId: string; action: Action; tool?: string; tools?: st
 }
 const SERVICE_ACTIONS = new Set<Action>(['add-service-tool', 'remove-service-tool']);
 
-export const POST: APIRoute = async (ctx) => {
+export const POST: APIRoute = (ctx) => postManifestEdit(ctx);
+
+export async function postManifestEdit(ctx: Parameters<APIRoute>[0], ownerDeps: () => OwnerActionDeps = liveOwnerActionDeps): Promise<Response> {
   let body: Body;
   try { body = await ctx.request.json() as Body; }
   catch { return json({ error: 'invalid-json' }, 400); }
@@ -112,36 +115,22 @@ export const POST: APIRoute = async (ctx) => {
   // system dir — otherwise user/global-scoped apps 404.
   const { getAppManager } = await import('@aura/core');
   const mgr = getAppManager();
-  const path = join(mgr.registry.getAppDir(appId), 'app.manifest.json');
-  if (!existsSync(path)) {
-    // The host path is internal (D105 Pass B, review row 33): the app is named, not where it lives.
-    return json({ error: 'manifest-not-found', target: appId, appId, message: `${appId} has no app.manifest.json where it is installed.` }, 404);
-  }
-
-  // The installed manifest (the base the ops are relative to), the app's overlay, and the
-  // effective manifest both make (what the registry serves).
-  let base: Record<string, unknown>;
-  try { base = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>; }
-  catch (err) { return json({ error: 'manifest-parse-failed', message: `${appId}'s app.manifest.json is not valid JSON: ${(err as Error).message}` }, 500); }
-  // The copy this edit is about: the one the manifest above is of (getAppDir answers the system tree for an unregistered app).
-  const scope = mgr.registry.getScopeId(appId) ?? 'system';
-  const overlayApps = releasePaths.layout(mgr.getDataDir()).overlayApps;
-  let overlay: ManifestOverlay | null;
-  try { overlay = readManifestOverlay(overlayApps, scope, appId); }
-  catch { return json({ error: 'overlay-invalid', message: `${appId}'s settings overlay is invalid: fix or remove it (diagnose/overlay names the problem); the app is refused until then.` }, 500); }
-  const manifest = applyManifestOverlay(base, overlay);
+  const first = readCopy(mgr, appId);
+  if (first instanceof Response) return first;
 
   // D105 Pass B (review row 21): a tool the capability registry does not know is refused before the owner is asked.
   // Only names this edit adds: a set-tools that keeps an old, since removed tool stays possible.
-  const had = Array.isArray(manifest['tools']) ? manifest['tools'] as string[] : [];
+  const had = listOf(applyManifestOverlay(first.base, first.overlay)['tools']);
   const adds = action === 'set-tools' ? (setTools ?? []).filter((t) => !had.includes(t))
     : action === 'add-tool' || action === 'add-service-tool' ? [tool ?? ''] : [];
   const unknownTool = await unknownCapability(adds, mgr.getDataDir());
   if (unknownTool) return json(unknownTool, 404);
 
   // The owner decides this exact edit (D50).
-  const edit: { appId: string; scope: ScopeId; action: Action; tool?: string; tools?: string[]; permission?: string; service?: string } = {
-    appId, scope, action, // the scope: an approval for one copy never lands on another
+  const { scope } = first;
+  const installationId = await mgr.installationIdOf(appId, scope);
+  const edit: { appId: string; scope: ScopeId; installationId: string | null; action: Action; tool?: string; tools?: string[]; permission?: string; service?: string } = {
+    appId, scope, installationId, action, // an approval for one copy never lands on another
     ...(PERMISSION_ACTIONS.has(action) ? { permission: body.permission! } : {}),
     ...(SERVICE_ACTIONS.has(action) ? { service: body.service! } : {}),
     ...(setTools ? { tools: setTools } : !PERMISSION_ACTIONS.has(action) ? { tool: tool! } : {}),
@@ -155,8 +144,22 @@ export const POST: APIRoute = async (ctx) => {
       ...(edit.tools ?? (edit.tool ? [edit.tool] : [])).includes('docker') ? ['Warning: docker controls the container runtime, which is root on the host.'] : [],
       ...(edit.tools ?? (edit.tool ? [edit.tool] : [])).includes('*') ? ['Warning: * grants every tool AuraOS can provide.'] : [],
     ],
-  });
+  }, ownerDeps());
   if (admin instanceof Response) return admin;
+
+  // Read again after the waits: the app may have been removed or another copy may have landed, and another edit
+  // may have been written. No await from readCopy to saveOverlay, so nothing gets between them.
+  const sameInstallation = await mgr.installationIdOf(appId, scope) === installationId;
+  const copy = readCopy(mgr, appId);
+  const gone = copy instanceof Response ? copy.status === 404 : copy.scope !== scope || !sameInstallation;
+  if (gone) {
+    await auditOwner(admin, `manifest.${action}`, { target: `app:${appId}`, outcome: 'denied', detail: { scope, revalidation: 'another copy or none' } });
+    const r = revalidationRefusal(`the ${scope} copy of ${appId} is gone, or another copy is the one that runs now`);
+    return json(r.body, r.status);
+  }
+  if (copy instanceof Response) return copy;
+  const { base, overlay, overlayApps } = copy;
+  const manifest = applyManifestOverlay(base, overlay);
 
   // ─── permissions ────────────────────────────────────────────────────────
   // Separate from tools: permissions gate API calls, not binaries, so there's
@@ -308,7 +311,29 @@ export const POST: APIRoute = async (ctx) => {
   }
 
   return json({ ok: true, appId, action, tool, changed: false, tools });
-};
+}
+
+interface CopyView { scope: ScopeId; base: Record<string, unknown>; overlayApps: string; overlay: ManifestOverlay | null }
+
+/**
+ * The app's running copy as it is on disk now: its scope, its installed manifest (the base the ops are
+ * relative to) and its overlay. A Response when there is none, or when either can't be read.
+ */
+function readCopy(mgr: Pick<AppManager, 'registry' | 'getDataDir'>, appId: string): CopyView | Response {
+  // getAppDir answers the system tree for an app that is not registered.
+  const scope = mgr.registry.getScopeId(appId) ?? 'system';
+  const path = join(mgr.registry.getAppDir(appId), 'app.manifest.json');
+  if (!existsSync(path)) {
+    // The host path is internal (D105 Pass B, review row 33): the app is named, not where it lives.
+    return json({ error: 'manifest-not-found', target: appId, appId, message: `${appId} has no app.manifest.json where it is installed.` }, 404);
+  }
+  let base: Record<string, unknown>;
+  try { base = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>; }
+  catch (err) { return json({ error: 'manifest-parse-failed', message: `${appId}'s app.manifest.json is not valid JSON: ${(err as Error).message}` }, 500); }
+  const overlayApps = releasePaths.layout(mgr.getDataDir()).overlayApps;
+  try { return { scope, base, overlayApps, overlay: readManifestOverlay(overlayApps, scope, appId) }; }
+  catch { return json({ error: 'overlay-invalid', message: `${appId}'s settings overlay is invalid: fix or remove it (diagnose/overlay names the problem); the app is refused until then.` }, 500); }
+}
 
 /**
  * D108 (D15/D15b): re-check the app's setup after a grant edit, naming who made it (the persisted
