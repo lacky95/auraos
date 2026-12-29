@@ -13,7 +13,7 @@ import {
   changedSinceApproval, checkCreateInputs, createRequest, manifestFromDir, revalidationRefusal, treeDigest,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
-import { hidesVisibleApp, replaceRefusal, stopReplacedApp } from '../../../lib/replacedApp.ts';
+import { replaceRefusal, stopReplacedApp, takesOver } from '../../../lib/replacedApp.ts';
 
 /**
  * Server-side app cloning — the engine behind `aura dev clone`.
@@ -173,7 +173,7 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
   // The app under the target id stops when the copy overwrites or hides it: refused where that would end
   // the caller's own session, before anything is staged or asked. A dry run stops nothing and says so.
   const owner = ownerDeps();
-  if (destExists || hidesVisibleApp(mgr, targetAppId, targetScopeId)) {
+  if (takesOver(mgr, targetAppId, targetScopeId, destExists)) {
     const caller = await owner.authenticate(request);
     if (caller instanceof Response) return caller;
     const refused = replaceRefusal(mgr, caller, targetAppId);
@@ -276,7 +276,7 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
     });
 
     // ─── Land it ───────────────────────────────────────────────────────────
-    if (destExists || hidesVisibleApp(mgr, targetAppId, targetScopeId)) {
+    if (takesOver(mgr, targetAppId, targetScopeId, destExists)) {
       // No instance of the old code may run on under the copy's id (lib/replacedApp.ts), nor a warm one
       // start before the copy is registered.
       mgr.markUninstalling(targetAppId, true);

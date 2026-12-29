@@ -16,12 +16,16 @@ export type ReplaceManager = Pick<AppManager, 'getInstancesByApp' | 'getScopeDef
   portExpose: Pick<AppManager['portExpose'], 'forgetApp'>;
 };
 
-/** Whether a copy of `appId` landing in `scope` hides the copy that counts now (one in a lower-priority scope). */
-export function hidesVisibleApp(mgr: ReplaceManager, appId: string, scope: string): boolean {
+/**
+ * Whether a copy of `appId` landing in `scope` takes over from the copy that counts now: it overwrites that
+ * one or hides it (`overwrites`: a directory is there already). Not when a copy in a higher-priority scope
+ * stays the one that runs: its instances and ports are not this one's.
+ */
+export function takesOver(mgr: ReplaceManager, appId: string, scope: string, overwrites: boolean): boolean {
   const visible = mgr.registry.getScopeId(appId);
-  if (!visible) return false;
+  if (!visible) return overwrites; // not registered (a broken manifest): whatever still runs under the id is its
   const priority = (id: string): number => mgr.getScopeDefinitions().find((s) => s.id === id)?.priority ?? 0;
-  return priority(visible) < priority(scope);
+  return priority(visible) <= priority(scope);
 }
 
 /** Why the instances of `appId` may not be stopped for this caller, or null. Nothing running: nothing to refuse. */

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { getNexusManager } from '@aura/core';
 import type { OwnerActionDeps } from '../src/lib/approvals/admin.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 import { stopReplacedApp } from '../src/lib/replacedApp.ts';
@@ -66,6 +67,10 @@ after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
+/** What moving the overwritten copy to trash does (the Nexus manager over the fake AppManager). */
+const setAside = (fn: (id: string, scope: string) => Promise<{ trash: string | null; retained: boolean }>) => {
+  (getNexusManager() as unknown as Record<string, unknown>)['setAsideForOverwrite'] = fn;
+};
 const operator = { kind: 'operator', verification: 'verified' } as CallerPrincipal;
 const instance = (appId: string) => ({ kind: 'instance', appId, instanceId: `${appId}-1`, verification: 'verified' }) as CallerPrincipal;
 const owner = (caller: CallerPrincipal) => (): OwnerActionDeps => ({
@@ -101,6 +106,7 @@ for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) 
     putApp('user', APP);
     running.set(APP, [`${APP}-1`]);
     assert.equal((await post(APP, operator, { scope: 'global' })).status, 200);
+    assert.ok(existsSync(dir('global', APP)));
     assert.deepEqual(calls.filter((c) => !c.startsWith('register')), []);
     assert.deepEqual(running.get(APP), [`${APP}-1`]);
   });
@@ -130,6 +136,20 @@ for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) 
     }
     assert.deepEqual([calls, asked], [[], 0]);
     assert.equal(existsSync(dir('user', TERMINAL)), false);
+  });
+}
+
+for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) {
+  test(`${name}: overwriting a copy that a higher scope hides leaves the running copy and its ports alone`, async () => {
+    putApp('global', SOURCE);
+    putApp('global', APP);
+    putApp('user', APP);
+    running.set(APP, [`${APP}-1`]);
+    setAside(async (_id, scope) => { rmSync(dir(scope, APP), { recursive: true, force: true }); return { trash: '/trash/notes', retained: false }; });
+    const r = await post(APP, operator, { scope: 'global', force: true });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(calls.filter((c) => !c.startsWith('register')), []);
+    assert.deepEqual(running.get(APP), [`${APP}-1`]);
   });
 }
 

@@ -10,7 +10,7 @@ import {
   changedSinceApproval, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
-import { hidesVisibleApp, replaceRefusal, stopReplacedApp } from '../../../lib/replacedApp.ts';
+import { replaceRefusal, stopReplacedApp, takesOver } from '../../../lib/replacedApp.ts';
 import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
 import { liveScaffoldConfigDeps, resolveScaffoldConfig, type ScaffoldConfigDeps } from '../../../lib/scaffoldConfig.ts';
 
@@ -146,7 +146,7 @@ async function scaffold(
   // caller's own session, before the owner is asked.
   const owner = ownerDeps();
   const running = runningManager();
-  const stops = (): boolean => running !== null && (existsSync(v.dest) || hidesVisibleApp(running, v.appId, v.scope));
+  const stops = (): boolean => running !== null && takesOver(running, v.appId, v.scope, existsSync(v.dest));
   if (running && stops()) {
     const caller = await owner.authenticate(request);
     if (caller instanceof Response) return caller;
