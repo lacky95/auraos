@@ -10,7 +10,7 @@ This page is the overview. Each choice links to the page that owns the details.
 ## Host requirements
 
 The installer's preflight (`sh install.sh --check-only`) checks every item and
-names the fix for each one that fails:
+names the fix for each one that fails. [Where to get `install.sh`](/docs/configuration#installer-flags).
 
 | Requirement | Minimum | Why |
 |---|---|---|
@@ -90,6 +90,8 @@ mirrors, install with `--config <file>`; `sh install.sh --print-requirements
 [Enterprise integration](/docs/enterprise).
 
 ## Check before you install
+
+In the AuraOS folder ([where to get `install.sh`](/docs/configuration#installer-flags)):
 
 ```bash
 sh install.sh --check-only            # preflight only, no writes

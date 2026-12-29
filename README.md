@@ -109,12 +109,21 @@ The agents do the work; a human reviews and keeps the leash.
 ## Quick start
 
 ```bash
-git clone https://github.com/lacky95/auraos.git
+git clone --branch v0.1.0-alpha.rc.10 https://github.com/lacky95/auraos.git
 cd auraos
 sh os/install/identity-env.sh .env &&
   sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 docker compose up
 ```
+
+`--branch` checks out exactly this version, by its tag. Git calls that a "detached HEAD";
+that is expected. Without it you get the branch `main`, which can be an older version
+where these steps fail.
+
+**Settings → About → Update** compares your folder with `main`. While `main` is older than
+your version, it refuses ("… local commit(s) are not on main") and changes nothing: there is
+nothing to push or move. Once `main` has this version or a newer one of the same release
+line, Update can take you there.
 
 The two `sh` lines run once per checkout. The first creates this
 installation's identity. The second records who can reach port 3000
@@ -152,7 +161,9 @@ from then on you sign in with them.
 > is no `release.pub` to pass. Use the quick start above. Only
 > `sh install.sh --check-only` is useful today.
 
-`install.sh` installs a **verified** release unattended, without the Web Shell:
+`install.sh` is in the folder you cloned in the quick start; the branch `main` may not have
+it yet. Run it there: it needs the other files of that folder, so one downloaded alone does
+not work. It installs a **verified** release unattended, without the Web Shell:
 
 ```bash
 sh install.sh --check-only                          # preflight only: Docker, Compose, buildx, disk, network

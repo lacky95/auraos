@@ -20,7 +20,11 @@ says which is which and links the reference for each; it does not repeat them.
 
 ## Installer flags
 
-`install.sh` installs one AuraOS on a host with Docker. `install.sh --help` prints the same list.
+`install.sh` installs one AuraOS on a host with Docker. `sh install.sh --help` prints the same list.
+
+**Where it is:** in the AuraOS folder that the `git clone` command of [these steps](/docs/installation#run-auraos) creates.
+Run it there: it needs the other files of that folder, so one downloaded alone does not work. The branch `main` may not
+have it yet; the tag in that command does.
 
 {/* installer-not-usable-yet: remove when the release key and the first signed release are published */}
 **Not usable yet:** `install.sh` cannot complete an installation until a release key and the first signed release

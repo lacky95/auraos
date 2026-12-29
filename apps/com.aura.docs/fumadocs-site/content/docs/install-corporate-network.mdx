@@ -27,7 +27,8 @@ them for you, and it never changes the host's Docker or DNS settings.
    `network.dns`, give the daemon the same servers (see
    [Name resolution](/docs/infrastructure-configuration#name-resolution-dns-and-host-mappings)).
 5. **The mirrored content** is present: run `sh install.sh --print-requirements --config <file>`
-   on any machine with the installer: it lists the base images, the downloads of the image build
+   on any machine with Docker and the AuraOS folder
+   ([where to get `install.sh`](/docs/configuration#installer-flags)): it lists the base images, the downloads of the image build
    (with the URL each is rewritten to), the Git clones, the npm package count and the apt mirrors.
 6. An NTLM or Kerberos proxy is not supported directly: run a local helper (such as `px` or
    `cntlm`) and point `network.proxy` at it.
@@ -47,6 +48,9 @@ printf '%s\n' 'svc-aura:…' > ~/aura-creds/proxy && chmod 600 ~/aura-creds/prox
 ```
 
 ## Run the installer
+
+In the AuraOS folder, cloned from your mirror or the public repository at the version's tag
+([where to get `install.sh`](/docs/configuration#installer-flags)):
 
 ```bash
 sh install.sh --check-only --config infrastructure.yaml --credentials-dir ~/aura-creds
