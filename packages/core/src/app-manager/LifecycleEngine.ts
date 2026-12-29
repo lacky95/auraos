@@ -1769,7 +1769,7 @@ export class LifecycleEngine {
       try {
         await started.session.callHook('onUpdate', pending);
       } catch (err) {
-        await started.session.finish('stop').catch(() => undefined);
+        await started.session.finish('stop').catch((e: Error) => console.warn(`[AppManager] ${appId}: its maintenance instance could not be stopped: ${e.message}`));
         throw Object.assign(new Error(`${appId}: onUpdate (${pending.fromVersion} → ${pending.toVersion}) failed: ${(err as Error).message}; not started`),
           { code: 'update-hook-failed' });
       }
@@ -1807,6 +1807,13 @@ export class LifecycleEngine {
       if (paused) {
         await this.resume(paused.instanceId);
         return paused.instanceId;
+      }
+      // One that is still coming up, or the setup engine's own while its hooks run (D108 A3: `created`, under this
+      // same id). A new start would only meet it as a refused transition (created → creating, a bare 500), so the
+      // start gate answers first, as for a multi-instance app: 409, its setup is initializing.
+      if (singles.length) {
+        const gate = await this.startGate(appId, manifest, { installationId: await this.installationIdOf(appId) });
+        if (!gate.ok) throw new OperationalBlockError(gate.block);
       }
     } else {
       // maxInstances cap counts only USER-OWNED instances. Pool members would
