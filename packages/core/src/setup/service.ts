@@ -1139,6 +1139,15 @@ export class SetupService implements SetupEngine {
     this.effective.delete(appId);
   }
 
+  /** See `SetupGate.forgetApp`. Everything keyed by app id goes; the maps keyed by installation id can't be inherited. */
+  forgetApp(appId: string): void {
+    this.effective.delete(appId);
+    this.lastValidated.delete(appId);
+    this.unvalidated.delete(appId);
+    this.blocks.delete(appId);
+    this.initializing.delete(appId);
+  }
+
   effectiveHome(appId: string): 'app' | 'private' | null {
     return this.effective.get(appId)?.homeEnvironment ?? null;
   }

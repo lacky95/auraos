@@ -14,6 +14,9 @@ import { join } from 'node:path';
 
 import { KvServer, createRedis } from '@aura/kv-store';
 import { createAppHostRegistry } from '../dist/app-hosts/AppHostRegistry.js';
+import { AppHostLifecycle } from '../dist/app-hosts/lifecycle.js';
+import { PermissionManager } from '../dist/permissions/PermissionManager.js';
+import { createAppHostServices } from '../dist/system/compose.js';
 import { ValkeyApprovalStore } from '../dist/approvals/ValkeyApprovalStore.js';
 import { payloadHash } from '../dist/approvals/state.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
@@ -825,4 +828,120 @@ test('approval wording: one item per added privilege, high-risk first', () => {
   const items = setupApprovalItems({ adds: { permissions: ['apps.mount', 'plain'], tools: ['docker'], context: ['K'], homePrivate: true, homePrivateSidecars: ['terminal'] } });
   assert.deepEqual(items.filter((i) => i.highRisk).map((i) => i.key), ['home:private', 'home-sidecar:terminal', 'tool:docker', 'permission:apps.mount', 'context:K']);
   assert.deepEqual(items.filter((i) => !i.highRisk).map((i) => i.key), ['permission:plain']);
+});
+
+// ── one app id, two installations ───────────────────────────────────────────
+
+const REUSED = 'com.example.reused';
+/** Two profiles: `power` adds enforced permissions (needs the approval), `plain` adds nothing (none asked); `over`: e.g. init hooks. */
+const reused = (over = {}) => profiled([
+  { id: 'power', title: 'Power', overlay: { permissions: ['apps.port'], tools: ['docker'] } },
+  { id: 'plain', title: 'Plain', overlay: {} },
+], { id: REUSED, ...over });
+
+/** The app hosts lifecycle as compose.ts wires it, over this world's engine. */
+const lifecycleOf = (w) => new AppHostLifecycle(registry, null, {
+  forgetSetup: (id, userId) => store.forgetInstallation(id, userId),
+  forgetSetupState: (appId) => w.svc.forgetApp(appId),
+});
+/** The authorization path: PermissionManager over the effective manifest (LifecycleEngine `getById`). */
+const authz = (w) => new PermissionManager({ getById: (id) => (id === w.appId ? w.svc.manifestView(id, w.manifest) : null) });
+const facts = (originId, source = SRC) => ({ appId: REUSED, originId, scope: 'user', source });
+
+/** `power` approved and ready, seen by the gate: apps.port really held. */
+async function approvedPower(o = {}) {
+  const w = await world(reused(), o);
+  w.deps.installation = async () => { const i = await registry.findInstallation(REUSED, 'user'); return i?.state === 'active' ? { installationId: i.installationId } : null; };
+  const r = await w.svc.apply(w.appId, { profile: 'power' }, OWNER);
+  assert.equal(r.status, 'on-hold', JSON.stringify(r.error));
+  assert.equal(authz(w).hasPermission(REUSED, 'apps.port'), false, 'control: a request is not a permission');
+  assert.equal((await approvals.approve(r.approvalId, OPERATOR)).ok, true);
+  const done = await w.svc.resume(w.appId, OWNER);
+  assert.equal(done.status, 'ready', JSON.stringify(done.error));
+  const gate = await w.gate();
+  assert.equal(gate.ok, true, JSON.stringify(gate.block));
+  assert.equal(authz(w).hasPermission(REUSED, 'apps.port'), true, 'control: held after the approval');
+  w.held.clear(); // GrantStore and overlay grants end with the removal on their own (tested elsewhere)
+  return w;
+}
+
+test('a removed app\'s approved setup never reaches the next app under its id: no permission, tool, home, sidecar value or refusal', async () => {
+  const w = await approvedPower();
+  const life = lifecycleOf(w);
+  const old = w.installationId;
+  assert.deepEqual(await life.retireApp(REUSED, 'user'), [old]);
+  const { installation } = await life.sync(facts(randomUUID()));
+  assert.notEqual(installation.installationId, old, 'a new installation');
+
+  const nothing = async (when) => {
+    assert.equal(authz(w).hasPermission(REUSED, 'apps.port'), false, `${when}: apps.port was approved for the removed app only`);
+    assert.deepEqual(w.svc.manifestView(REUSED, w.manifest).tools, [], when);
+    assert.equal(w.svc.effectiveHome(REUSED), null, when);
+    assert.equal(await w.svc.sidecarValues(REUSED), null, when);
+    assert.equal(w.svc.knownBlock(REUSED), null, when);
+  };
+  await nothing('before any setup');
+  const r = await w.svc.apply(REUSED, { profile: 'power' }, OWNER);
+  assert.equal(r.status, 'on-hold', 'the new app asks again');
+  await nothing('while its approval waits');
+});
+
+test('the next app\'s own setup hooks run without the removed app\'s permissions', async () => {
+  const seen = [];
+  const starter = fakeStarter({ onSetup: () => { seen.push(authz(w).hasPermission(REUSED, 'apps.port')); return { ok: true }; } });
+  const w = await approvedPower({ starter });
+  const life = lifecycleOf(w);
+  await life.retireApp(REUSED, 'user');
+  w.manifest = reused({ setup: { version: 1, fields: {}, init: { hook: true, idempotent: true, timeoutSec: 5 } } });
+  await life.sync(facts(randomUUID()));
+  const r = await w.svc.apply(REUSED, { profile: 'plain' }, OWNER);
+  assert.equal(r.status, 'initializing', `no approval asked: ${JSON.stringify(r.error)}`);
+  await w.svc.settled();
+  assert.deepEqual(seen, [false], 'its code ran once, without apps.port');
+});
+
+test('the removed app\'s validated configuration does not cap the next app\'s own declarations', async () => {
+  const w = await approvedPower();
+  const life = lifecycleOf(w);
+  await life.retireApp(REUSED, 'user');
+  w.manifest = reused({ permissions: ['base.read'] });
+  await life.sync(facts(randomUUID()));
+  assert.equal((await w.gate()).ok, false, 'not set up yet');
+  assert.deepEqual(w.svc.manifestView(REUSED, w.manifest).permissions, ['base.read']);
+});
+
+test('keep data: another app under the id starts with nothing; the same app restored has its approved setup after the gate validated it', async () => {
+  const origin = randomUUID();
+  const other = await approvedPower();
+  await lifecycleOf(other).reserveApp(REUSED, 'user');
+  assert.equal(authz(other).hasPermission(REUSED, 'apps.port'), false, 'uninstalled');
+  await lifecycleOf(other).sync(facts(origin));
+  assert.equal(authz(other).hasPermission(REUSED, 'apps.port'), false, 'another origin');
+
+  await redis.flushall();
+  const same = await approvedPower();
+  const life = lifecycleOf(same);
+  const before = await registry.getInstallation(same.installationId);
+  await life.reserveApp(REUSED, 'user');
+  const { installation } = await life.sync(facts(before.originId));
+  assert.equal(installation.installationId, same.installationId, 'D20: the same installation');
+  assert.equal(authz(same).hasPermission(REUSED, 'apps.port'), false, 'not before the gate');
+  const gate = await same.gate();
+  assert.equal(gate.ok, true, JSON.stringify(gate.block));
+  assert.equal(authz(same).hasPermission(REUSED, 'apps.port'), true, 'its own approval, validated anew');
+});
+
+test('the running AuraOS wires it: ending an installation reaches the engine of the live manager', async () => {
+  const key = '__aura_app_manager__';
+  const had = globalThis[key];
+  const forgotten = [];
+  try {
+    globalThis[key] = { setup: { forgetApp: (id) => forgotten.push(id) } };
+    const { lifecycle } = createAppHostServices();
+    lifecycle.registry = registry;
+    await lifecycle.reserveApp(REUSED, 'user');
+    assert.deepEqual(forgotten, [REUSED]);
+    globalThis[key] = undefined;
+    await lifecycle.reserveApp(REUSED, 'user'); // before boot: nothing to forget, no throw
+  } finally { globalThis[key] = had; }
 });

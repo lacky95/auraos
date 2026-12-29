@@ -73,6 +73,11 @@ export interface AppHostLifecycleOpts {
    * cannot; the installation is then not retired, so the delete can repeat.
    */
   forgetSetup?: (installationId: string, userId: string) => Promise<unknown>;
+  /**
+   * D108: drop what the setup engine keeps in memory under the app id (`SetupGate.forgetApp`). The
+   * authorization reads it, so the next app under the id would hold the approved permissions of this one.
+   */
+  forgetSetupState?: (appId: string) => void;
 }
 
 export class AppHostLifecycle {
@@ -92,6 +97,7 @@ export class AppHostLifecycle {
    */
   async revokeGrants(appId: string, scope: ScopeId): Promise<void> {
     await this.opts.revokeAppGrants?.(appId, scope);
+    this.opts.forgetSetupState?.(appId);
   }
 
   /**
@@ -224,6 +230,7 @@ export class AppHostLifecycle {
   async reserveApp(appId: string, scope: ScopeId): Promise<void> {
     const i = await this.registry.findInstallation(appId, scope);
     if (i && i.state !== 'retired') await this.registry.reserve(i.installationId);
+    this.opts.forgetSetupState?.(appId);
   }
 
   /** Delete app data: every installation of this app in this scope, for good. */
@@ -236,6 +243,8 @@ export class AppHostLifecycle {
       await this.registry.retire(i.installationId);
       ids.push(i.installationId);
     }
+    // Again: the grant revocation above starts a setup re-check, which may have validated the old installation once more.
+    this.opts.forgetSetupState?.(appId);
     return ids;
   }
 

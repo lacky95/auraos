@@ -342,6 +342,12 @@ export function createAppHostServices(): AppHostServices {
     },
     // D108: delete-app-data drops the installation's setup records and revokes their vault handles.
     forgetSetup: (installationId, userId) => setupStore().forgetInstallation(installationId, userId),
+    // The engine's in-memory view is keyed by app id: it ends with the installation too.
+    forgetSetupState: (appId) => {
+      let mgr: AppManager;
+      try { mgr = getAppManager(); } catch { return; } // before boot there is no engine and nothing to forget
+      mgr.setup?.forgetApp(appId);
+    },
   });
   return svc;
 }
