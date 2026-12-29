@@ -101,10 +101,11 @@ export class AppHostLifecycle {
   /**
    * The app under `appId` in `scope` is gone or another app now: what was
    * granted to that id there must not pass on. Throws when it cannot, so the
-   * caller stops before the next app is installed under the id.
+   * caller stops before the next app is installed under the id. Its saved port exposures stay: the caller ends
+   * them once the next app has landed (else `sync` does, for another origin).
    */
   async revokeGrants(appId: string, scope: ScopeId): Promise<void> {
-    await this.endedGrants(appId, scope);
+    await this.opts.revokeAppGrants?.(appId, scope);
     this.opts.forgetSetupState?.(appId, scope);
   }
 

@@ -51,19 +51,33 @@ export function replaceRefusal(
 }
 
 /**
- * Stop every instance of `appId` and end its saved port exposures, right
- * before the copy lands. Throws when one is still there: the copy must not
- * land then. Returns what the caller should be told.
+ * Stop every instance of `appId`, right before the copy lands. Throws when one is still there: the copy must
+ * not land then. Returns what the caller should be told, and whether anything ran (`stopped`): a request that
+ * fails after this says so (`stoppedNote`).
  */
-export async function stopReplacedApp(mgr: ReplaceManager, appId: string): Promise<string[]> {
+export async function stopReplacedApp(mgr: ReplaceManager, appId: string): Promise<{ notes: string[]; stopped: boolean }> {
   const notes: string[] = [];
+  const stopped = mgr.getInstancesByApp(appId).length > 0;
   // Graceful first, so lifecycle hooks can flush state; then by force, as an uninstall does.
   try { await mgr.stopAll(appId); }
   catch (err) { notes.push(`stopping ${appId} failed: ${(err as Error).message}; its remaining instances were killed.`); }
   for (const i of mgr.getInstancesByApp(appId)) mgr.forceKill(i.instanceId);
   const left = mgr.getInstancesByApp(appId).map((i) => i.instanceId);
   if (left.length) throw new Error(`${left.join(', ')} could not be stopped`);
+  return { notes, stopped };
+}
+
+/** The copy has landed: the saved port exposures of the app it replaced end. Never earlier: without a copy that app keeps them. */
+export function endReplacedPorts(mgr: ReplaceManager, appId: string): string[] {
   const ports = mgr.portExpose.forgetApp(appId);
-  if (ports) notes.push(`${ports} saved port exposure(s) of the previous ${appId} ended; expose them again if the copy needs them.`);
-  return notes;
+  return ports ? [`${ports} saved port exposure(s) of the previous ${appId} ended; expose them again if the copy needs them.`] : [];
+}
+
+/**
+ * For the answer of a request that failed after the stop: the app is down, and how to get it back. `first`:
+ * what has to be done before it can start (its files are in the trash, a partial copy lies in the way).
+ */
+export function stoppedNote(appId: string, stopped: boolean, first: string[] = []): string {
+  if (!stopped && !first.length) return '';
+  return `${stopped ? ` ${appId} was stopped.` : ''} To start it again: ${[...first, `aura start app ${appId}`].join(', then ')}.`;
 }

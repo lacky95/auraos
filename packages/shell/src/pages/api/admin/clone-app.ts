@@ -13,7 +13,7 @@ import {
   changedSinceApproval, checkCreateInputs, createRequest, manifestFromDir, revalidationRefusal, treeDigest,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
-import { replaceRefusal, stopReplacedApp, takesOver } from '../../../lib/replacedApp.ts';
+import { endReplacedPorts, replaceRefusal, stoppedNote, stopReplacedApp, takesOver } from '../../../lib/replacedApp.ts';
 
 /**
  * Server-side app cloning — the engine behind `aura dev clone`.
@@ -276,13 +276,25 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
     });
 
     // ─── Land it ───────────────────────────────────────────────────────────
-    if (takesOver(mgr, targetAppId, targetScopeId, destExists)) {
+    const replaces = takesOver(mgr, targetAppId, targetScopeId, destExists);
+    let stopped = false;
+    let trash: string | null = null;
+    const landFailed = (err: unknown): Response => json({
+      error: 'land-failed',
+      message: `${(err as Error).message}.${stoppedNote(targetAppId, stopped, trash ? [`move ${trash} back to ${dest}`] : [])}`,
+    }, 500);
+    if (replaces) {
       // No instance of the old code may run on under the copy's id (lib/replacedApp.ts), nor a warm one
       // start before the copy is registered.
       mgr.markUninstalling(targetAppId, true);
       held = true;
-      try { warnings.push(...await stopReplacedApp(mgr, targetAppId)); }
-      catch (err) { return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.` }, 500); }
+      try {
+        const r = await stopReplacedApp(mgr, targetAppId);
+        warnings.push(...r.notes);
+        stopped = r.stopped;
+      } catch (err) {
+        return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.${stoppedNote(targetAppId, true)}` }, 500);
+      }
     }
     if (destExists) {
       // Grants revoked, the tree to trash (an undo window), its stale install
@@ -290,10 +302,11 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
       // `setAsideForOverwrite`, shared with `aura dev new --force`).
       try {
         const aside = await getNexusManager().setAsideForOverwrite(targetAppId, targetScopeId);
+        trash = aside.trash;
         if (aside.trash) warnings.push(`previous ${targetAppId} moved to ${aside.trash}`);
         if (aside.retained) warnings.push(`data kept from the uninstalled ${targetAppId} was set aside for that app, not handed to this one`);
       } catch (err) {
-        return json({ error: 'overwrite-failed', message: `could not set ${targetAppId} aside: ${(err as Error).message}; nothing was written.` }, 500);
+        return json({ error: 'overwrite-failed', message: `could not set ${targetAppId} aside: ${(err as Error).message}; nothing was written.${stoppedNote(targetAppId, stopped)}` }, 500);
       }
     }
 
@@ -302,12 +315,16 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
       renameSync(staging, dest);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'EXDEV' && code !== 'EBUSY' && code !== 'EPERM') {
-        return json({ error: 'land-failed', message: (err as Error).message }, 500);
+      if (code !== 'EXDEV' && code !== 'EBUSY' && code !== 'EPERM') return landFailed(err);
+      try { cpSync(staging, dest, { recursive: true, verbatimSymlinks: true }); }
+      catch (copyErr) {
+        rmSync(dest, { recursive: true, force: true }); // half a copy would count as the app
+        return landFailed(copyErr);
       }
-      cpSync(staging, dest, { recursive: true, verbatimSymlinks: true });
       warnings.push(`landing was non-atomic (rename failed with ${code}); the registry may briefly see a partial app dir.`);
     }
+
+    if (replaces) warnings.push(...endReplacedPorts(mgr, targetAppId));
 
     // ─── Optional: clone the app's runtime data ────────────────────────────
     if (body.withData) {

@@ -550,7 +550,7 @@ test('ports: saved exposures end with the installation (also with keep-data), an
   await life.sync(app);
   assert.deepEqual(took(), [], 'the restored app starts with none left to drop');
   await life.revokeGrants(id, 'user');
-  assert.deepEqual(took(), [`${id}@user`], 'overwritten (clone or scaffold --force)');
+  assert.deepEqual(took(), [], 'an overwrite that may still fail: the route ends them once the copy has landed');
   await life.sync({ ...app, originId: randomUUID() });
   assert.deepEqual(took(), [`${id}@user`], 'another app under the id');
   await life.retireApp(id, 'user');

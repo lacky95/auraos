@@ -10,7 +10,7 @@ import {
   changedSinceApproval, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
-import { replaceRefusal, stopReplacedApp, takesOver } from '../../../lib/replacedApp.ts';
+import { endReplacedPorts, replaceRefusal, stoppedNote, stopReplacedApp, takesOver } from '../../../lib/replacedApp.ts';
 import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
 import { liveScaffoldConfigDeps, resolveScaffoldConfig, type ScaffoldConfigDeps } from '../../../lib/scaffoldConfig.ts';
 
@@ -178,21 +178,30 @@ async function scaffold(
   // keep-data uninstall left is set aside for its installation instead of
   // being handed to the new app. Same as `aura dev clone --force`.
   const warnings: string[] = [];
-  if (running && stops()) {
+  const replaces = stops();
+  let stopped = false;
+  let trash: string | null = null;
+  if (running && replaces) {
     // No instance of the old code may run on under the new app's id (lib/replacedApp.ts), nor a warm one
     // start before the new app is registered.
     running.markUninstalling(appId, true);
     release.push(() => running.markUninstalling(appId, false));
-    try { warnings.push(...await stopReplacedApp(running, appId)); }
-    catch (err) { return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.` }, 500); }
+    try {
+      const r = await stopReplacedApp(running, appId);
+      warnings.push(...r.notes);
+      stopped = r.stopped;
+    } catch (err) {
+      return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.${stoppedNote(appId, true)}` }, 500);
+    }
   }
   if (replacing) {
     try {
       const aside = await getNexusManager().setAsideForOverwrite(appId, scope);
+      trash = aside.trash;
       if (aside.trash) warnings.push(`previous ${appId} moved to ${aside.trash}`);
       if (aside.retained) warnings.push(`data kept from the uninstalled ${appId} was set aside for that app, not handed to this one`);
     } catch (err) {
-      return json({ error: 'overwrite-failed', message: `could not set ${appId} aside: ${(err as Error).message}; nothing was written.` }, 500);
+      return json({ error: 'overwrite-failed', message: `could not set ${appId} aside: ${(err as Error).message}; nothing was written.${stoppedNote(appId, stopped)}` }, 500);
     }
   }
 
@@ -208,8 +217,10 @@ async function scaffold(
       chmodSync(target, scaffoldFileMode(f.mode));
     }
   } catch (err) {
-    return json({ error: 'write-failed', message: (err as Error).message }, 500);
+    const first = stopped || trash ? [`remove the partial ${dest}`, ...(trash ? [`move ${trash} back there`] : [])] : [];
+    return json({ error: 'write-failed', message: `${(err as Error).message}.${stoppedNote(appId, stopped, first)}` }, 500);
   }
+  if (running && replaces) warnings.push(...endReplacedPorts(running, appId));
 
   // The app is a git repo from the first minute (D51/Track P): `git init -b
   // main` plus one commit of the scaffold, before deps land (the template's

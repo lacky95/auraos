@@ -57,7 +57,7 @@ beforeEach(() => {
       for (const [id, list] of running) running.set(id, list.filter((i) => i !== instanceId));
     },
     markUninstalling: (id: string, on: boolean) => { calls.push(`hold ${id} ${on}`); },
-    portExpose: { forgetApp: (id: string) => { calls.push(`ports ${id}`); return 1; } },
+    portExpose: { forgetApp: (id: string) => { calls.push(`ports ${id} ${landed(id)}`); return 1; } },
     reloadScopedApp: (id: string) => { calls.push(`register ${id}`); },
     syncAppHost: async () => null,
   };
@@ -94,7 +94,7 @@ for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) 
     running.set(APP, [`${APP}-1`]);
     const r = await post(APP, operator);
     assert.equal(r.status, 200, JSON.stringify(r.body));
-    assert.deepEqual(calls, [`hold ${APP} true`, `stop ${APP} before landing`, `ports ${APP}`, `register ${APP}`, `hold ${APP} false`]);
+    assert.deepEqual(calls, [`hold ${APP} true`, `stop ${APP} before landing`, `ports ${APP} after landing`, `register ${APP}`, `hold ${APP} false`]);
     assert.ok(existsSync(join(dir('user', APP), 'app.manifest.json')));
     assert.ok(existsSync(join(dir('global', APP), 'app.manifest.json')), 'the hidden app stays installed');
     assert.ok(r.body.warnings.some((w: string) => /1 saved port exposure/.test(w)));
@@ -169,7 +169,8 @@ test('an instance whose stop fails is killed; one that is still there stops the 
   running.set(APP, [`${APP}-1`, `${APP}-2`]);
   stopFails = true;
   const mgr = (globalThis as Record<string, any>)[KEY];
-  const notes = await stopReplacedApp(mgr, APP);
+  const { notes, stopped } = await stopReplacedApp(mgr, APP);
+  assert.equal(stopped, true);
   assert.deepEqual(calls.filter((c) => c.startsWith('kill')), [`kill ${APP}-1`, `kill ${APP}-2`]);
   assert.match(notes[0]!, /a hook hangs/);
   running.set(APP, [`${APP}-3`]);
@@ -179,6 +180,37 @@ test('an instance whose stop fails is killed; one that is still there stops the 
     const r = await post(APP, operator);
     assert.deepEqual([r.status, r.body.error], [500, 'stop-failed']);
     assert.equal(existsSync(dir('user', APP)), false, 'nothing landed');
+    assert.match(r.body.message, /To start it again: aura start app com\.example\.notes\./);
     assert.equal(calls.at(-1), `hold ${APP} false`, 'the hold ends with the request');
   }
 });
+
+for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) {
+  test(`${name}: a failure after the stop says that the app is down and how to start it; its ports stay`, async () => {
+    putApp('global', SOURCE);
+    putApp('user', APP);
+    running.set(APP, [`${APP}-1`]);
+    setAside(async () => { throw new Error('kv down'); });
+    const aside = await post(APP, operator, { force: true });
+    assert.deepEqual([aside.status, aside.body.error], [500, 'overwrite-failed']);
+    assert.match(aside.body.message, /kv down; nothing was written\. com\.example\.notes was stopped\. To start it again: aura start app com\.example\.notes\.$/);
+
+    // The old copy is in the trash and the new one can't land: a file lies in its place.
+    running.set(APP, [`${APP}-1`]);
+    setAside(async () => {
+      rmSync(dir('user', APP), { recursive: true, force: true });
+      writeFileSync(dir('user', APP), '');
+      return { trash: '/trash/notes', retained: false };
+    });
+    const land = await post(APP, operator, { force: true });
+    assert.deepEqual([land.status, land.body.error], [500, name === 'clone' ? 'land-failed' : 'write-failed']);
+    assert.match(land.body.message, /com\.example\.notes was stopped\. To start it again: .*move \/trash\/notes back .*, then aura start app com\.example\.notes\.$/);
+    assert.deepEqual(calls.filter((c) => c.startsWith('ports')), [], 'no copy landed: the saved ports are kept');
+
+    // Nothing ran: nothing to start again.
+    rmSync(dir('user', APP), { force: true });
+    putApp('user', APP);
+    setAside(async () => { throw new Error('kv down'); });
+    assert.doesNotMatch((await post(APP, operator, { force: true })).body.message, /was stopped|start app/);
+  });
+}
