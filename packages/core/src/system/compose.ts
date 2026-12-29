@@ -348,6 +348,12 @@ export function createAppHostServices(): AppHostServices {
       try { mgr = getAppManager(); } catch { return; } // before boot there is no engine and nothing to forget
       mgr.setup?.forgetApp(appId, scope);
     },
+    // Saved port exposures are kept per instance id, so they are the visible copy's: a hidden copy's end leaves them.
+    forgetPorts: (appId, scope) => {
+      let mgr: AppManager;
+      try { mgr = getAppManager(); } catch { return; } // before boot nothing is uninstalled
+      if ((mgr.registry.getScopeId(appId) ?? scope) === scope) mgr.portExpose.forgetApp(appId);
+    },
   });
   return svc;
 }

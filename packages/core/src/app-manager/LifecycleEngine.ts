@@ -600,6 +600,7 @@ export class LifecycleEngine {
         );
         return inst ? { instanceId: inst.instanceId } : null;
       },
+      mayExpose: (appId) => this.permissions.hasPermission(appId, 'apps.port'),
     });
     // The runtime that realises OS sidecars (D-S): the one with the `workloads` group (the container module).
     const sidecarWorkloads = this.runtimes.list().find((m) => m.workloads)?.workloads;
@@ -2172,7 +2173,7 @@ export class LifecycleEngine {
       await this.mounts.reapply(instanceId).catch((err: unknown) => {
         console.warn(`[AppManager] mount reapply failed for ${instanceId}: ${(err as Error).message}`);
       });
-      await this.portExpose.reapply(instanceId, this.manifestExposeSpecs(manifest)).catch((err: unknown) => {
+      await this.portExpose.reapply(instanceId, appId, this.manifestExposeSpecs(manifest)).catch((err: unknown) => {
         console.warn(`[AppManager] port reapply failed for ${instanceId}: ${(err as Error).message}`);
       });
 
