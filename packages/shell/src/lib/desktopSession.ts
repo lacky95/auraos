@@ -60,6 +60,7 @@ import { defaultKv } from '@aura/kv-store';
 import { localOwnerId } from './userContext.js';
 import { allMembers, overdueDeadMembers, remapWorkspaceIds, type RemapState } from './workspaceRemap.js';
 import { shellWorkspaces, type ShellWorkspaces } from './shellWorkspaces.js';
+import { startShellPlacement } from './shellPlacement.js';
 
 export interface SessionActivity {
   activityId:       string;
@@ -311,7 +312,11 @@ export interface RestoreReport {
 /** Restore once per boot (serialised; later calls get the same report). */
 export function restoreDesktopSession(): Promise<RestoreReport> {
   const st = g();
-  st.restore ??= doRestore().finally(() => { st.restored = true; startAutosave(); startMemberSweep(); });
+  if (!st.restore) {
+    // D163: windows apps open are placed from now on (restored ones never are).
+    startShellPlacement();
+    st.restore = doRestore().finally(() => { st.restored = true; startAutosave(); startMemberSweep(); });
+  }
   return st.restore;
 }
 

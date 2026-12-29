@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '@aura/core';
 import { handleKv, type KvRouteDeps } from '../src/pages/api/kv/[...path].ts';
-import { createShell, deleteShell, listShells, renameShell, type ShellSessionsApiDeps } from '../src/lib/shellSessionsApi.ts';
+import { createShell, deleteShell, listShells, renameShell, resolvePageShell, type ShellSessionsApiDeps } from '../src/lib/shellSessionsApi.ts';
 import { doc, recordEvents, setup } from './helpers/shellSessionFakes.ts';
 
 type Caller = { userId: string; kind: string };
@@ -233,4 +233,25 @@ test('/api/os/shells: a kernel refusal keeps its status and code', async () => {
   const res = await createShell(e.req(OWNER, 'POST', '', {}), e.apiDeps);
   assert.equal(res.status, 409);
   assert.equal((await res.json() as { code: string }).code, 'SHELL_SESSION_LIMIT');
+});
+
+// ── the desktop page's shell (index.astro SSR) ──────────────────────────────
+
+test('resolvePageShell: no shell is the default shell without asking; own shell; foreign, unknown, app: fallback + notice', async () => {
+  const e = env();
+  let asked = 0;
+  const shells = () => ({ get: (u: string, id: string) => { asked++; return e.shells.get(u, id); } }) as never;
+  assert.deepEqual(await resolvePageShell(null, OWNER, shells), { id: 'default' });
+  assert.deepEqual(await resolvePageShell('default', OWNER, shells), { id: 'default' });
+  assert.equal(asked, 0, 'a page that names nothing renders as before');
+  const mine = await e.shells.create('default', { name: 'Tablet' });
+  const bobs = await e.shells.create(BOB.userId);
+  assert.deepEqual(await resolvePageShell(mine.id, OWNER, shells), { id: mine.id, name: 'Tablet' });
+  const fallback = (id: string) => ({ id: 'default', requested: id, notice: 'not-found' });
+  assert.deepEqual(await resolvePageShell(bobs.id, OWNER, shells), fallback(bobs.id), 'another user\'s shell reads as unknown');
+  assert.deepEqual(await resolvePageShell('sh-ZZZZZZZZZZZZZZZZ', OWNER, shells), fallback('sh-ZZZZZZZZZZZZZZZZ'));
+  assert.deepEqual(await resolvePageShell('../etc', OWNER, shells), fallback('../etc'));
+  assert.deepEqual(await resolvePageShell(mine.id, APP, shells), fallback(mine.id));
+  assert.deepEqual(await resolvePageShell(mine.id, null, shells), fallback(mine.id));
+  assert.deepEqual(await resolvePageShell(mine.id, OWNER, () => null), fallback(mine.id), 'a core without shell sessions');
 });

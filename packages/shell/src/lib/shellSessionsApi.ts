@@ -219,3 +219,30 @@ async function moveExclusiveWindows(
     return { moved: still, workspaceId: next.workspaceId };
   });
 }
+
+/** What the desktop page (index.astro) renders as `#aura-initial-shell`. */
+export interface PageShell {
+  id: string;
+  name?: string;
+  /** The refused `?shell=`, when the page fell back to the default shell. */
+  requested?: string;
+  notice?: 'not-found';
+}
+
+/**
+ * The shell a desktop page request shows: `?shell=<id>` when it is the
+ * signed-in user's own (the kernel's record), else the default shell plus a
+ * notice. No `shell` (or `default`) is the default shell without asking the
+ * kernel, so a page that names nothing renders exactly as before.
+ */
+export async function resolvePageShell(
+  requested: string | null,
+  caller: { userId: string; kind: string } | null,
+  shells: () => Pick<ShellSessionStore, 'get'> | null = () => services().shellSessions ?? null,
+): Promise<PageShell> {
+  if (!requested || requested === core.DEFAULT_SHELL_SESSION_ID) return { id: core.DEFAULT_SHELL_SESSION_ID };
+  const fallback: PageShell = { id: core.DEFAULT_SHELL_SESSION_ID, requested: requested.slice(0, 64), notice: 'not-found' };
+  if (!caller || caller.kind !== 'user' || !core.isShellSessionId(requested)) return fallback;
+  const rec = await shells()?.get(caller.userId, requested).catch(() => null);
+  return rec ? { id: rec.id, ...(rec.name ? { name: rec.name } : {}) } : fallback;
+}
