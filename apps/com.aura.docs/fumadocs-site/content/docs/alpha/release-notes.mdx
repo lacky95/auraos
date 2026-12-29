@@ -164,6 +164,15 @@ Still open: TO BE FILLED IN BEFORE PUBLICATION.
   permission again, they come back at the app's next start.
 - **An app you install from Nexus over a built-in app with the same id** does not
   stop the built-in one. If that is running, it keeps running until you stop it.
+  Stop it before you grant the new app anything.
+- **`aura revoke caps` does not work tool by tool for an app that has all tools
+  (`*`) or all except some (`#`).** It does not take a single tool away. With `#`,
+  the named tools are the ones the app does not get, so revoking one of them
+  gives it to the app. Use `aura cap grant <app>` to choose tools: uncheck `*` and
+  `#`, and check exactly the tools the app may use.
+- **An app's ports can close by themselves after a failed permission check.**
+  Restart the app. If a port is still closed then, open it again
+  (`aura port expose`).
 - **`aura admin overlay apply` can lose a grant under an old permission name.**
   This is about `system.overlay`, now called `shell.flight`, which the Webviewer
   still declares under the old name. Check that permission afterwards and grant
