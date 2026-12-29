@@ -199,7 +199,7 @@ async function homeNow(mgr: Mgr, m: ReturnType<Mgr['registry']['getAll']>[number
   if (!m.homeEnvironments?.supported.includes('private')) return { environment: 'app' };
   const unknown = (reason: string): core.InstanceHomeNow => ({ environment: 'unknown', reason });
   try {
-    const home = mgr.setup?.effectiveHome(m.id) ?? null;
+    const home = mgr.setup?.effectiveHome?.(m.id) ?? null;
     if (home === 'app') return { environment: 'app' };
     if (!mgr.setup || home === null) return unknown(mgr.setup?.knownBlock(m.id)?.message ?? 'its setup has no validated configuration');
     if (!installationId || !userId) return unknown(installationId ? 'the instance has no recorded user' : 'it has no recorded installation');
