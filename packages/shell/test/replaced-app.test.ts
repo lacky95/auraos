@@ -208,18 +208,19 @@ for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) 
     assert.match(land.body.message, /com\.example\.notes was stopped\. To start it again: .*move \/trash\/notes back .*, then aura start app com\.example\.notes\.$/);
     assert.deepEqual(calls.filter((c) => c.startsWith('ports')), [], 'no copy landed: the saved ports are kept');
 
-    // The settings overlay refuses the landing (an old file that names no scope): the same note.
+    // The settings overlay refuses the landing (the scope's apps can't be read): the same note.
     rmSync(dir('user', APP), { force: true });
     putApp('user', APP);
     running.set(APP, [`${APP}-1`]);
-    setAside(async () => { rmSync(dir('user', APP), { recursive: true, force: true }); return { trash: '/trash/notes', retained: false }; });
-    const overlays = core.releasePaths.layout(root).overlayApps;
+    const overlays = join(core.releasePaths.layout(root).overlayApps, 'user');
     mkdirSync(overlays, { recursive: true });
     writeFileSync(join(overlays, `${APP}.json`), JSON.stringify({ v: 1, permissions: { add: [], remove: ['apps.port'] } }));
-    const unsettled = await post(APP, operator, { force: true });
+    setAside(async () => { rmSync(join(root, 'user', 'apps'), { recursive: true, force: true }); return { trash: '/trash/notes', retained: false }; });
+    const refused = await post(APP, operator, { force: true });
     rmSync(overlays, { recursive: true, force: true });
-    assert.deepEqual([unsettled.status, unsettled.body.error], [500, name === 'clone' ? 'land-failed' : 'write-failed']);
-    assert.match(unsettled.body.message, /not settled yet.*com\.example\.notes was stopped\. To start it again: .*move \/trash\/notes back .*, then aura start app/);
+    mkdirSync(join(root, 'user', 'apps'), { recursive: true });
+    assert.deepEqual([refused.status, refused.body.error], [500, name === 'clone' ? 'land-failed' : 'write-failed']);
+    assert.match(refused.body.message, /cannot tell whether the user scope holds.*com\.example\.notes was stopped\. To start it again: .*move \/trash\/notes back .*, then aura start app/);
 
     // Nothing ran: nothing to start again.
     rmSync(dir('user', APP), { force: true });
