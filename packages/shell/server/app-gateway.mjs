@@ -188,6 +188,8 @@ function pipeToShell(req, res, path, headers) {
     }
     out['x-content-type-options'] = 'nosniff';
     res.writeHead(ures.statusCode ?? 502, out);
+    // `pipe` only passes a normal end on: an answer that breaks off must break for the page too.
+    ures.on('close', () => { if (!ures.complete) res.destroy(); });
     ures.pipe(res);
   });
   up.on('error', () => {

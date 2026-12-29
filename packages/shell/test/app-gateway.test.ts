@@ -40,6 +40,16 @@ before(async () => {
   shell = http.createServer((req, res) => {
     seen.push(req);
     req.resume();
+    const kind = /^\/api\/test\/(breaks|stops|whole|events)$/.exec(req.url ?? '')?.[1];
+    if (kind) {
+      res.writeHead(200, {
+        'content-type': kind === 'events' ? 'text/event-stream' : 'application/octet-stream',
+        ...(kind === 'stops' ? { 'content-length': '100' } : {}),
+      });
+      res.write('first;');
+      setTimeout(() => (kind === 'breaks' || kind === 'stops' ? res.destroy() : res.end('last')), 50);
+      return;
+    }
     res.writeHead(200, {
       'content-type': 'application/json',
       'set-cookie': 'aura_session=planted; Path=/',
@@ -394,6 +404,24 @@ test('no system fallback: without an instance or session nothing is forwarded', 
 });
 
 // ── CSRF ────────────────────────────────────────────────────────────────────
+
+test('an answer that breaks off breaks for the page too; a whole one and an ended event stream arrive whole', async () => {
+  const read = (path: string) => new Promise<string>((resolve, reject) => {
+    const req = http.request(new URL(path, gatewayUrl), { agent: false }, (res) => {
+      let body = '';
+      const late = setTimeout(() => { resolve(`${body} still waiting`); req.destroy(); }, 3000);
+      res.on('data', (c) => { body += c; });
+      res.on('error', () => {});
+      res.on('close', () => { clearTimeout(late); resolve(`${body} ${res.complete ? 'whole' : 'broken'}`); });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  assert.equal(await read('/_aura/os/api/test/breaks'), 'first; broken');
+  assert.equal(await read('/_aura/os/api/test/stops'), 'first; broken', 'with a length');
+  assert.equal(await read('/_aura/os/api/test/whole'), 'first;last whole');
+  assert.equal(await read('/_aura/os/api/test/events'), 'first;last whole');
+});
 
 test('CSRF: mutations need the exact Origin plus JSON or the token', async () => {
   const boundary = (method: string, headers: Record<string, string>) =>
