@@ -138,7 +138,7 @@ export function executionDecision(
       kind: 'refused', reason: changed ? 'changed' : 'not-approved',
       message: `${appId} requests root execution${changed ? ', and its request changed since you approved it' : ''}: `
         + 'root execution not approved; not started (never run as root without your approval). '
-        + `Approve it with \`aura admin apps run-as ${appId} root\` (your password), or keep it stopped.`,
+        + `Use a version of the app without the request, approve root with \`aura admin apps run-as ${appId} root\` (your password), or keep it stopped.`,
     };
   }
   if (runAs === 'app') return { kind: 'app' };

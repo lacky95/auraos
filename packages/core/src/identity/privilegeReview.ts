@@ -222,7 +222,7 @@ function expectedIdentity(i: PrivilegeReviewInput, x: PrivilegeReviewInstance, s
 /** What keeps a restart from starting a mismatched instance as it should; null: nothing known. */
 function restartObstacle(i: PrivilegeReviewInput, x: PrivilegeReviewInstance, execution: ExecutionState): string | null {
   if (i.startRefused) return i.startRefused;
-  if (execution === 'not-approved') return `its root request is not approved (approve it: aura admin apps run-as ${i.appId} root)`;
+  if (execution === 'not-approved') return `its root request is not approved: use a version of the app without the request, or approve root (aura admin apps run-as ${i.appId} root)`;
   if (execution === 'unrecorded') return 'it has no installation record';
   // A root installation whose setup doesn't hold, such as one that wants the Private Home (D107 I3): the start gate refuses it.
   if (i.runAs !== 'app' && x.home?.environment === 'unknown') return x.home.reason;
@@ -275,8 +275,8 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     }
     if (execution === 'legacy-root') elevated.push('legacy root, pending migration (runs as root from before 5-apps; not an approved root request)');
     if (execution === 'not-approved') {
-      elevated.push(`requests root execution (${i.rootRequest!.digest}) without your approval of that exact config: it does not start `
-        + `(approve: aura admin apps run-as ${i.appId} root)`);
+      elevated.push(`requests root execution (${i.rootRequest!.digest}) without your approval of that exact config: it does not start; `
+        + `use a version of the app without the request, or approve root (aura admin apps run-as ${i.appId} root)`);
     }
     if (execution === 'approved-root' && !i.rootRequest) {
       elevated.push('approved root that its manifest no longer requests: consider aura admin apps run-as <app> app'.replace('<app>', i.appId));

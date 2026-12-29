@@ -96,7 +96,7 @@ test('decision: no approval, a changed request or the policy refuse the start; l
     assert.equal(x.kind, 'refused', JSON.stringify(inst));
     assert.equal(x.reason, 'not-approved');
     assert.match(x.message, /root execution not approved; not started/);
-    assert.match(x.message, /aura admin apps run-as org\.r\.app root/);
+    assert.match(x.message, /Use a version of the app without the request, approve root with `aura admin apps run-as org\.r\.app root` \(your password\), or keep it stopped\.$/);
   }
   const changed = d(ROOT, { runAs: 'root', execution: { ...approval, digest: `sha256:${'1'.repeat(64)}` } });
   assert.deepEqual([changed.kind, changed.reason], ['refused', 'changed']);
@@ -320,7 +320,7 @@ test('privilege review: approved root, legacy root pending migration, and a requ
   });
   assert.ok(by['org.r.legacy'].elevated.some((e) => /^legacy root, pending migration/.test(e)));
   assert.ok(!by['org.r.approved'].elevated.some((e) => /legacy/.test(e)), 'approved root is not reported as legacy');
-  assert.ok(by['org.r.denied'].elevated.some((e) => /does not start/.test(e)));
+  assert.ok(by['org.r.denied'].elevated.some((e) => /does not start; use a version of the app without the request, or approve root \(aura admin apps run-as org\.r\.denied root\)$/.test(e)));
   assert.ok(by['org.r.dropped'].elevated.some((e) => /no longer requests/.test(e)));
   assert.deepEqual([rv.summary['approved-root'], rv.summary['not-approved']], [2, 2]);
 });

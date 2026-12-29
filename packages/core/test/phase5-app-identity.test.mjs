@@ -548,7 +548,7 @@ test('privilege review: a restart is advised only where it would start the app w
   assert.deepEqual(advice({ uid: APP_UID, runAs: 'app', home: { environment: 'unknown', reason: 'revoked' } }), [false, undefined]);
   assert.deepEqual(advice({ uid: APP_UID, runAs: 'app', home: { environment: 'unknown', reason: 'it is blocked' } }, { startRefused: 'it is blocked' }), [false, undefined], 'said once');
   const request = { rootRequest: { digest: 'sha256:x', reason: 'r' } };
-  const approve = 'its root request is not approved (approve it: aura admin apps run-as org.p.webui root)';
+  const approve = 'its root request is not approved: use a version of the app without the request, or approve root (aura admin apps run-as org.p.webui root)';
   assert.deepEqual(advice({ uid: APP_UID, runAs: 'app', home }, { ...ROOT, ...request }), [false, approve]);
   assert.deepEqual(advice({ uid: 0, runAs: 'root', home }, request), [false, approve]);
   // A private app switched to root, still running as its user.

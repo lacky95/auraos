@@ -174,7 +174,7 @@ test('other refused starts: no restart is advised, and the review says what is m
   assert.deepEqual([(await look(PLAIN)).restartHelps, (await look(PLAIN)).missing], [true, undefined], 'nothing in the way: restart it');
   (manifests[1] as Record<string, unknown>)['execution'] = { runAs: 'root', reason: 'r' };
   policy = { ...policy, 'app-root-execution': 'approve' };
-  assert.match((await look(PLAIN)).missing!, /^its root request is not approved \(approve it: /);
+  assert.match((await look(PLAIN)).missing!, /^its root request is not approved: use a version of the app without the request, or approve root \(/);
   policy = { ...policy, 'app-root-execution': 'refuse' };
   assert.equal((await look(PLAIN)).missing, 'root execution is turned off (security option app-root-execution)');
   delete (manifests[1] as Record<string, unknown>)['execution'];
