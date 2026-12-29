@@ -297,6 +297,11 @@ tests ran. The numbers count single results; one check can give several.
   history of visited pages is gone. Close the window and open Docs again. Other
   apps that change their own address can also lose their window after a reload:
   closing it from the app and saving its state then fail.
+- **A program that can reach AuraOS's port can send you a simple notification
+  without signing in,** and so can an app that leaves out its token. The
+  notification is marked "unverified", but it can name any app as its sender.
+  Your notifications can't be read that way, and another website in your browser
+  is refused.
 - **Plain HTTP by default.** For access from other devices set up HTTPS
   ([Reaching AuraOS](/docs/reaching-auraos)).
 - **PRoot runtime:** `aura jump`, closed installs and cross-app mounts are
