@@ -10,7 +10,7 @@ import {
 } from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import {
-  changedSinceApproval, checkCreateInputs, createRequest, manifestFromDir, revalidationRefusal, treeDigest,
+  changedSinceApproval, checkCreateInputs, createRequest, dropLeftoverGrants, manifestFromDir, revalidationRefusal, treeDigest,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
 
@@ -279,6 +279,7 @@ export const POST: APIRoute = async (ctx) => {
       }
     }
 
+    dropLeftoverGrants(mgr, targetScopeId, targetAppId);
     mkdirSync(targetDef.appsDir, { recursive: true });
     try {
       renameSync(staging, dest);

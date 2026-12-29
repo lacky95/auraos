@@ -7,7 +7,7 @@ import {
 } from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import {
-  changedSinceApproval, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
+  changedSinceApproval, dropLeftoverGrants, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
 import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
@@ -161,6 +161,8 @@ export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () 
       return json({ error: 'overwrite-failed', message: `could not set ${appId} aside: ${(err as Error).message}; nothing was written.` }, 500);
     }
   }
+
+  dropLeftoverGrants(getAppManager(), scope, appId);
 
   // Write everything. Errors here are 500s — partial writes are left in
   // place so the caller can inspect with `ls`; a future iteration could

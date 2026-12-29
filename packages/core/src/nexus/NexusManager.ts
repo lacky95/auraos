@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { layout as releaseLayout } from '../release/paths.js';
+import { dropLeftoverOverlay, dropManifestOverlay } from '../catalog/index.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { OsEventBus as OsEventBusSingleton } from '../ipc/OsEventBus.js';
@@ -811,6 +812,7 @@ export class NexusManager {
             patches: opts.patched?.patches ?? opts.patch.order.length, treeDigest: binding.digest,
             buildInputs: { lockfileHash: prepared?.lockfileHash ?? null, builderImage: prepared?.builderImage ?? null },
           } : undefined;
+          dropLeftoverOverlay(releaseLayout(this.rootDataDir).overlayApps, this.scopeDefs, targetScope, manifest.id);
           record = await installer.install(stagingDir, manifest, resolved, link, {
             keepProvenance: opts.action === 'app.patch.activate', ...(patched ? { extra: { patched } } : {}),
           });
@@ -1029,13 +1031,8 @@ export class NexusManager {
    * the same id earns them again. Only this copy's: one in another scope keeps its grants and revokes.
    */
   private dropSettingsOverlay(appId: string, scope: ScopeId): void {
-    try {
-      const L = releaseLayout(this.rootDataDir);
-      rmSync(L.overlayApp(scope, appId), { force: true });
-      // An id-only file the boot could not settle refuses every copy: it goes with the last one.
-      const other = this.scopeDefs.some((s) => s.id !== scope && existsSync(join(s.appsDir, appId, 'app.manifest.json')));
-      if (!other) rmSync(join(L.overlayApps, `${appId}.json`), { force: true });
-    } catch (err) { console.warn(`[nexus] could not drop the settings overlay of ${appId}: ${(err as Error).message}`); }
+    try { dropManifestOverlay(releaseLayout(this.rootDataDir).overlayApps, this.scopeDefs, scope, appId); }
+    catch (err) { console.warn(`[nexus] could not drop the settings overlay of ${appId}: ${(err as Error).message}`); }
   }
 
   /**

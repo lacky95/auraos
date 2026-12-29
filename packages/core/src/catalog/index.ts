@@ -12,7 +12,7 @@ export { AppRegistry, type AppRegistryOptions } from './AppRegistry.js';
 export { AppCatalogService, type CatalogOptions, type InstallRecoveryOutcome } from './AppCatalog.js';
 export { appDisabledError } from './errors.js';
 export {
-  MANIFEST_OVERLAY_VERSION, ManifestOverlayError, applyManifestOverlay, editManifestOverlay, manifestOverlayPath,
+  MANIFEST_OVERLAY_VERSION, ManifestOverlayError, applyManifestOverlay, dropLeftoverOverlay, dropManifestOverlay, editManifestOverlay, manifestOverlayPath,
   mergeManifestOverlays, normalizeManifestOverlay, overlayFromDiff, parseManifestOverlay, readManifestOverlay, settleIdOnlyOverlays, writeManifestOverlay,
   type ManifestOverlay, type OverlayEdit, type OverlayListOps,
 } from './manifestOverlay.js';

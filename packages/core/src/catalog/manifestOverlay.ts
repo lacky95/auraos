@@ -401,3 +401,25 @@ export function settleIdOnlyOverlays(
     }
   }
 }
+
+/** Where a scope keeps its apps (a ScopeDefinition). */
+type OverlayScope = { id: ScopeId; appsDir: string };
+const copyIn = (s: OverlayScope, appId: string): boolean => existsSync(join(s.appsDir, appId, 'app.manifest.json'));
+
+/**
+ * The copy of the app in `scope` ended: its overlay goes, and no other copy's. An id-only file the boot could
+ * not settle refuses every copy, so it goes with the last one. Throws when it cannot.
+ */
+export function dropManifestOverlay(overlayAppsDir: string, scopes: readonly OverlayScope[], scope: ScopeId, appId: string): void {
+  rmSync(manifestOverlayPath(overlayAppsDir, scope, appId), { force: true });
+  if (!scopes.some((s) => s.id !== scope && copyIn(s, appId))) rmSync(idOnlyOverlayPath(overlayAppsDir, appId), { force: true });
+}
+
+/**
+ * Before a new copy lands in `scope`: when no copy is there, an overlay that is, belongs to one that was deleted
+ * by hand (a removal through AuraOS drops it), and the new copy earns its grants itself. With a copy in place
+ * (an update) nothing happens. Throws when it cannot: the new copy must not land then.
+ */
+export function dropLeftoverOverlay(overlayAppsDir: string, scopes: readonly OverlayScope[], scope: ScopeId, appId: string): void {
+  if (!scopes.some((s) => s.id === scope && copyIn(s, appId))) dropManifestOverlay(overlayAppsDir, scopes, scope, appId);
+}

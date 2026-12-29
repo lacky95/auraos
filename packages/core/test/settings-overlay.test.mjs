@@ -424,3 +424,37 @@ test('an invalid old id-only file refuses every copy, and goes with the last one
   await w.nexus.removeFromScope('io.demo.app', 'global');
   assert.equal(existsSync(join(w.apps, 'io.demo.app.json')), false, 'a later install is not refused for it');
 });
+
+test('a copy deleted by hand leaves its overlay: a first install over it starts without; an update in place keeps it; a keep-data reinstall goes on', async () => {
+  const { exchangeHelper } = await import('./rename-exchange-helper.mjs');
+  const { NexusManager } = await import('../dist/nexus/NexusManager.js');
+  const root = mkdtempSync(join(tmpdir(), 'aura-overlay-leftover-'));
+  const scopes = [['system', 0], ['global', 1], ['user', 2]].map(([id, priority]) =>
+    ({ id, appsDir: join(root, id, 'apps'), dataDir: join(root, id, 'data'), immutable: id === 'system', priority }));
+  const nexus = new NexusManager({ exchangeHelper: exchangeHelper(), scopes, rootDataDir: join(root, 'data') });
+  const apps = layout(join(root, 'data')).overlayApps;
+  const src = join(root, 'src', 'io.demo.app');
+  mkdirSync(src, { recursive: true });
+  const install = async (version) => {
+    writeFileSync(join(src, 'app.manifest.json'), JSON.stringify({ id: 'io.demo.app', originId: '11111111-1111-4111-8111-111111111111', name: 'Demo', version }));
+    const it = nexus.install({ ref: src, scope: 'user', approval: async () => true });
+    for (let c = await it.next(); ; c = await it.next()) if (c.done) return c.value;
+  };
+  const own = () => readManifestOverlay(apps, 'user', 'io.demo.app');
+  for (const s of ['global', 'user']) writeManifestOverlay(apps, s, 'io.demo.app', GRANTS);
+  await install('1.0.0');
+  assert.equal(own(), null, 'the deleted copy\'s grants are not the new one\'s');
+  assert.deepEqual(readManifestOverlay(apps, 'global', 'io.demo.app'), GRANTS, 'only this scope\'s');
+
+  writeManifestOverlay(apps, 'user', 'io.demo.app', GRANTS);
+  await install('1.1.0');
+  assert.deepEqual(own(), GRANTS, 'an update in place keeps the grants and the revokes');
+
+  const data = join(scopes[2].appsDir, 'io.demo.app', 'io.demo.app', 'notes.db');
+  mkdirSync(join(data, '..'), { recursive: true });
+  writeFileSync(data, 'mine');
+  await nexus.uninstall('io.demo.app');
+  assert.equal(own(), null, 'an uninstall ends them, as before');
+  await install('1.1.0');
+  assert.deepEqual([own(), readFileSync(data, 'utf8')], [null, 'mine']);
+});

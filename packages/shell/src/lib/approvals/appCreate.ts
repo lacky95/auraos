@@ -304,6 +304,14 @@ export function changedSinceApproval(approved: AdminRequest, again: AdminRequest
   return null;
 }
 
+/**
+ * Clone and scaffold call this right before they write the new app: grants left in this scope by a copy that was
+ * deleted by hand are not the new app's (core `dropLeftoverOverlay`). Throws when they can't be dropped.
+ */
+export function dropLeftoverGrants(mgr: Pick<core.AppManager, 'getDataDir' | 'getScopeDefinitions'>, scope: core.ScopeId, appId: string): void {
+  core.dropLeftoverOverlay(core.releasePaths.layout(mgr.getDataDir()).overlayApps, mgr.getScopeDefinitions(), scope, appId);
+}
+
 /** The answer when revalidation before execution fails: nothing was written. */
 export const revalidationRefusal = (why: string): InputRefusal => ({
   status: 409,
