@@ -455,18 +455,23 @@ contractCase('port-replay-permission', 'a start restores saved port exposures on
   const t = await exitEngine('single', { endpoints, permissions: ['apps.port'] });
   const state = join(t.dataDir, 'aura', 'ports', '.state');
   mkdirSync(state, { recursive: true });
-  writeFileSync(join(state, `${EXIT_APP}.json`), JSON.stringify([{ kind: 'host', sourceAppId: EXIT_APP, sourcePort: 80, port: 8080, bindAddr: '0.0.0.0', sticky: true }]));
+  writeFileSync(join(state, `${EXIT_APP}.json`), JSON.stringify([
+    { kind: 'into', sourceAppId: 'com.x.db', sourcePort: 5432, sticky: true },
+    { kind: 'host', sourceAppId: EXIT_APP, sourcePort: 80, port: 8080, bindAddr: '0.0.0.0', sticky: true },
+  ]));
+  const own = t.engine.portExpose.opts.resolveRunningInstance;
+  t.engine.portExpose.opts.resolveRunningInstance = (id) => (id === 'com.x.db' ? { instanceId: id } : own(id));
   const warnings = [];
   const log = console.log; const warn = console.warn; console.log = () => {}; console.warn = (m) => warnings.push(String(m));
   try {
     const id = await t.engine.start(EXIT_APP);
-    assert.deepEqual(live.map((e) => e.id), ['host-0.0.0.0-8080'], 'held: restored');
+    assert.deepEqual(live.map((e) => e.id), ['into-5432'], 'held: restored; its own host exposure stays closed');
     await t.engine.stop(id);
     assert.deepEqual(live, []);
     t.manifest.permissions = [];
     await t.engine.start(EXIT_APP);
     assert.deepEqual(live, [], 'revoked: not restored');
-    assert.ok(warnings.some((m) => /not restoring host-0\.0\.0\.0-8080/.test(m)), 'and said so');
+    assert.ok(warnings.some((m) => /not restoring into-5432/.test(m)), 'and said so');
   } finally { console.log = log; console.warn = warn; }
 });
 

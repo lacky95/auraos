@@ -179,13 +179,13 @@ test('the permission is the app\'s, not the instance id\'s: a multi-instance app
   assert.equal((await w.manager.reapply('com.x.notes-3', 'com.x.notes')).restored, 1);
 });
 
-test('a host exposure publishes the instance it was made on, also while that instance is still starting', async t => {
+test('an old saved host exposure does not open at the start of its own app, permitted or not', async t => {
   const w = stickyWorld(t, new Set(['com.x.notes']));
-  w.manager.opts.resolveRunningInstance = () => null; // no instance is `started` during a replay
-  await w.manager.expose('com.x.notes-2', PUBLIC);
-  assert.equal(w.live[0].sourceInstanceId, 'com.x.notes-2');
-  w.manager.removeAll('com.x.notes-2');
-  assert.deepEqual(await w.manager.reapply('com.x.notes-2', 'com.x.notes'), { restored: 1, failed: 0 });
+  await w.manager.expose('com.x.notes', PUBLIC);
+  w.manager.removeAll('com.x.notes');
+  w.manager.opts.resolveRunningInstance = () => null; // its own instance is not `started` during the replay
+  assert.deepEqual(await w.manager.reapply('com.x.notes', 'com.x.notes'), { restored: 0, failed: 1 });
+  assert.deepEqual(w.ids(), []);
 });
 
 test('forgetApp ends the saved exposures of every instance of exactly that app', async t => {

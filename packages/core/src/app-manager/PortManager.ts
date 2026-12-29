@@ -157,11 +157,11 @@ export class PortManager {
   // ─── Mutations ───────────────────────────────────────────────────────────
 
   async expose(ownerInstanceId: string, spec: ExposeSpec): Promise<AuraPortExpose> {
-    // `host` publishes the owner instance's own port. A replay runs before that instance is `started`, so its
-    // container counts, not its state: else no saved host exposure ever came back.
-    const source = spec.kind === 'host' && this.opts.runner.isRunning(ownerInstanceId)
-      ? { instanceId: ownerInstanceId }
-      : this.opts.resolveRunningInstance(spec.sourceAppId);
+    // A replay runs before its own instance counts as running here, so an app's own saved `host` exposures (and
+    // its manifest's `hostPublish`) do not come back at its start. On purpose for now: old saved ones, 0.0.0.0
+    // among them, would open after an update with no notice. Restoring them needs a list, a way to remove one
+    // and the owner's confirmation first.
+    const source = this.opts.resolveRunningInstance(spec.sourceAppId);
     if (!source) throw new Error(`source app ${spec.sourceAppId} has no running instance to expose`);
     const id = this.specId(spec);
 
