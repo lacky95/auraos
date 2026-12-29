@@ -17,13 +17,16 @@
  * (`app:restarting`) so they keep the activities as loading placeholders instead
  * of tearing them down, and `app:restarted` carries the mapping so they swap
  * each window in place.
+ *
+ * D163: a user has one workspaces document per shell session; placement is
+ * snapshotted and restored in each of them (lib/shellWorkspaces.ts).
  */
-import { getAppManager, OsEventBus, readUserPref, writeUserPref } from '@aura/core';
+import { getAppManager, OsEventBus } from '@aura/core';
 import { localOwnerId } from './userContext.js';
-import { defaultKv } from '@aura/kv-store';
 import { remapWorkspaceIds } from './workspaceRemap.js';
+import { shellWorkspaces, type ShellWorkspaces } from './shellWorkspaces.js';
 
-interface RestoredActivity {
+export interface RestoredActivity {
   /** Old viewId (activityId, or instanceId for activityMode='none'). */
   from: string;
   /** New viewId. */
@@ -123,7 +126,7 @@ async function doRestart(appId: string, only?: string[]): Promise<RestartResult>
   const viewIds = withActivities ? snapshot.map((a) => a.activityId) : oldInstanceIds;
   // C8: the restarted windows are their owner's, on that user's workspaces (the first instance's owner).
   const userId = ownerOf(instances[0]) ?? localOwnerId();
-  const before = placementsOf(await readWorkspaces(userId).catch(() => null), viewIds);
+  const before = await shellPlacements(userId, viewIds).catch(() => new Map<string, Map<string, Placement>>());
 
   OsEventBus.emit('app:restarting', {
     appId,
@@ -178,11 +181,11 @@ async function doRestart(appId: string, only?: string[]): Promise<RestartResult>
     }
 
     const dropped = failed.map((f) => f.from);
-    const workspacesUpdated = await placeWindows(userId, restored, dropped, before);
+    const workspacesUpdated = await placeWindowsInShells(userId, restored, dropped, before);
     // An older desktop tab's writes for this restart can still be in flight
     // (it claims each new window for its active workspace) — place once more
     // after they have landed. Later moves are the user's and stay.
-    setTimeout(() => { placeWindows(userId, restored, dropped, before).catch(() => undefined); }, 3_000);
+    setTimeout(() => { placeWindowsInShells(userId, restored, dropped, before).catch(() => undefined); }, 3_000);
 
     const result: RestartResult = { appId, userId, oldInstanceIds, instanceId, restored, failed, workspacesUpdated };
     OsEventBus.emit('app:restarted', result);
@@ -193,13 +196,36 @@ async function doRestart(appId: string, only?: string[]): Promise<RestartResult>
   }
 }
 
-type Placement = { wsId: string; index: number; rect?: unknown; focused: boolean };
+export type Placement = { wsId: string; index: number; rect?: unknown; focused: boolean };
 
-async function readWorkspaces(userId: string): Promise<WsShape | null> {
-  // The user's desktop (D46, C8): their own workspaces, else the shared ones from before the move.
-  const entry = await readUserPref(defaultKv(), userId, 'workspaces');
+async function readWorkspaces(userId: string, shellId: string, ws: ShellWorkspaces): Promise<WsShape | null> {
+  // One shell's desktop of the user (D46, C8, D163); the default shell's falls back to the shared one from before the move.
+  const entry = await ws.read(userId, shellId);
   const state = entry?.value as WsShape | undefined;
   return state && Array.isArray(state.workspaces) ? state : null;
+}
+
+/** Where each of `viewIds` sits, per shell session of the user (D163): shell id → placements. */
+export async function shellPlacements(
+  userId: string, viewIds: string[], ws: ShellWorkspaces = shellWorkspaces,
+): Promise<Map<string, Map<string, Placement>>> {
+  const out = new Map<string, Map<string, Placement>>();
+  for (const shellId of await ws.shellIdsOf(userId)) {
+    out.set(shellId, placementsOf(await readWorkspaces(userId, shellId, ws).catch(() => null), viewIds));
+  }
+  return out;
+}
+
+/** `placeWindows` in every shell document of the user; true when any was written. */
+export async function placeWindowsInShells(
+  userId: string, restored: RestoredActivity[], dropped: string[], before: Map<string, Map<string, Placement>>,
+  ws: ShellWorkspaces = shellWorkspaces,
+): Promise<boolean> {
+  let wrote = false;
+  for (const shellId of await ws.shellIdsOf(userId)) {
+    if (await placeWindows(userId, shellId, restored, dropped, before.get(shellId) ?? new Map(), ws)) wrote = true;
+  }
+  return wrote;
 }
 
 /** Where each of `viewIds` sits in `state`: workspace, slot index, stack rect, fullscreen focus. */
@@ -232,12 +258,14 @@ function placementsOf(state: WsShape | null, viewIds: string[]): Map<string, Pla
  */
 async function placeWindows(
   userId: string,
+  shellId: string,
   restored: RestoredActivity[],
   dropped: string[],
   before: Map<string, Placement>,
+  ws: ShellWorkspaces,
 ): Promise<boolean> {
   if (!restored.length && !dropped.length) return false; // no window of this restart (a windowless app)
-  const state = await readWorkspaces(userId);
+  const state = await readWorkspaces(userId, shellId, ws);
   if (!state) return false;
   const ours = new Set([...dropped, ...restored.flatMap((r) => [r.from, r.to])]);
   const next: WsShape = structuredClone(state);
@@ -278,17 +306,7 @@ async function placeWindows(
   }
   if (JSON.stringify(next) === JSON.stringify(state)) return false;
 
-  const stored = await writeUserPref(defaultKv(), userId, 'workspaces', next);
   // Same events the KV route emits for a browser-side PUT.
-  OsEventBus.emit('kv:changed', { namespace: 'os', key: 'workspaces', value: stored.value, userId });
-  OsEventBus.emit('workspaces:changed', {
-    workspaces: next.workspaces.map((w) => ({
-      id: String(w.id ?? ''),
-      name: String((w as { name?: unknown }).name ?? ''),
-      layoutId: String((w as { layoutId?: unknown }).layoutId ?? 'tiling'),
-      memberCount: w.members.length,
-    })),
-    activeWorkspaceId: next.activeWorkspaceId,
-  });
+  await ws.write(userId, shellId, next);
   return true;
 }

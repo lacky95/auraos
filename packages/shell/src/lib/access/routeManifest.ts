@@ -431,6 +431,16 @@ const routes: RouteAccessManifest['routes'] = {
       'The signed-in owner\'s desktop tab. The login and setup pages need none (AuthLayout has no ClientSession), and the desktop renders only for the signed-in owner (D6), so no tab registers before login.')) },
   },
   '/api/os/clients/[sid]/[action]': { methods: { POST: rule(OWNER, 'client-session') } },
+  // D163: shell sessions are the signed-in user's own; target `session`, which no app reaches
+  // for the owner, and the handler refuses every principal but a login session (lib/shellSessionsApi.ts).
+  '/api/os/shells': {
+    methods: on(['GET', 'POST'], rule(OWNER, 'session', why(
+      'The signed-in owner\'s desktop lists and creates its own shell sessions (D163). The handler acts only on the verified user\'s records and refuses apps, API keys and the operator.'))),
+  },
+  '/api/os/shells/[id]': {
+    methods: on(['PATCH', 'DELETE'], rule(OWNER, 'session', why(
+      'The signed-in owner renames or deletes one of its own shell sessions (D163); another user\'s id is not found. Deleting stops nothing.'))),
+  },
 
   // Owner approvals (5.10). The group baseline is the owner's own desktop
   // (target `session`, which no app reaches for the owner). The handlers do

@@ -1,12 +1,15 @@
 import type { APIRoute } from 'astro';
 import {
-  OsEventBus, ThemeManager, appStorageNamespace, isUserPrefKey, legacyAppNamespace, userPrefsNamespace,
-  type ColorMode,
+  DEFAULT_SHELL_SESSION_ID, DEFAULT_WORKSPACE_STATE, OsEventBus, SHELL_SESSION_ERROR_CODES, ThemeManager,
+  appStorageNamespace, getAuthServices, isShellSessionId, isUserPrefKey, legacyAppNamespace, userPrefsNamespace,
+  type ColorMode, type ShellSessionStore,
 } from '@aura/core';
-import { isValidKey, isValidNamespace, type KvNamespace } from '@aura/kv-store';
-import { requestUserId } from '../../../lib/userContext.js';
+import { isValidKey, isValidNamespace, type KvNamespace, type KvValue } from '@aura/kv-store';
+import { requestUser } from '../../../lib/userContext.js';
 import { sharedKv } from '../../../lib/sharedKv.js';
 import { withEtag } from '../../../lib/etag.js';
+import { serializedKvWrite } from '../../../lib/kvWriteQueue.js';
+import { shellWorkspaces, type ShellWorkspaces } from '../../../lib/shellWorkspaces.js';
 
 /**
  * OS-wide key-value store proxy.
@@ -36,6 +39,18 @@ import { withEtag } from '../../../lib/etag.js';
  *   The event names the logical address (`os`, `app/<id>`) plus `userId` or
  *   `shared`, so every subscriber keeps its filter.
  *
+ * Shell sessions (D163). `os/workspaces?shell=<id>` is the workspaces
+ * document of the caller's shell session `<id>` (lib/shellWorkspaces.ts).
+ * Without `shell` (or `shell=default`) it is the default shell's, exactly as
+ * before, including the 404 text "No value at os:workspaces" the client's boot
+ * retry reads. Another shell:
+ *   • only a `user` principal names one (any other caller: 403);
+ *   • it must be the caller's (core shellSessions.get); unknown or another
+ *     user's: 404 `code: SHELL_SESSION_NOT_FOUND`;
+ *   • a missing document reads as the default state (`updatedAt: 0`).
+ * Each document has its own write queue and `updatedAt`. `shell` on any
+ * other key, and the stored sub-keys `os/workspaces/<x>`, are refused.
+ *
  * Who may read and write which key is the route access manifest's
  * (routeManifest.ts, `/api/kv/[...path]`), applied by the middleware:
  *   • `os.*`          read by the owner and any app; written by the owner, or
@@ -44,8 +59,27 @@ import { withEtag } from '../../../lib/etag.js';
  * An app is the verified caller (instance token or gateway claim), never a
  * Referer; that rule applies to app callers in every access mode.
  */
-export const ALL: APIRoute = async ({ params, request }) => {
-  const segments = (params['path'] ?? '').split('/').filter(Boolean);
+/** What the route reads from the system; tests hand in their own. */
+export interface KvRouteDeps {
+  kv: () => Pick<ReturnType<typeof sharedKv>, 'get' | 'set' | 'del'>;
+  /** The verified caller: its user and principal kind; null when the credential doesn't verify. */
+  caller: (request: Request) => Promise<{ userId: string; kind: string } | null>;
+  /** The kernel's shell sessions; null when the running core has none yet. */
+  shells: () => Pick<ShellSessionStore, 'get'> | null;
+  workspaces: ShellWorkspaces;
+}
+
+const defaultDeps: KvRouteDeps = {
+  kv: () => sharedKv(),
+  caller: (request) => requestUser(request),
+  shells: () => (getAuthServices() as { shellSessions?: ShellSessionStore }).shellSessions ?? null,
+  workspaces: shellWorkspaces,
+};
+
+export const ALL: APIRoute = ({ params, request }) => handleKv(params['path'] ?? '', request);
+
+export async function handleKv(path: string, request: Request, deps: KvRouteDeps = defaultDeps): Promise<Response> {
+  const segments = path.split('/').filter(Boolean);
   if (segments.length < 2) {
     return jsonError('Path must be `<namespace>/<key>` — e.g. `/api/kv/os/theme`', 400);
   }
@@ -76,9 +110,20 @@ export const ALL: APIRoute = async ({ params, request }) => {
   const namespace = ns as KvNamespace;
   const method = request.method.toUpperCase();
 
-  const kv = sharedKv();
+  // D163: a shell's document is addressed by `?shell=`, never by its stored
+  // sub-key (that path would otherwise fall through to an OS-wide `os` key).
+  const shellParam = new URL(request.url).searchParams.get('shell');
+  if (namespace === 'os' && key.startsWith('workspaces/')) {
+    return jsonError('A shell\'s workspaces are `os/workspaces?shell=<id>`', 400);
+  }
+  const workspacesDoc = namespace === 'os' && key === 'workspaces';
+  if (shellParam !== null && !workspacesDoc) return jsonError('`shell` applies to os/workspaces only', 400);
+
+  const kv = deps.kv();
 
   try {
+    if (workspacesDoc) return await workspacesRoute(request, method, shellParam ?? DEFAULT_SHELL_SESSION_ID, deps);
+
     // Where the caller's value lives (D46): `store` is read and written,
     // `fallback` only read. `namespace` stays the address the caller named.
     let store: KvNamespace = namespace;
@@ -86,7 +131,7 @@ export const ALL: APIRoute = async ({ params, request }) => {
     let scope: { userId?: string; shared?: true } = {};
     const perUserPref = namespace === 'os' && isUserPrefKey(key);
     if (perUserPref || namespace.startsWith('app/')) {
-      const userId = await requestUserId(request);
+      const userId = (await deps.caller(request))?.userId ?? null;
       if (userId === null) return jsonError('invalid or expired credential', 401);
       const shared = namespace !== 'os' && new URL(request.url).searchParams.get('shared') === '1';
       if (perUserPref) {
@@ -110,12 +155,10 @@ export const ALL: APIRoute = async ({ params, request }) => {
     }
 
     if (method === 'PUT' || method === 'POST') {
-      const body = await request.json().catch(() => null) as { value?: unknown; ifUpdatedAt?: unknown } | null;
-      if (!body || !('value' in body)) {
-        return jsonError('PUT body must be `{ "value": <json> }`', 400);
-      }
-      const ifUpdatedAt = typeof body.ifUpdatedAt === 'number' ? body.ifUpdatedAt : null;
-      const result = await serialized(`${store}:${key}`, async () => {
+      const body = await readPutBody(request);
+      if (body instanceof Response) return body;
+      const { value, ifUpdatedAt } = body;
+      const result = await serializedKvWrite(`${store}:${key}`, async () => {
         const previous = await read();
         // Optimistic concurrency (opt-in): the writer says which version its
         // edit is based on. A newer stored value means the writer's copy is
@@ -125,7 +168,7 @@ export const ALL: APIRoute = async ({ params, request }) => {
         if (ifUpdatedAt !== null && previous && previous.updatedAt !== ifUpdatedAt) {
           return { conflict: previous } as const;
         }
-        return { previous, stored: await kv.set(store, key, body.value) } as const;
+        return { previous, stored: await kv.set(store, key, value) } as const;
       });
       if ('conflict' in result) {
         return jsonResponse({ error: `Stale write to ${namespace}:${key}`, current: result.conflict }, 409);
@@ -137,16 +180,12 @@ export const ALL: APIRoute = async ({ params, request }) => {
         value: stored.value,
         ...scope,
       });
-      // Legacy event bridges: until every consumer migrates to subscribing
-      // on `kv:changed`, the well-known OS keys also re-emit the typed
-      // events from before the KV refactor (`theme:changed`, `mode:changed`,
-      // `workspaces:changed`). Cheap, scoped to two keys, and the prior
-      // SSE subscribers Just Keep Working.
+      // Legacy event bridge: until every consumer migrates to subscribing on
+      // `kv:changed`, the theme key also re-emits the typed events from before
+      // the KV refactor (`theme:changed`, `mode:changed`). `os/workspaces`
+      // re-emits `workspaces:changed` through lib/shellWorkspaces.ts.
       if (namespace === 'os' && key === 'theme') {
         emitThemeOrModeChanged(stored.value, previous?.value);
-      }
-      if (namespace === 'os' && key === 'workspaces') {
-        emitWorkspacesChanged(stored.value, previous?.value);
       }
       return jsonResponse(stored);
     }
@@ -164,23 +203,81 @@ export const ALL: APIRoute = async ({ params, request }) => {
   } catch (err) {
     return jsonError(`KV error: ${(err as Error).message}`, 500);
   }
-};
+}
+
+async function readPutBody(request: Request): Promise<{ value: unknown; ifUpdatedAt: number | null } | Response> {
+  const body = await request.json().catch(() => null) as { value?: unknown; ifUpdatedAt?: unknown } | null;
+  if (!body || !('value' in body)) {
+    return jsonError('PUT body must be `{ "value": <json> }`', 400);
+  }
+  return { value: body.value, ifUpdatedAt: typeof body.ifUpdatedAt === 'number' ? body.ifUpdatedAt : null };
+}
+
+const shellNotFound = () => jsonResponse({ error: 'Unknown shell session', code: SHELL_SESSION_ERROR_CODES.notFound }, 404);
 
 /**
- * Run PUTs to one key one after another, so the `ifUpdatedAt` check and the
- * write can't interleave with another request's. On globalThis: a rebuilt
- * module (shell-watch) must share the queue with the old one.
+ * `os/workspaces`: one shell's workspaces document of the caller's user
+ * (D163). The default shell keeps today's behaviour: read with the `os`
+ * fallback, the same 404 text, the same events (now also naming the user
+ * and the shell).
  */
-const g = globalThis as { __auraKvPutQueue?: Map<string, Promise<unknown>> };
-const putQueue = (g.__auraKvPutQueue ??= new Map());
+async function workspacesRoute(request: Request, method: string, shellId: string, deps: KvRouteDeps): Promise<Response> {
+  const isDefault = shellId === DEFAULT_SHELL_SESSION_ID;
+  const caller = await deps.caller(request);
+  if (caller === null) return jsonError('invalid or expired credential', 401);
+  const userId = caller.userId;
+  if (!isDefault) {
+    // A login session names a shell; an app or a key acts on the default shell only.
+    if (caller.kind !== 'user') return jsonError('Only a signed-in user names a shell session', 403);
+    if (!isShellSessionId(shellId)) return shellNotFound();
+  }
+  const exists = async () => isDefault || !!(await deps.shells()?.get(userId, shellId));
+  if (!(await exists())) return shellNotFound();
+  const ws = deps.workspaces;
 
-function serialized<T>(id: string, fn: () => Promise<T>): Promise<T> {
-  const prev = putQueue.get(id) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  const tail = run.catch(() => undefined);
-  putQueue.set(id, tail);
-  void tail.then(() => { if (putQueue.get(id) === tail) putQueue.delete(id); });
-  return run;
+  if (method === 'GET' || method === 'HEAD') {
+    const entry = await ws.read(userId, shellId);
+    if (entry === null) {
+      if (isDefault) return jsonError('No value at os:workspaces', 404);
+      // A shell whose document is missing starts like a fresh desktop.
+      const seed: KvValue = { value: DEFAULT_WORKSPACE_STATE, updatedAt: 0 };
+      return withEtag(request, JSON.stringify(seed), 'application/json');
+    }
+    return withEtag(request, JSON.stringify(entry), 'application/json');
+  }
+
+  if (method === 'PUT' || method === 'POST') {
+    const body = await readPutBody(request);
+    if (body instanceof Response) return body;
+    const { value, ifUpdatedAt } = body;
+    const result = await ws.serialized(userId, shellId, async () => {
+      // Deleted while this write waited: never recreate its document.
+      if (!(await exists())) return { gone: true } as const;
+      const previous = await ws.read(userId, shellId);
+      // Optimistic concurrency, per document (see the general PUT above).
+      if (ifUpdatedAt !== null && previous && previous.updatedAt !== ifUpdatedAt) {
+        return { conflict: previous } as const;
+      }
+      return { stored: await ws.write(userId, shellId, value, { previous: previous?.value }) } as const;
+    });
+    if ('gone' in result) return shellNotFound();
+    if ('conflict' in result) {
+      return jsonResponse({ error: 'Stale write to os:workspaces', current: result.conflict }, 409);
+    }
+    return jsonResponse(result.stored);
+  }
+
+  if (method === 'DELETE') {
+    if (!isDefault) return jsonResponse({ removed: await ws.serialized(userId, shellId, () => ws.remove(userId, shellId)) });
+    // The caller's own value only: an old shared value stays for the fallback (F0).
+    const removed = await deps.kv().del(userPrefsNamespace(userId), 'workspaces');
+    if (removed) {
+      OsEventBus.emit('kv:changed', { namespace: 'os', key: 'workspaces', value: null, userId, shellSessionId: shellId });
+    }
+    return jsonResponse({ removed });
+  }
+
+  return jsonError(`Method ${method} not supported`, 405);
 }
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -199,11 +296,6 @@ interface ThemeKvShape {
   themeIdLight?: string;
   colorMode?:    string;
 }
-interface WorkspaceKvShape {
-  workspaces?:        Array<{ id: string; name: string; layoutId: string; memberCount?: number; members?: unknown[] }>;
-  activeWorkspaceId?: string;
-}
-
 const KNOWN_MODES: readonly ColorMode[] = ['light', 'dark', 'auto'];
 
 function emitThemeOrModeChanged(next: unknown, prev: unknown): void {
@@ -239,25 +331,5 @@ function emitThemeOrModeChanged(next: unknown, prev: unknown): void {
       activeTone:   active.tone,
       framework:    { id: active.framework.id, version: active.framework.version },
     });
-  }
-}
-
-function emitWorkspacesChanged(next: unknown, prev: unknown): void {
-  if (!next || typeof next !== 'object') return;
-  const n = next as WorkspaceKvShape;
-  if (!Array.isArray(n.workspaces) || typeof n.activeWorkspaceId !== 'string') return;
-  const summaries = n.workspaces.map((w) => ({
-    id:          String(w.id ?? ''),
-    name:        String(w.name ?? ''),
-    layoutId:    String(w.layoutId ?? 'tiling'),
-    memberCount: Array.isArray(w.members) ? w.members.length : 0,
-  }));
-  const prevActive = (prev && typeof prev === 'object' ? (prev as WorkspaceKvShape).activeWorkspaceId : undefined);
-  OsEventBus.emit('workspaces:changed', {
-    workspaces:        summaries,
-    activeWorkspaceId: n.activeWorkspaceId,
-  });
-  if (prevActive !== undefined && prevActive !== n.activeWorkspaceId) {
-    OsEventBus.emit('workspace:activated', { workspaceId: n.activeWorkspaceId });
   }
 }

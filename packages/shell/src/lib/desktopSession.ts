@@ -44,6 +44,10 @@
  *     owner's). The restore reopens every enabled user's desktop with that
  *     user as the owner of what it starts. With only the owner, this is the
  *     one desktop it always was.
+ *   • Per shell session (D163): a user's workspaces are one document per
+ *     shell session (lib/shellWorkspaces.ts). The restore remap and the
+ *     member sweep cover every document of every user; the snapshot stays
+ *     per user (execution, not layout) and counts a view on any shell.
  *
  * Settings: `os/restoreSession` (false = off; default on). A planned restart
  * "without restoring activities" sets the one-shot `os/sessionRestoreSkip`.
@@ -55,6 +59,7 @@ import type { AppActivity, FlightState } from '@aura/core';
 import { defaultKv } from '@aura/kv-store';
 import { localOwnerId } from './userContext.js';
 import { allMembers, overdueDeadMembers, remapWorkspaceIds, type RemapState } from './workspaceRemap.js';
+import { shellWorkspaces, type ShellWorkspaces } from './shellWorkspaces.js';
 
 export interface SessionActivity {
   activityId:       string;
@@ -143,8 +148,8 @@ export async function buildSnapshot(reason: DesktopSnapshot['reason'], userId: s
   const mgr = core.getAppManager();
   const members = new Set<string>();
   try {
-    const ws = await readWorkspaces(userId);
-    if (ws?.workspaces) for (const m of allMembers(ws)) members.add(m);
+    // D163: a view on any of the user's shells is a view.
+    for (const doc of await shellDocs(userId)) for (const m of allMembers(doc.state)) members.add(m);
   } catch { /* no workspaces: instance views unknown */ }
 
   const activities: SessionActivity[] = mgr.getAllActivities()
@@ -466,21 +471,29 @@ export async function reopenActivities(
   }
 }
 
-/** Rename restored ids in one user's workspaces; drop members that are not live. */
-async function remapWorkspaces(mgr: Mgr, idMap: Record<string, string>, userId: string): Promise<number> {
-  const state = await readWorkspaces(userId);
-  if (!state?.workspaces) return 0;
-  const live = liveViewIds(mgr);
-  const renamed = remapWorkspaceIds(state, idMap).state;
-  const dead = allMembers(renamed).filter((m) => !live.has(m));
-  const { state: next, changed } = remapWorkspaceIds(renamed, {}, dead);
-  if (!changed && JSON.stringify(renamed) === JSON.stringify(state)) return 0;
-  await writeWorkspaces(userId, next);
-  return dead.length;
+/**
+ * Rename restored ids in every workspaces document of one user (D163: one per
+ * shell session); drop members that are not live. How many were dropped.
+ */
+export async function remapWorkspaces(
+  mgr: Pick<Mgr, 'getAllActivities' | 'getAllInstances' | 'getManifest'>, idMap: Record<string, string>, userId: string,
+  ws: ShellWorkspaces = shellWorkspaces,
+): Promise<number> {
+  let pruned = 0;
+  for (const { shellId, state } of await shellDocs(userId, ws)) {
+    const live = liveViewIds(mgr);
+    const renamed = remapWorkspaceIds(state, idMap).state;
+    const dead = allMembers(renamed).filter((m) => !live.has(m));
+    const { state: next, changed } = remapWorkspaceIds(renamed, {}, dead);
+    if (!changed && JSON.stringify(renamed) === JSON.stringify(state)) continue;
+    await ws.write(userId, shellId, next);
+    pruned += dead.length;
+  }
+  return pruned;
 }
 
 /** Ids a workspace member can name right now: open activities, and single-activity instances. */
-function liveViewIds(mgr: Mgr): Set<string> {
+function liveViewIds(mgr: Pick<Mgr, 'getAllActivities' | 'getAllInstances' | 'getManifest'>): Set<string> {
   const live = new Set<string>(mgr.getAllActivities().map((a) => a.activityId));
   for (const inst of mgr.getAllInstances()) {
     const m = mgr.getManifest(inst.appId);
@@ -491,24 +504,20 @@ function liveViewIds(mgr: Mgr): Set<string> {
   return live;
 }
 
-/** One user's workspaces (D46, C8): their own, else the shared ones from before the move. */
-function readWorkspaces(userId: string): Promise<RemapState | null> {
-  return withKv((kv) => core.readUserPrefValue<RemapState>(kv, userId, 'workspaces'));
+/** One shell's workspaces of a user (D46, C8, D163); the default shell's falls back to the shared ones from before the move. */
+async function readWorkspaces(userId: string, shellId: string, ws: ShellWorkspaces): Promise<RemapState | null> {
+  const state = (await ws.read<RemapState>(userId, shellId))?.value;
+  return state && Array.isArray(state.workspaces) ? state : null;
 }
 
-/** Store one user's workspace document and tell the browsers (same events as a KV PUT). */
-async function writeWorkspaces(userId: string, next: RemapState): Promise<void> {
-  const stored = await withKv((kv) => core.writeUserPref(kv, userId, 'workspaces', next));
-  core.OsEventBus.emit('kv:changed', { namespace: 'os', key: 'workspaces', value: stored.value, userId });
-  core.OsEventBus.emit('workspaces:changed', {
-    workspaces: next.workspaces.map((w) => ({
-      id: String(w.id ?? ''),
-      name: String((w as { name?: unknown }).name ?? ''),
-      layoutId: String((w as { layoutId?: unknown }).layoutId ?? 'tiling'),
-      memberCount: w.members.length,
-    })),
-    activeWorkspaceId: next.activeWorkspaceId,
-  });
+/** Every workspaces document of a user that exists, one per shell session (D163). */
+async function shellDocs(userId: string, ws: ShellWorkspaces = shellWorkspaces): Promise<Array<{ shellId: string; state: RemapState }>> {
+  const out: Array<{ shellId: string; state: RemapState }> = [];
+  for (const shellId of await ws.shellIdsOf(userId)) {
+    const state = await readWorkspaces(userId, shellId, ws);
+    if (state) out.push({ shellId, state });
+  }
+  return out;
 }
 
 // ─── Member sweep ──────────────────────────────────────────────────────────
@@ -564,8 +573,9 @@ async function runSweep(sweep: MemberSweep): Promise<void> {
   sweep.running = true;
   try {
     const mgr = core.getAppManager();
-    // C8: every user's workspaces (ids are unique across users, so one dead-since map serves all).
-    for (const userId of snapshotUsers(mgr)) await sweepUser(sweep, mgr, userId);
+    const { waiting } = await sweepWorkspaces(mgr, snapshotUsers(mgr), sweep.deadSince, Date.now());
+    // Dead but still in grace: look again right after it ends.
+    if (waiting) scheduleSweep(sweep, DEAD_GRACE_MS + 1_000);
   } catch (err) {
     console.warn(`[desktop-session] member sweep failed: ${(err as Error).message}`);
   } finally {
@@ -573,23 +583,37 @@ async function runSweep(sweep: MemberSweep): Promise<void> {
   }
 }
 
-async function sweepUser(sweep: MemberSweep, mgr: Mgr, userId: string): Promise<void> {
-  const state = await readWorkspaces(userId);
-  if (!state?.workspaces) return;
-  const overdue = overdueDeadMembers(allMembers(state), liveViewIds(mgr), sweep.deadSince, Date.now(), DEAD_GRACE_MS);
-  // Dead but still in grace: look again right after it ends.
-  if (sweep.deadSince.size > overdue.length) scheduleSweep(sweep, DEAD_GRACE_MS + 1_000);
-  if (!overdue.length) return;
-  // Re-read: a browser may have written meanwhile. Only ids still dead go.
-  const current = await readWorkspaces(userId);
-  if (!current?.workspaces) return;
-  const live = liveViewIds(mgr);
-  const gone = overdue.filter((id) => !live.has(id));
-  const { state: next, changed } = remapWorkspaceIds(current, {}, gone);
-  if (!changed) return;
-  await writeWorkspaces(userId, next);
-  for (const id of gone) sweep.deadSince.delete(id);
-  console.log(`[desktop-session] pruned ${gone.length} stale workspace member(s): ${gone.join(', ')}`);
+/**
+ * One sweep over every workspaces document of `users` (C8; D163: every shell
+ * of each). Members are judged once over all documents (ids are unique across
+ * users and shells, so one dead-since map serves all); an overdue one is
+ * pruned from each document that holds it. `waiting`: some are dead but still
+ * in grace.
+ */
+export async function sweepWorkspaces(
+  mgr: Pick<Mgr, 'getAllActivities' | 'getAllInstances' | 'getManifest'>, users: string[], deadSince: Map<string, number>, now: number,
+  ws: ShellWorkspaces = shellWorkspaces,
+): Promise<{ pruned: string[]; waiting: boolean }> {
+  const docs: Array<{ userId: string; shellId: string; state: RemapState }> = [];
+  for (const userId of users) for (const d of await shellDocs(userId, ws)) docs.push({ userId, ...d });
+  const overdue = overdueDeadMembers(docs.flatMap((d) => allMembers(d.state)), liveViewIds(mgr), deadSince, now, DEAD_GRACE_MS);
+  const waiting = deadSince.size > overdue.length;
+  if (!overdue.length) return { pruned: [], waiting };
+  const pruned = new Set<string>();
+  for (const { userId, shellId } of docs) {
+    // Re-read: a browser may have written meanwhile. Only ids still dead go.
+    const current = await readWorkspaces(userId, shellId, ws);
+    if (!current) continue;
+    const live = liveViewIds(mgr);
+    const gone = overdue.filter((id) => !live.has(id));
+    const { state: next, changed } = remapWorkspaceIds(current, {}, gone);
+    if (!changed) continue;
+    await ws.write(userId, shellId, next);
+    for (const id of gone) if (allMembers(current).includes(id)) pruned.add(id);
+  }
+  for (const id of overdue) if (!liveViewIds(mgr).has(id)) deadSince.delete(id);
+  if (pruned.size) console.log(`[desktop-session] pruned ${pruned.size} stale workspace member(s): ${[...pruned].join(', ')}`);
+  return { pruned: [...pruned], waiting };
 }
 
 // A rebuilt module (prod shell-watch swaps builds in-process) takes the sweep

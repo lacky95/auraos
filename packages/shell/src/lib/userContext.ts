@@ -41,10 +41,19 @@ export function actingUserId(p: CallerPrincipal, mgr?: Pick<AppManager, 'getInst
 
 /** The user `request` acts for. An unverifiable credential acts for nobody's data: null. */
 export async function requestUserId(request: Request): Promise<string | null> {
+  return (await requestUser(request))?.userId ?? null;
+}
+
+/**
+ * The user `request` acts for and the kind of its principal (D163: only a
+ * `user` principal, a login session, names a shell session other than the
+ * default one). Null for an unverifiable credential.
+ */
+export async function requestUser(request: Request): Promise<{ userId: string; kind: CallerPrincipal['kind'] } | null> {
   const { authenticate } = await import('./auth.js');
   const p = await authenticate(request);
   if (p instanceof Response) return null;
   let mgr: Pick<AppManager, 'getInstance'> | null = null;
   try { mgr = core.getAppManager(); } catch { mgr = null; }
-  return actingUserId(p, mgr);
+  return { userId: actingUserId(p, mgr), kind: p.kind };
 }
