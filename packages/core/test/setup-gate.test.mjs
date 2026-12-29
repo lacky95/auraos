@@ -117,6 +117,32 @@ test('a single-instance app is started while its setup hooks run: the gate\'s 40
   assert.deepEqual(engine.calls, [], 'a simple app never reaches the engine');
 });
 
+// The runtime setting changed since the instance started: a refused second start must not record the new runtime,
+// or its stop asks a runner that doesn't have it, and both the process and the record stay.
+for (const [what, manifest] of [['a simple app still coming up', {}], ['a leftover instance of a set-up app, the gate ok', SETUP]]) {
+  test(`a refused start leaves the recorded runtime alone, and stop still ends the instance: ${what}`, async (t) => {
+    const ID = 'io.single.app';
+    const w = await gateWorld({ [ID]: { ...manifest, instanceMode: 'single', warmPool: 0 } }, fakeEngine(() => ({ ok: true, effective: null })));
+    const eng = w.mgr.lifecycle;
+    const module = eng.runtimes.require('container');
+    t.mock.method(eng, 'resolveRuntime', async () => ({ runtime: 'container', source: 'default', settings: {}, module }));
+    let alive = true;
+    const kills = [];
+    for (const id of ['container', 'proot']) {
+      const { runner } = eng.runtimes.require(id);
+      t.mock.method(runner, 'isRunning', () => id === 'proot' && alive);
+      t.mock.method(runner, 'kill', async () => { kills.push(id); if (id === 'proot') alive = false; });
+    }
+    eng.instances.set(ID, { instanceId: ID, appId: ID, sandbox: 'proot', runtimeSource: 'user', runtimeSettingsRev: 'r1', state: 'created', pid: 1, port: 4013, startedAt: new Date(), lastTransitionAt: new Date(0), inPool: false });
+    eng.fsm.set(ID, 'created');
+    await assert.rejects(w.mgr.start(ID), /Invalid lifecycle transition: created → creating/);
+    const { sandbox, runtimeSource, runtimeSettingsRev } = eng.instances.get(ID);
+    assert.deepEqual([sandbox, runtimeSource, runtimeSettingsRev], ['proot', 'user', 'r1']);
+    await eng.stop(ID);
+    assert.deepEqual([alive, [...new Set(kills)], eng.instances.has(ID)], [false, ['proot'], false]);
+  });
+}
+
 test('a maintenance instance that can\'t be stopped is logged, after a setup and after an update; the outcome stays', async (t) => {
   const { runSetupHooks } = await import('../dist/setup/hooks.js');
   const { runInstanceUpdate } = await import('../dist/app-manager/instanceUpdate.js');

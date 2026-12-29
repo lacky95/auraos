@@ -2084,8 +2084,9 @@ export class LifecycleEngine {
       this.transition(instanceId, appId, 'error', null, err instanceof Error ? err.message : String(err));
       throw err;
     }
-    this.upsertInstance(instanceId, appId, { sandbox: runtime.runtime, runtimeSource: runtime.source, runtimeSettingsRev: runtimeSettingsRevision(runtime.settings) });
+    // The transition first: a refused start must not touch the runtime recorded for the instance that is there (its stop needs it).
     this.transition(instanceId, appId, 'creating', null);
+    this.upsertInstance(instanceId, appId, { sandbox: runtime.runtime, runtimeSource: runtime.source, runtimeSettingsRev: runtimeSettingsRevision(runtime.settings) });
     // Honor manifest.serverPort when present (currently used by
     // com.aura.registry to pin :4090 so RegistryConfig URLs stay stable).
     const port = await this.ports.allocate(instanceId, manifest.serverPort);
