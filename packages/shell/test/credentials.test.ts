@@ -466,3 +466,28 @@ test('the user.confirm route still refuses credential approvals (they come from 
   const r = await read(await createApproval(ctx('POST', '/api/approvals', { action: 'credential.store', payload: { name: 'X', for: 'com.example.notes' } }), deps()));
   assert.equal(r.body.error, 'use-the-action-route');
 });
+
+test('setup secrets of two apps with the same last id part: a read grant of one never reaches the other\'s value', async () => {
+  // The names are the setup engine's (core `askSecretName`); the first app already holds its approved read grant.
+  const app = (appId: string): Principal => ({ ...NOTES, appId, instanceId: `${appId}-1` } as Principal);
+  const evil = app('org.evil.mailer');
+  const good = app('com.good.mailer');
+  const keep = async (as: Principal, value: string): Promise<string> => {
+    const appId = (as as { appId: string }).appId;
+    const name = core.askSecretName(appId, 'password');
+    await storeApprovedCredential(deps(), 'default', { name, for: appId }, value, { id: 'apr_x', requester: core.approvalRequester(as) } as never);
+    return (await vault.handleOf('default', name, appId))!;
+  };
+  const evilHandle = await keep(evil, 'evil-own');
+  const pending = await readValue(evilHandle, evil);
+  assert.equal(pending.status, 202);
+  const id = pending.body.approvalId as string;
+  assert.equal((await ownerDecides(id, 'approve', { password: PASSWORD })).status, 200);
+  assert.equal((await readValue(evilHandle, evil, { 'x-aura-approval': id })).body.value, 'evil-own');
+
+  const goodHandle = await keep(good, SECRET);
+  const again = await readValue(evilHandle, evil);
+  assert.deepEqual([again.status, again.body.value], [200, 'evil-own'], 'its own value, not the one typed for the other app');
+  assert.equal((await readValue(goodHandle, evil)).status, 404);
+  assert.equal((await readValue(goodHandle, good)).status, 202, 'the other app needs its own approval');
+});

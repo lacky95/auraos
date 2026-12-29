@@ -64,7 +64,7 @@ import {
   type SetupErrorBody, type SetupErrorCode, type SetupOutcome, type SetupPlan, type SetupPlanStep, type SetupProposal,
   type SetupReason, type SetupStateView, type SetupValuesView, type SetupStep,
 } from './contracts.js';
-import { approvable, askSecretDisplay, askSecretName, missingAuthorizations, setupApplyDisplay, setupApplyPayload, setupRequesterLabel } from './approval.js';
+import { approvable, askSecretDisplay, askSecretName, missingAuthorizations, setupApplyDisplay, setupApplyPayload, setupRequesterLabel, sharedAskSecretName } from './approval.js';
 import { needsHooks, runSetupHooks, SetupHookError } from './hooks.js';
 import type { ApprovedRequests, SetupAppManifest, SetupEngine, SetupEngineDeps, SetupGateDecision } from './ports.js';
 import { effectiveManifestView } from './merge.js';
@@ -352,15 +352,23 @@ export class SetupService implements SetupEngine {
     return { desired, userDesired: keepUser ? userDesired : null };
   }
 
-  /** A `source: ask` secret the owner stored through the shell's dialog: bound by its vault name (D56). */
-  private async bindAsked(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null): Promise<void> {
+  /**
+   * A `source: ask` secret the owner stored through the shell's dialog: bound by its vault name (D56). A field keeps
+   * the handle it has, with one exception: a handle to the old name apps could share gives way once the owner has
+   * entered the secret again (kept under the field's own name), unless this change itself names the handle (`named`).
+   */
+  private async bindAsked(ctx: Ctx, desired: DesiredConfig, userDesired: DesiredConfig | null, named: Readonly<Record<string, string>> = {}): Promise<void> {
     for (const [name, d] of Object.entries(fieldDecls(ctx.m))) {
       if (!d.secret || d.source !== 'ask') continue;
       const target = d.scope === 'user' ? userDesired : desired;
-      if (!target || target.secrets[name]) continue;
-      let handle: string | null = null;
-      try { handle = await this.deps.vault.handleOf(ctx.userId, askSecretName(ctx.appId, name), ctx.appId); } catch { handle = null; }
-      if (handle) target.secrets[name] = handle;
+      const held = target?.secrets[name];
+      if (!target || (held && Object.prototype.hasOwnProperty.call(named, name))) continue;
+      try {
+        const handle = await this.deps.vault.handleOf(ctx.userId, askSecretName(ctx.appId, name), ctx.appId);
+        if (!handle || handle === held) continue;
+        if (held && (await this.deps.vault.resolve(ctx.userId, held))?.name !== sharedAskSecretName(ctx.appId, name)) continue;
+        target.secrets[name] = handle;
+      } catch { /* the vault cannot be read: the field stays as it is */ }
     }
   }
 
@@ -452,7 +460,7 @@ export class SetupService implements SetupEngine {
       };
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
-    await this.bindAsked(ctx, desired, userDesired);
+    await this.bindAsked(ctx, desired, userDesired, proposal.secrets);
     const ports = await this.deps.resolverPorts({ appId, installationId: ctx.installationId, userId: ctx.userId, manifest: ctx.m, approved: NONE });
     const pctx = { appId, installationId: ctx.installationId, userId: ctx.userId, desired, userDesired };
     // D16: the default an interactive client pre-selects (a read; a change never picks it).
@@ -570,7 +578,7 @@ export class SetupService implements SetupEngine {
     // D16 (owner, 2026-12-06): a change never picks a profile for the caller, interactive or not. Refused
     // before anything is written: no record, no state change, no approval, no grant.
     if ((ctx.m.profiles ?? []).length && desired.profile === null) return this.refused(ctx, await this.profileChoiceRequired(ctx, desired, userDesired));
-    await this.bindAsked(ctx, desired, userDesired);
+    await this.bindAsked(ctx, desired, userDesired, explicit ? { ...desired.secrets, ...userDesired?.secrets } : proposal.secrets);
     // 1. Resolve without writing: a refused proposal changes nothing.
     const dry = await this.resolveCurrent(ctx, desired, userDesired);
     const hard = this.hardBlockers(ctx, dry);
@@ -1252,7 +1260,7 @@ export class SetupService implements SetupEngine {
       };
     }
     const { desired, userDesired } = this.proposed(ctx, proposal, 'kernel');
-    await this.bindAsked(ctx, desired, userDesired);
+    await this.bindAsked(ctx, desired, userDesired, proposal.secrets);
     // D16: like the change it previews, no profile is picked here (without one, `blocking` says profile-required).
     const to = await this.resolveCurrent(ctx, desired, userDesired);
     const from = ctx.desired.value ? await this.resolveCurrent(ctx, ctx.desired.value, ctx.userDesired.value) : null;

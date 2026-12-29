@@ -20,6 +20,7 @@
  * No secret, value or handle ever enters a payload, a display or an audit
  * entry: only names, digests and privilege names.
  */
+import { createHash } from 'node:crypto';
 import { isHighRiskPermission, isHighRiskTool } from '../auth/privileged.js';
 import type { ApprovalDisplay, ApprovalRequester, ApprovalRisk } from '../approvals/types.js';
 import type { Resolution, SetupApplyPayload, SetupErrorBody } from './contracts.js';
@@ -178,11 +179,28 @@ export function setupApplyDisplay(payload: SetupApplyPayload, appName: string, r
   };
 }
 
-/** The vault name of a `source: ask` secret field (a plain credential name; never `AURA_SETUP_…`, the generated ones'). */
+const upperSnake = (s: string): string => s.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
+
+/** `SETUP_<last part of the app id>_<FIELD>`: readable, not unique. */
+const askSecretPrefix = (appId: string, field: string): string =>
+  `SETUP_${upperSnake(appId.split('.').pop() ?? 'APP')}_${upperSnake(field.replace(/([a-z0-9])([A-Z])/g, '$1_$2'))}`;
+
+/**
+ * The vault name of a `source: ask` secret field (a plain credential name; never `AURA_SETUP_…`, the generated ones').
+ * A read grant is held per vault name, so the name is one app's and one field's alone: a digest over the full app id
+ * and the field (neither can hold a NUL) follows the readable part, which is cut to the vault's 64 characters.
+ */
 export function askSecretName(appId: string, field: string): string {
-  const f = field.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
-  const a = (appId.split('.').pop() ?? 'APP').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
-  return `SETUP_${a}_${f}`.slice(0, 64).replace(/_+$/, '');
+  const digest = createHash('sha256').update(`${appId}\0${field}`).digest('hex').slice(0, 24).toUpperCase();
+  return `${askSecretPrefix(appId, field).slice(0, 39).replace(/_+$/, '')}_${digest}`;
+}
+
+/**
+ * The name before it carried the digest, which apps could share. Only to recognize the handle an existing setup already
+ * holds (service.ts `bindAsked`): nothing is stored, looked up or bound under it.
+ */
+export function sharedAskSecretName(appId: string, field: string): string {
+  return askSecretPrefix(appId, field).slice(0, 64).replace(/_+$/, '');
 }
 
 /** The `credential.store` display (the wording of the shell's `credentialDisplay`). */

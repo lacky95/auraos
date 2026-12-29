@@ -824,6 +824,81 @@ test('askSecret: a credential.store request for the app, never a value; only a s
   assert.ok(handles.every((x) => /^cred_/.test(x.handle)) && handles.length === 1, 'generated secrets are not offered');
 });
 
+const asking = (id = 'com.example.mailer') => mailer({ fields: {
+  password: { type: 'secret', title: 'SMTP password', required: true, secret: { source: 'ask' } },
+} }, { id });
+/** The name before it carried a digest: the last part of the app id and the field. */
+const OLD_NAME = 'SETUP_MAILER_PASSWORD';
+
+test('askSecret: apps with the same last id part, and fields that read the same, never share a vault name', async () => {
+  const pairs = [
+    ['com.good.mailer', 'password'], ['org.evil.mailer', 'password'], ['mailer', 'password'],
+    ['com.x.a', 'b_c'], ['com.x.a_b', 'c'], ['com.x.a-b', 'c'], ['com.x.a', 'bC'], ['com.x.a', 'BC'], ['com.x.a', 'bc'],
+    ['com.x.a', `p${'x'.repeat(62)}1`], ['com.x.a', `p${'x'.repeat(62)}2`],
+  ];
+  const names = pairs.map(([a, f]) => askSecretName(a, f));
+  assert.equal(new Set(names).size, pairs.length);
+  for (const n of names) assert.ok(core.isCredentialName(n) && !n.startsWith(core.SETUP_SECRET_PREFIX), n);
+  assert.match(askSecretName('com.good.mailer', 'password'), /^SETUP_MAILER_PASSWORD_[0-9A-F]{24}$/, 'still readable');
+
+  // One vault: what the owner types for one app is never bound to, or stored over the entry of, the other.
+  const evil = await world(asking('org.evil.mailer'));
+  const good = await world(asking('com.good.mailer'));
+  const evilAsk = (await approvals.get((await evil.svc.askSecret(evil.appId, 'password', OWNER)).approvalId)).payload;
+  const goodAsk = (await approvals.get((await good.svc.askSecret(good.appId, 'password', OWNER)).approvalId)).payload;
+  await evil.vault.store('default', evilAsk.name, 'one', { consumer: evilAsk.for });
+  await evil.vault.store('default', goodAsk.name, 'two', { consumer: goodAsk.for });
+  assert.equal(await evil.vault.reveal('default', evilAsk.name, evil.appId), 'one');
+  assert.equal(await evil.vault.reveal('default', goodAsk.name, good.appId), 'two');
+  assert.equal(await evil.vault.handleOf('default', goodAsk.name, evil.appId), null);
+});
+
+test('askSecret: the approval names the app by its full id, the secret and the field', async () => {
+  for (const id of ['com.good.mailer', 'org.evil.mailer']) {
+    const w = await world(asking(id));
+    const { display, payload } = await approvals.get((await w.svc.askSecret(id, 'password', OWNER)).approvalId);
+    assert.deepEqual(payload, { name: askSecretName(id, 'password'), for: id });
+    assert.equal(display.title, `Enter the secret ${askSecretName(id, 'password')}`);
+    assert.ok(display.details[0].startsWith('Used by: ') && display.details[0].includes(id), display.details[0]);
+    assert.ok(display.details[1].includes(askSecretName(id, 'password')));
+    assert.equal(display.reason, 'Setup field: SMTP password');
+  }
+});
+
+test('a value under the old shared name: an existing setup keeps its handle; a new one is asked, never bound to it', async () => {
+  // Set up before the change: the record holds the handle.
+  const w = await world(asking());
+  const { handle: old } = await w.vault.store('default', OLD_NAME, 'before', { consumer: w.appId });
+  assert.equal((await w.svc.apply(w.appId, { secrets: { password: old } }, OWNER)).status, 'ready');
+  assert.equal((await w.gate()).ok, true);
+  assert.equal((await w.svc.apply(w.appId, {}, OWNER)).status, 'unchanged');
+  assert.equal((await w.record()).secrets.password, old);
+
+  // Typed but not applied before the change: asked again, and the old entry stays on offer as a stored secret.
+  const fresh = await world(asking('com.good.mailer'));
+  const { handle } = await fresh.vault.store('default', OLD_NAME, 'before', { consumer: fresh.appId });
+  assert.notEqual((await fresh.svc.apply(fresh.appId, {}, OWNER)).status, 'ready');
+  assert.equal((await fresh.record())?.secrets.password, undefined);
+  assert.deepEqual(await fresh.svc.secretHandles(fresh.appId, OWNER), [{ handle, label: OLD_NAME }]);
+});
+
+test('a secret entered again replaces a handle to the old shared name, and no other handle', async () => {
+  const w = await world(asking());
+  const { handle: old } = await w.vault.store('default', OLD_NAME, 'before', { consumer: w.appId });
+  assert.equal((await w.svc.apply(w.appId, { secrets: { password: old } }, OWNER)).status, 'ready');
+  const { handle: again } = await w.vault.store('default', askSecretName(w.appId, 'password'), 'after', { consumer: w.appId });
+  // Named in the change itself: the owner's pick counts.
+  assert.equal((await w.svc.apply(w.appId, { secrets: { password: old } }, OWNER)).status, 'unchanged');
+  assert.equal((await w.svc.apply(w.appId, {}, OWNER)).status, 'ready');
+  assert.equal((await w.record()).secrets.password, again);
+  assert.equal(await w.vault.reveal('default', OLD_NAME, w.appId), 'before', 'the old entry is left alone');
+  // A stored secret the owner picked is not replaced.
+  const { handle: picked } = await w.vault.store('default', 'SMTP_PASSWORD', 'picked', { consumer: w.appId });
+  assert.equal((await w.svc.apply(w.appId, { secrets: { password: picked } }, OWNER)).status, 'ready');
+  assert.equal((await w.svc.apply(w.appId, {}, OWNER)).status, 'unchanged');
+  assert.equal((await w.record()).secrets.password, picked);
+});
+
 test('approval wording: one item per added privilege, high-risk first', () => {
   const items = setupApprovalItems({ adds: { permissions: ['apps.mount', 'plain'], tools: ['docker'], context: ['K'], homePrivate: true, homePrivateSidecars: ['terminal'] } });
   assert.deepEqual(items.filter((i) => i.highRisk).map((i) => i.key), ['home:private', 'home-sidecar:terminal', 'tool:docker', 'permission:apps.mount', 'context:K']);
