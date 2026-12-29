@@ -320,7 +320,7 @@ export function editManifestOverlay(
   return { overlay: normalizeManifestOverlay(next) ?? { v: 1 }, changed: true };
 }
 
-/** Merge two overlays' ops (the second wins per item): the one-shot migration onto an existing overlay. */
+/** Merge two overlays' ops (the second wins per item). */
 export function mergeManifestOverlays(a: ManifestOverlay | null, b: ManifestOverlay): ManifestOverlay {
   const merge = (x: OverlayListOps | undefined, y: OverlayListOps | undefined): OverlayListOps | undefined => {
     if (!y) return x;
@@ -417,7 +417,8 @@ function copyIn(s: OverlayScope, appId: string): boolean {
     statSync(dir);   // a link to a place that is not there: out of sight too
     return statSync(join(dir, 'app.manifest.json'), { throwIfNoEntry: false }) !== undefined;
   } catch (err) {
-    throw new ManifestOverlayError(`cannot tell whether the ${s.id} scope holds ${appId}, so its grants and revokes stay as they are: ${(err as Error).message}`);
+    throw new ManifestOverlayError(`cannot tell whether the ${s.id} scope holds ${appId}, so its grants and revokes stay as they are: ${(err as Error).message}${
+      existsSync(s.appsDir) ? '' : '. Restart AuraOS: it creates a missing scope directory again'}`);
   }
 }
 

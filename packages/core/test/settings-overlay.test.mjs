@@ -274,6 +274,31 @@ test('migration: grant edits become ops and the tracked manifest is restored; ot
   assert.equal(readFileSync(join(overlayApps, 'system', 'com.aura.b.json'), 'utf8'), before);
 });
 
+test('migration: an overlay the app has already wins: a revoke stays, a grant only the tracked manifest holds moves over, the effective grants are the same', () => {
+  const c = checkout();
+  const file = join(c.repo, 'apps/com.aura.a/app.manifest.json');
+  const apps = layout(c.opts.dataRoot).overlayApps;
+  const grants = () => {
+    const m = applyManifestOverlay(JSON.parse(readFileSync(file, 'utf8')), readManifestOverlay(apps, 'system', 'com.aura.a'));
+    return [m.tools, m.permissions, m.services[0].tools].map((l) => [...l].sort());
+  };
+  // Granted in the tracked manifest (rg, jq, apps.mount, apps.port, psql, redis; git and apps.read taken out), then
+  // decided again in the overlay: rg, apps.mount and psql revoked, git granted.
+  c.write('apps/com.aura.a/app.manifest.json', c.j(base({
+    id: 'com.aura.a', tools: ['rg', 'jq'], permissions: ['apps.mount', 'apps.port'], services: [{ name: 'db', image: 'x', tools: ['psql', 'redis'] }],
+  })));
+  const own = { v: 1, tools: { add: ['git'], remove: ['rg'] }, permissions: { add: [], remove: ['apps.mount'] }, services: { db: { tools: { add: [], remove: ['psql'] } } } };
+  writeManifestOverlay(apps, 'system', 'com.aura.a', own);
+  const before = grants();
+  assert.deepEqual(before, [['git', 'jq'], ['apps.port'], ['redis']]);
+  assert.deepEqual(applyOverlayMigration(c.opts, overlayMigrationReport(c.opts).digest).restored, ['com.aura.a']);
+  assert.deepEqual(grants(), before, 'what the approval says');
+  assert.deepEqual(readManifestOverlay(apps, 'system', 'com.aura.a'), {
+    v: 1, tools: { add: ['jq', 'git'], remove: ['rg'] }, permissions: { add: ['apps.port'], remove: ['apps.read', 'apps.mount'] },
+    services: { db: { tools: { add: ['redis'], remove: ['psql'] } } },
+  });
+});
+
 test('migration: a tracked registry edited in place is reported only', () => {
   const c = checkout();
   c.write('.aura/capabilities.yaml', 'capabilities:\n  git:\n    source: apt\n    package: git\n  mine:\n    source: apt\n    package: sl\n');
@@ -507,12 +532,12 @@ test('a scope directory that is missing or can\'t be read is not "no copy": noth
   const s = await store();
   writeManifestOverlay(s.apps, 'user', 'io.demo.app', GRANTS);
   rmSync(s.userApps, { recursive: true });
-  await assert.rejects(s.install('1.0.0'), /cannot tell whether the user scope holds io\.demo\.app/);
+  await assert.rejects(s.install('1.0.0'), /cannot tell whether the user scope holds io\.demo\.app.*Restart AuraOS: it creates a missing scope directory again/);
   assert.deepEqual(s.own(), GRANTS);
   assert.equal(existsSync(join(s.userApps, 'io.demo.app')), false);
   mkdirSync(s.userApps);
   symlinkSync(join(s.userApps, 'not-mounted'), join(s.userApps, 'io.demo.app'));
-  await assert.rejects(s.install('1.0.0'), /cannot tell whether/);
+  await assert.rejects(s.install('1.0.0'), (e) => /cannot tell whether/.test(e.message) && !/Restart/.test(e.message));
   assert.deepEqual(s.own(), GRANTS, 'nor a copy behind a link that leads nowhere');
 
   // The id-only file: neither settled nor deleted while one scope is out of sight (a file where its directory belongs).

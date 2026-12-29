@@ -233,7 +233,8 @@ export function applyOverlayMigration(opts: OverlayMigrationOptions, digest: str
   for (const a of report.apps) {
     if (a.ops) {
       // The tracked manifest is the system copy's; a user's or global copy of the id keeps its own.
-      writeManifestOverlay(overlayApps, 'system', a.appId, mergeManifestOverlays(readManifestOverlay(overlayApps, 'system', a.appId), a.ops));
+      // The overlay it has already wins per item, as it does over the edited manifest now: a revoke stays a revoke.
+      writeManifestOverlay(overlayApps, 'system', a.appId, mergeManifestOverlays(a.ops, readManifestOverlay(overlayApps, 'system', a.appId) ?? { v: 1 }));
       result.overlays.push(a.appId);
     }
     if (a.restore) {
