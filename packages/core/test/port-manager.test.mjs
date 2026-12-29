@@ -39,7 +39,7 @@ function fixture(t, failure, { ps = '', inspect } = {}) {
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   // The container module's endpoints (5b-2 D-P): the Docker mechanism the manager drives.
   const endpoints = containerEndpoints(() => ({ image: 'aura-base', network: 'aura-net', rawSocketArgs: ['--cap-drop', 'NET_RAW'] }), { systemId: () => SID });
-  const manager = new PortManager({ dataDir: '/unused', runner: { isRunning: () => true }, endpoints, registry: {}, resolveRunningInstance: () => ({ instanceId: 'test.source' }) });
+  const manager = new PortManager({ dataDir: '/unused', runner: { isRunning: () => true }, endpoints, registry: {}, resolveRunningInstance: () => ({ instanceId: 'test.source' }), mayExpose: () => true, owner: (appId) => ({ appId, lifetime: 'L1' }) });
   return { manager, calls, probes: () => probes };
 }
 function dockerError(message) { return Object.assign(new Error('docker failed'), { stderr: Buffer.from(message) }); }
@@ -134,20 +134,24 @@ function stickyWorld(t, held) {
   const dataDir = mkdtempSync(join(tmpdir(), 'aura-ports-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const live = [];
+  const gone = new Set();
+  const lifetimes = new Map();
+  const during = { expose: null }; // what happens while the runtime works on an exposure
   const endpoints = {
     list: () => [...live],
-    expose: async (e) => { const r = { ...e, containerName: `fwd-${e.ownerInstanceId}-${e.id}` }; live.push(r); return r; },
+    expose: async (e) => { during.expose?.(e); const r = { ...e, containerName: `fwd-${e.ownerInstanceId}-${e.id}` }; live.push(r); return r; },
     remove: (name) => { live.splice(live.findIndex((e) => e.containerName === name), 1); },
   };
   const manager = new PortManager({
     dataDir, runner: { isRunning: () => true }, endpoints, registry: {},
     resolveRunningInstance: (appId) => ({ instanceId: appId }), mayExpose: (appId) => held.has(appId),
+    owner: (id) => (gone.has(id) ? null : { appId: id.replace(/-\d+$/, ''), lifetime: lifetimes.get(id) ?? 'L1' }),
   });
   const warnings = [];
   t.mock.method(console, 'warn', (m) => warnings.push(m));
   t.mock.method(console, 'log', () => {});
   const file = (instanceId) => join(dataDir, 'aura', 'ports', '.state', `${instanceId}.json`);
-  return { manager, live, warnings, file, ids: () => live.map((e) => `${e.ownerInstanceId}/${e.id}`).sort() };
+  return { manager, live, warnings, file, gone, lifetimes, during, endpoints, ids: () => live.map((e) => `${e.ownerInstanceId}/${e.id}`).sort() };
 }
 const PUBLIC = { kind: 'host', sourceAppId: 'com.x.notes', sourcePort: 80, port: 8080, bindAddr: '0.0.0.0', sticky: true };
 const PULLED = { kind: 'into', sourceAppId: 'com.x.db', sourcePort: 5432, sticky: true };
@@ -199,4 +203,27 @@ test('forgetApp ends the saved exposures of every instance of exactly that app',
   for (const id of mine) w.manager.removeAll(id);
   assert.equal((await w.manager.reapply('com.x.notes', 'com.x.notes')).restored, 0, 'the next app under the id gets nothing');
   assert.equal(w.manager.forgetApp('com.x.notes'), 0, 'nothing left');
+});
+
+test('an exposure under way across an uninstall or a new run of the id is closed and saves nothing', async t => {
+  const w = stickyWorld(t, new Set(['com.x.notes']));
+  w.during.expose = () => { w.manager.forgetApp('com.x.notes'); w.gone.add('com.x.notes'); };
+  await assert.rejects(w.manager.expose('com.x.notes', PULLED), /into-5432 was closed again: com\.x\.notes stopped meanwhile/);
+  assert.deepEqual([w.ids(), existsSync(w.file('com.x.notes'))], [[], false]);
+  w.gone.clear();
+  w.during.expose = () => w.lifetimes.set('com.x.notes', 'L2');
+  await assert.rejects(w.manager.expose('com.x.notes', PULLED), /stopped meanwhile/, 'the next app already runs under the id');
+  assert.deepEqual([w.ids(), existsSync(w.file('com.x.notes'))], [[], false]);
+});
+
+test('a revoke while exposures are replayed ends the replay with nothing open', async t => {
+  const held = new Set(['com.x.notes']);
+  const w = stickyWorld(t, held);
+  await w.manager.expose('com.x.notes', PULLED);
+  await w.manager.expose('com.x.notes', { ...PULLED, sourcePort: 6379 });
+  w.manager.removeAll('com.x.notes');
+  w.during.expose = () => held.clear();
+  assert.deepEqual(await w.manager.reapply('com.x.notes', 'com.x.notes'), { restored: 0, failed: 2 });
+  assert.deepEqual(w.ids(), []);
+  assert.ok(w.warnings.some((m) => /lost 'apps\.port' meanwhile/.test(m)), 'and said so');
 });

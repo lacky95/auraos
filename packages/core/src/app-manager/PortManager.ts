@@ -69,6 +69,8 @@ interface PortManagerOpts {
   resolveRunningInstance(appId: string): { instanceId: string } | null;
   /** Whether the app holds `apps.port` now: what the port routes require of it for every caller, the owner included. */
   mayExpose(appId: string): boolean;
+  /** The instance behind the id now: its app and this run of it (ids are reused). Null when there is none. */
+  owner(instanceId: string): { appId: string; lifetime: string | null } | null;
 }
 
 export class PortManager {
@@ -164,6 +166,8 @@ export class PortManager {
     const source = this.opts.resolveRunningInstance(spec.sourceAppId);
     if (!source) throw new Error(`source app ${spec.sourceAppId} has no running instance to expose`);
     const id = this.specId(spec);
+    const owner = this.opts.owner(ownerInstanceId);
+    if (!owner) throw new Error(`instance ${ownerInstanceId} is not running`);
 
     // Already exposed? Deterministic ids make this a cheap check and give a
     // clean 409 upstream instead of a runtime name-conflict stack trace.
@@ -181,6 +185,16 @@ export class PortManager {
       ...(spec.kind === 'host' ? { bindAddr: spec.bindAddr ?? '127.0.0.1' } : {}),
       sticky: spec.sticky === true,
     });
+    // It took a while: the instance may have gone (an uninstall dropped its declarations: none may be written
+    // again) or lost the permission. Then this exposure ends here.
+    const now = this.opts.owner(ownerInstanceId);
+    const ended = !now || now.lifetime !== owner.lifetime ? `${ownerInstanceId} stopped meanwhile`
+      : !this.opts.mayExpose(owner.appId) ? `${owner.appId} lost 'apps.port' meanwhile` : null;
+    if (ended) {
+      try { this.opts.endpoints.remove(record.containerName); }
+      catch (err) { throw new Error(`${ended}, and ${id} could not be closed again: ${(err as Error).message}`); }
+      throw new Error(`${id} was closed again: ${ended}`);
+    }
     if (record.sticky) this.addDecl(ownerInstanceId, spec);
     return record;
   }

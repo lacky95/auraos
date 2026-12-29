@@ -601,6 +601,10 @@ export class LifecycleEngine {
         return inst ? { instanceId: inst.instanceId } : null;
       },
       mayExpose: (appId) => this.permissions.hasPermission(appId, 'apps.port'),
+      owner: (instanceId) => {
+        const inst = this.instances.get(instanceId);
+        return inst ? { appId: inst.appId, lifetime: this.tokens.lifetimeId(instanceId) } : null;
+      },
     });
     // The runtime that realises OS sidecars (D-S): the one with the `workloads` group (the container module).
     const sidecarWorkloads = this.runtimes.list().find((m) => m.workloads)?.workloads;
