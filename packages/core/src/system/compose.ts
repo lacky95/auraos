@@ -633,11 +633,11 @@ export function createSetupEngine(manager: AppManager | (() => AppManager), opts
         await auth().grants.grant({ kind: 'app', id: appId }, contextReadPermission(key), { by, installationId, ...(appScope ? { appScope } : {}) });
       },
       grantable: (p) => isPrivilegedPermission(p),
-      restorePermission: async ({ appId, permission }) => {
-        if (at().registry.dropPermissionRevoke(appId, permission)) at().reloadManifest(appId);
+      restorePermission: async ({ appId, permission, scope }) => {
+        if (at().registry.dropPermissionRevoke(appId, permission, scope)) at().reloadManifest(appId);
       },
-      restoreTool: async ({ appId, tool }) => {
-        if (at().registry.dropToolRevoke(appId, tool)) at().reloadManifest(appId);
+      restoreTool: async ({ appId, tool, scope }) => {
+        if (at().registry.dropToolRevoke(appId, tool, scope)) at().reloadManifest(appId);
       },
       // P8: the user's own Private Home grants (scope = their user id), revoked by that user only.
       revokeHomePrivate: async ({ appId, userId, permission }) =>

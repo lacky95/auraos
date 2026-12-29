@@ -32,7 +32,7 @@ import { join, posix } from 'node:path';
 import * as core from '@aura/core';
 import type { AppManifest, ApprovalLevel, ApprovalRisk } from '@aura/core';
 import type { AdminRequest } from './admin.ts';
-import { EXPLANATION_MAX_BYTES, installRisks, requesterExplanation } from './display.ts';
+import { EXPLANATION_MAX_BYTES, installRisks, listLines, requesterExplanation } from './display.ts';
 
 /** One file of a scaffold payload. */
 export interface CreateFile { relPath: string; content: string; mode?: number }
@@ -257,8 +257,8 @@ export function createDetails(m: AppManifest, t: CreateTarget): string[] {
     ...(t.source ? [`Copied from: ${t.source.appId} (${t.source.scope} scope)${t.withData ? ', with that app\'s data' : ''}`] : []),
     `Shape: ${shape}`,
     `Runtime: ${m.sandbox ?? 'the Runtime Settings default'}`,
-    `Tools it declares: ${list(declaredTools(m))}`,
-    `Permissions it declares: ${list(m.permissions)}`,
+    ...listLines('Tools it declares', declaredTools(m)),
+    ...listLines('Permissions it declares', m.permissions),
     ...(sidecars.length ? [`Sidecars: ${sidecars.join(', ')}`] : []),
     ...(m.context.length ? [`Context keys it declares (not granted by this approval): ${list(m.context)}`] : []),
     ...(m.execution ? ['It requests root execution (runAs: root): not granted by this approval.'] : []),
@@ -305,11 +305,12 @@ export function changedSinceApproval(approved: AdminRequest, again: AdminRequest
 }
 
 /**
- * Clone and scaffold call this right before they write the new app: grants left in this scope by a copy that was
- * deleted by hand are not the new app's (core `dropLeftoverOverlay`). Throws when they can't be dropped.
+ * Clone and scaffold call this right before they write the new app: an earlier copy's grants in this scope are not
+ * the new app's, and of its revokes only those end whose item `manifest` declares, as `createDetails` showed the
+ * owner (core `landOverlay`). Throws when the scope can't be read: nothing may land then.
  */
-export function dropLeftoverGrants(mgr: Pick<core.AppManager, 'getDataDir' | 'getScopeDefinitions'>, scope: core.ScopeId, appId: string): void {
-  core.dropLeftoverOverlay(core.releasePaths.layout(mgr.getDataDir()).overlayApps, mgr.getScopeDefinitions(), scope, appId);
+export function landSettingsOverlay(mgr: Pick<core.AppManager, 'getDataDir' | 'getScopeDefinitions'>, scope: core.ScopeId, manifest: AppManifest): void {
+  core.landOverlay(core.releasePaths.layout(mgr.getDataDir()).overlayApps, mgr.getScopeDefinitions(), scope, manifest);
 }
 
 /** The answer when revalidation before execution fails: nothing was written. */

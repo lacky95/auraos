@@ -506,6 +506,12 @@ test('M1: replacing a dev checkout is bound and shown; an approval without it do
   assert.equal((await install(NEXUS_OWNER, { 'x-aura-approval': body.approvalId })).body.ok, true, 'the exact request still works');
 });
 
+test('the install dialog names every declared tool and permission, however many: their revokes end with this approval', () => {
+  const many = (p: string) => Array.from({ length: 60 }, (_, i) => `${p}-${i}.example`);
+  const shown = installDisplay({ ...BINDING, tools: many('tool'), permissions: many('perm') }, DIFF, 'x').details.join('\n');
+  for (const item of [...many('tool'), ...many('perm')]) assert.ok(shown.split(/[\s,]+/).includes(item), item);
+});
+
 test('docker or privileged sidecars make an install fresh; the host operator confirms with a code', async () => {
   assert.equal(installLevel({ ...BINDING, tools: ['docker'] }, DIFF), 'fresh');
   assert.equal(installLevel({ ...BINDING, permissions: ['sidecars.privileged'] }, DIFF), 'fresh');

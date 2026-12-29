@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 // The composition root (Phase 6 K) wires the service accessors when the barrel loads.
 import '../dist/index.js';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   applyManifestOverlay, editManifestOverlay, mergeManifestOverlays, overlayFromDiff, parseManifestOverlay,
-  readManifestOverlay, writeManifestOverlay,
+  readManifestOverlay, settleIdOnlyOverlays, writeManifestOverlay,
 } from '../dist/catalog/manifestOverlay.js';
 import { capabilityRegistryMount, writeCapabilityRegistryOverlay } from '../dist/capabilities/registryOverlay.js';
 import { applyOverlayMigration, overlayMigrationReport } from '../dist/release/overlayMigration.js';
@@ -332,10 +332,11 @@ async function world() {
   const old = (doc, id = 'io.demo.app') => { mkdirSync(apps, { recursive: true }); writeFileSync(join(apps, `${id}.json`), typeof doc === 'string' ? doc : JSON.stringify(doc)); };
   /** A shell start: a fresh registry over what is on disk (no watchers left behind). */
   const boot = async () => { const r = new AppRegistry(scopes, { overlayAppsDir: apps }); await r.init(); await r.close(); return r; };
-  return { apps, put, old, boot, nexus: new NexusManager({ scopes, rootDataDir }) };
+  return { apps, scopes, put, old, boot, nexus: new NexusManager({ scopes, rootDataDir }) };
 }
 const held = (reg, id = 'io.demo.app') => { const m = reg.getById(id); return m ? [m.scopeId, m.tools, m.permissions] : null; };
 const GRANTS = { v: 1, tools: { add: ['git'], remove: [] }, permissions: { add: ['apps.port'], remove: ['apps.mount'] } };
+const REVOKES = { v: 1, permissions: { add: [], remove: ['apps.mount'] } };
 
 test('a copy in another scope starts with its own manifest only, and removing it leaves the other copy\'s grants and revokes', async () => {
   const w = await world();
@@ -353,11 +354,11 @@ test('a copy in another scope starts with its own manifest only, and removing it
   assert.deepEqual(reg.revokedPermissions('io.demo.app'), ['apps.mount']);
 });
 
-test('overwriting one copy drops only its own overlay', async () => {
+test('overwriting one copy ends only its own grants', async () => {
   const w = await world();
   for (const s of ['global', 'user']) { w.put(s); writeManifestOverlay(w.apps, s, 'io.demo.app', GRANTS); }
   await w.nexus.setAsideForOverwrite('io.demo.app', 'user');
-  assert.equal(readManifestOverlay(w.apps, 'user', 'io.demo.app'), null);
+  assert.deepEqual(readManifestOverlay(w.apps, 'user', 'io.demo.app'), REVOKES, 'its grants; the revoke waits for the new copy');
   assert.deepEqual(readManifestOverlay(w.apps, 'global', 'io.demo.app'), GRANTS);
 });
 
@@ -425,36 +426,116 @@ test('an invalid old id-only file refuses every copy, and goes with the last one
   assert.equal(existsSync(join(w.apps, 'io.demo.app.json')), false, 'a later install is not refused for it');
 });
 
-test('a copy deleted by hand leaves its overlay: a first install over it starts without; an update in place keeps it; a keep-data reinstall goes on', async () => {
+/** A Nexus over three scopes and one app source folder: `install(version, declares)` runs the real pipeline, approved. */
+async function store() {
   const { exchangeHelper } = await import('./rename-exchange-helper.mjs');
   const { NexusManager } = await import('../dist/nexus/NexusManager.js');
-  const root = mkdtempSync(join(tmpdir(), 'aura-overlay-leftover-'));
+  const root = mkdtempSync(join(tmpdir(), 'aura-overlay-landing-'));
   const scopes = [['system', 0], ['global', 1], ['user', 2]].map(([id, priority]) =>
     ({ id, appsDir: join(root, id, 'apps'), dataDir: join(root, id, 'data'), immutable: id === 'system', priority }));
+  for (const s of scopes) mkdirSync(s.appsDir, { recursive: true });
   const nexus = new NexusManager({ exchangeHelper: exchangeHelper(), scopes, rootDataDir: join(root, 'data') });
   const apps = layout(join(root, 'data')).overlayApps;
   const src = join(root, 'src', 'io.demo.app');
   mkdirSync(src, { recursive: true });
-  const install = async (version) => {
-    writeFileSync(join(src, 'app.manifest.json'), JSON.stringify({ id: 'io.demo.app', originId: '11111111-1111-4111-8111-111111111111', name: 'Demo', version }));
-    const it = nexus.install({ ref: src, scope: 'user', approval: async () => true });
+  const asked = [];
+  const install = async (version, declares = {}) => {
+    writeFileSync(join(src, 'app.manifest.json'), JSON.stringify({ id: 'io.demo.app', originId: '11111111-1111-4111-8111-111111111111', name: 'Demo', version, ...declares }));
+    const it = nexus.install({ ref: src, scope: 'user', approval: async (b) => { asked.push(b); return true; } });
     for (let c = await it.next(); ; c = await it.next()) if (c.done) return c.value;
   };
-  const own = () => readManifestOverlay(apps, 'user', 'io.demo.app');
+  return { nexus, apps, install, asked, userApps: scopes[2].appsDir, own: () => readManifestOverlay(apps, 'user', 'io.demo.app') };
+}
+test('a copy deleted by hand leaves its overlay: a first install over it starts without its grants; an update in place keeps them; a keep-data reinstall goes on', async () => {
+  const { nexus, apps, install, own, userApps } = await store();
   for (const s of ['global', 'user']) writeManifestOverlay(apps, s, 'io.demo.app', GRANTS);
   await install('1.0.0');
-  assert.equal(own(), null, 'the deleted copy\'s grants are not the new one\'s');
+  assert.deepEqual(own(), REVOKES, 'the deleted copy\'s grants are not the new one\'s; its revoke stays');
   assert.deepEqual(readManifestOverlay(apps, 'global', 'io.demo.app'), GRANTS, 'only this scope\'s');
 
   writeManifestOverlay(apps, 'user', 'io.demo.app', GRANTS);
   await install('1.1.0');
   assert.deepEqual(own(), GRANTS, 'an update in place keeps the grants and the revokes');
+  await install('1.2.0', { permissions: ['apps.mount'] });
+  await install('1.3.0');
+  assert.deepEqual(own(), GRANTS, 'also one that declares the revoked item, or no longer does');
 
-  const data = join(scopes[2].appsDir, 'io.demo.app', 'io.demo.app', 'notes.db');
+  const data = join(userApps, 'io.demo.app', 'io.demo.app', 'notes.db');
   mkdirSync(join(data, '..'), { recursive: true });
   writeFileSync(data, 'mine');
   await nexus.uninstall('io.demo.app');
-  assert.equal(own(), null, 'an uninstall ends them, as before');
+  assert.deepEqual(own(), REVOKES, 'an uninstall ends the grants; the revoke waits for the next copy');
   await install('1.1.0');
-  assert.deepEqual([own(), readFileSync(data, 'utf8')], [null, 'mine']);
+  assert.deepEqual([own(), readFileSync(data, 'utf8')], [REVOKES, 'mine']);
+});
+
+test('a new copy on an empty target ends exactly the revokes its approval listed, however the earlier copy went; deleting the data ends all', async () => {
+  // The app's base declares git and apps.read; jq, apps.mount and the sidecar's rg are only what a setup profile (or a template) gives.
+  const all = {
+    v: 1, tools: { add: ['make'], remove: ['git', 'jq'] },
+    permissions: { add: ['apps.port'], remove: ['apps.read', 'apps.mount', 'system.overlay'] },
+    services: { db: { tools: { add: ['fd'], remove: ['rg'] } } },
+  };
+  const left = { v: 1, tools: { add: [], remove: ['jq'] }, permissions: { add: [], remove: ['apps.mount'] }, services: { db: { tools: { add: [], remove: ['rg'] } } } };
+  const declares = { tools: ['git'], permissions: ['apps.read', 'shell.flight'], services: [{ name: 'db', image: 'postgres:16', tools: ['rg'] }] };
+  const s = await store();
+  const ends = {
+    'deleted by hand': async () => rmSync(join(s.userApps, 'io.demo.app'), { recursive: true }),
+    'uninstalled, data kept': () => s.nexus.uninstall('io.demo.app'),
+    overwritten: () => s.nexus.setAsideForOverwrite('io.demo.app', 'user'),
+  };
+  await s.install('1.0.0', declares);
+  for (const [how, end] of Object.entries(ends)) {
+    writeManifestOverlay(s.apps, 'user', 'io.demo.app', all);
+    await end();
+    await s.install('1.0.0', declares);
+    assert.deepEqual(s.own(), left, how);
+    const { tools, permissions } = s.asked.at(-1);
+    assert.deepEqual([tools, permissions], [['git'], ['apps.read', 'shell.flight']], 'what the owner approved lists the ended ones, not the kept ones');
+  }
+  for (const purge of [() => s.nexus.uninstall('io.demo.app', { purge: true }), () => s.nexus.removeFromScope('io.demo.app', 'user')]) {
+    writeManifestOverlay(s.apps, 'user', 'io.demo.app', all);
+    await purge();
+    assert.equal(s.own(), null, 'the setup approval ended with the data');
+    await s.install('1.0.0', declares);
+  }
+});
+
+test('a scope directory that is missing or can\'t be read is not "no copy": nothing lands, nothing is dropped', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const s = await store();
+  writeManifestOverlay(s.apps, 'user', 'io.demo.app', GRANTS);
+  rmSync(s.userApps, { recursive: true });
+  await assert.rejects(s.install('1.0.0'), /cannot tell whether the user scope holds io\.demo\.app/);
+  assert.deepEqual(s.own(), GRANTS);
+  assert.equal(existsSync(join(s.userApps, 'io.demo.app')), false);
+  mkdirSync(s.userApps);
+  symlinkSync(join(s.userApps, 'not-mounted'), join(s.userApps, 'io.demo.app'));
+  await assert.rejects(s.install('1.0.0'), /cannot tell whether/);
+  assert.deepEqual(s.own(), GRANTS, 'nor a copy behind a link that leads nowhere');
+
+  // The id-only file: neither settled nor deleted while one scope is out of sight (a file where its directory belongs).
+  const w = await world();
+  w.put('user', { permissions: ['apps.mount'] });
+  w.old(GRANTS);
+  const global = w.scopes[1].appsDir;
+  mkdirSync(join(global, '..'), { recursive: true });
+  writeFileSync(global, '');
+  settleIdOnlyOverlays(w.apps, w.scopes);
+  await w.nexus.removeFromScope('io.demo.app', 'user');
+  assert.deepEqual(JSON.parse(readFileSync(join(w.apps, 'io.demo.app.json'), 'utf8')), GRANTS);
+  assert.throws(() => readManifestOverlay(w.apps, 'global', 'io.demo.app'), /io\.demo\.app/, 'refused until it is clear');
+});
+
+test('an approved setup ends a standing revoke of the copy it was for, not of the one that runs by then', async () => {
+  const w = await world();
+  for (const s of ['global', 'user']) {
+    w.put(s);
+    writeManifestOverlay(w.apps, s, 'io.demo.app', { v: 1, tools: { add: [], remove: ['jq'] }, permissions: { add: [], remove: ['apps.mount'] } });
+  }
+  const reg = await w.boot();
+  assert.deepEqual([reg.dropPermissionRevoke('io.demo.app', 'apps.mount', 'global'), reg.dropToolRevoke('io.demo.app', 'jq', 'global')], [true, true]);
+  assert.equal(readManifestOverlay(w.apps, 'global', 'io.demo.app'), null);
+  assert.deepEqual([reg.revokedPermissions('io.demo.app'), reg.revokedTools('io.demo.app')], [['apps.mount'], ['jq']], 'the user copy keeps its own');
 });

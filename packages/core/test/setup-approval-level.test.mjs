@@ -13,7 +13,12 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import * as core from '../dist/index.js';
+import { endOverlayGrants, landOverlay, readManifestOverlay, writeManifestOverlay } from '../dist/catalog/index.js';
 import { AppManifestSchema } from '../dist/types/manifest.js';
 import { RUNTIME_FEATURE_IDS } from '../dist/runtimes/ari.js';
 import { kvHarness, world, OPERATOR, OWNER } from './setup-verify-world.mjs';
@@ -157,6 +162,51 @@ test('G-A engine control (D15b re-grant): a revoked plain tool is re-authorized 
   assert.equal(again.status, 'on-hold', JSON.stringify(again.error));
   const rec = await h.approvals.get(again.approvalId);
   assert.deepEqual({ level: rec.level, class: rec.class }, { level: 'session', class: 'deferrable' });
+});
+
+test('a revoke of what only the approved profile adds outlives an uninstall that keeps the data: the reinstall is blocked until the owner approves it again', async () => {
+  const w = await world(h, opsApp({ permissions: ['network.internet'], tools: ['jq'] }));
+  const r = await w.svc.apply(w.appId, { profile: 'ops' }, OWNER);
+  await h.approvals.approve(r.approvalId, OPERATOR);
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+
+  // The user copy's real overlay behind the world's revokes: the owner takes both back.
+  const root = mkdtempSync(join(tmpdir(), 'aura-landing-setup-'));
+  const user = { id: 'user', appsDir: join(root, 'apps') };
+  mkdirSync(user.appsDir);
+  const overlay = join(root, 'overlay');
+  writeManifestOverlay(overlay, 'user', w.appId, { v: 1, tools: { add: [], remove: ['jq'] }, permissions: { add: [], remove: ['network.internet'] } });
+  const readRevokes = () => {
+    const o = readManifestOverlay(overlay, 'user', w.appId);
+    w.overlayRevoked = new Set(o?.permissions?.remove ?? []);
+    w.overlayRevokedTools = new Set(o?.tools?.remove ?? []);
+  };
+  readRevokes();
+  assert.equal((await w.svc.recheck(w.appId, { by: 'operator' }), await w.summary()).state, 'blocked');
+
+  // Uninstall (data kept), then a reinstall of the same origin: the installation and its approved setup go on.
+  const { source, originId } = await h.registry.getInstallation(w.installationId);
+  endOverlayGrants(overlay, 'user', w.appId);
+  await h.registry.reserve(w.installationId);
+  landOverlay(overlay, [user], 'user', w.manifest);
+  await h.registry.reactivate({ installationId: w.installationId, originId, source });
+  readRevokes();
+  w.restart();
+  await w.svc.recheck(w.appId, { by: 'operator' });
+  assert.notEqual((await w.summary()).state, 'ready', 'the kept approval does not bring them back');
+  assert.equal((await w.gate()).ok, false);
+
+  const restored = [];
+  w.deps.grants.restorePermission = async (g) => { restored.push(g); w.overlayRevoked.delete(g.permission); };
+  w.deps.grants.restoreTool = async (g) => { restored.push(g); w.overlayRevokedTools.delete(g.tool); };
+  w.manifest = { ...w.manifest, scopeId: 'user' };
+  const again = await w.svc.apply(w.appId, { profile: 'ops' }, OWNER);
+  assert.equal(again.status, 'on-hold', JSON.stringify(again.error));
+  const { adds } = (await h.approvals.get(again.approvalId)).payload;
+  assert.deepEqual([adds.permissions, adds.tools], [['network.internet'], ['jq']], 'the owner is asked for exactly these');
+  await h.approvals.approve(again.approvalId, OPERATOR);
+  assert.equal((await w.svc.resume(w.appId, OWNER)).status, 'ready');
+  assert.deepEqual(restored, [{ appId: w.appId, permission: 'network.internet', scope: 'user' }, { appId: w.appId, tool: 'jq', scope: 'user' }]);
 });
 
 test('G-A engine control: an operator approval still works for the high-risk profile (only the level changes)', async () => {

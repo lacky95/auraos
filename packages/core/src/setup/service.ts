@@ -55,6 +55,7 @@ import type { ApprovalRecord, ApprovalRequester } from '../approvals/types.js';
 import { approvalRef } from '../approvals/keys.js';
 import type { ChangeAttribution } from '../auth/types.js';
 import { setupGateBlock, type OperationalBlock } from '../contract/types.js';
+import type { ScopeId } from '../scopes/types.js';
 import { SETUP_SECRET_PREFIX } from '../context/index.js';
 import {
   declaresSetup, setupApplyClass, setupApplyNeedsFresh, setupError, SETUP_APPLY_ACTION, SETUP_AUDIT_ACTIONS,
@@ -858,12 +859,13 @@ export class SetupService implements SetupEngine {
     const d = rec.decidedBy;
     const by: ChangeAttribution = d?.kind === 'user' ? { kind: 'user', userId: d.userId } : { kind: 'operator' };
     const g = { appId: ctx.appId, installationId: ctx.installationId, by };
+    const { scopeId: scope } = ctx.m as { scopeId?: ScopeId };
     for (const permission of payload.adds.permissions) {
       if (this.deps.grants.grantable(permission)) await this.deps.grants.grantPermission({ ...g, permission });
-      else await this.deps.grants.restorePermission?.({ appId: ctx.appId, permission });
+      else await this.deps.grants.restorePermission?.({ appId: ctx.appId, permission, scope });
     }
     // D15b: approving a capability again is the owner granting it again (drops a standing revoke).
-    for (const tool of payload.adds.tools) await this.deps.grants.restoreTool?.({ appId: ctx.appId, tool });
+    for (const tool of payload.adds.tools) await this.deps.grants.restoreTool?.({ appId: ctx.appId, tool, scope });
     for (const key of payload.adds.context) await this.deps.grants.grantContext({ ...g, key });
     if (payload.adds.homePrivate || payload.adds.homePrivateSidecars.length) {
       if (!this.deps.home) throw fail('setup-failed', `the Private Home of ${ctx.appId} cannot be granted on this AuraOS (no home environment module)`, { target: ctx.appId });

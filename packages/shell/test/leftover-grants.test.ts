@@ -1,5 +1,5 @@
-// A clone or scaffold that lands where a copy was deleted by hand does not get that copy's grants
-// (lib/approvals/appCreate.ts dropLeftoverGrants). Nexus installs: core settings-overlay.test.mjs.
+// A clone or scaffold that lands where a copy was deleted by hand does not get that copy's grants, and ends only the
+// revokes of what its own approval listed (lib/approvals/appCreate.ts landSettingsOverlay). Nexus installs: core settings-overlay.test.mjs.
 //
 //   node tools/run-tests.mjs --only=shell
 import { after, test } from 'node:test';
@@ -19,14 +19,16 @@ const saved = { manager: G[MANAGER], auth: G[AUTH_SERVICES] };
 const root = mkdtempSync(join(tmpdir(), 'leftover-grants-'));
 after(() => { G[MANAGER] = saved.manager; G[AUTH_SERVICES] = saved.auth; rmSync(root, { recursive: true, force: true }); });
 
-const GRANTS: core.ManifestOverlay = { v: 1, tools: { add: ['git'], remove: [] }, permissions: { add: ['apps.mount'], remove: ['apps.read'] } };
-const manifest = (id: string) => JSON.stringify({ id, name: 'App', version: '1.0.0' });
+const GRANTS: core.ManifestOverlay = { v: 1, tools: { add: ['git'], remove: ['rg', 'jq'] }, permissions: { add: ['apps.mount'], remove: ['apps.read', 'apps.port'] } };
+/** Declares two of the four revoked items; the others are what only a setup profile adds. */
+const manifest = (id: string) => JSON.stringify({ id, name: 'App', version: '1.0.0', tools: ['rg'], permissions: ['apps.read'] });
+const LEFT = { v: 1, tools: { add: [], remove: ['jq'] }, permissions: { add: [], remove: ['apps.port'] } };
 
 for (const [name, route, body] of [
   ['clone-app', clone, (id: string) => ({ sourceAppId: 'com.example.source', targetAppId: id })],
   ['scaffold', scaffold, (id: string) => ({ appId: id, scope: 'user', files: [{ relPath: 'app.manifest.json', content: manifest(id) }] })],
 ] as const) {
-  test(`${name}: on an empty target the scope's leftover grants are gone before the app is registered; another scope's stay`, async () => {
+  test(`${name}: on an empty target the scope's leftover grants, and the revokes the approval listed, are gone before the app is registered; the other revokes and another scope's stay`, async () => {
     const id = `com.example.${name.replace('-', '')}`;
     const dir = (scope: string, app: string) => join(root, scope, 'apps', app);
     mkdirSync(dir('global', 'com.example.source'), { recursive: true });
@@ -47,12 +49,21 @@ for (const [name, route, body] of [
       reloadScopedApp: (a: string) => { atRegistration = core.readManifestOverlay(overlays, 'user', a); },
       syncAppHost: async () => null,
     };
-    const res = await route({ request: new Request(`http://x/api/admin/${name}`, {
+    const send = async () => await route({ request: new Request(`http://x/api/admin/${name}`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }, body: JSON.stringify(body(id)),
     }) } as never) as Response;
+    // The scope's directory out of sight: not "no copy", so nothing is dropped and nothing lands.
+    rmSync(join(root, 'user', 'apps'), { recursive: true });
+    const refused = await send();
+    assert.equal(refused.status, 500);
+    assert.match((await refused.json() as { message: string }).message, /cannot tell whether the user scope holds/);
+    assert.deepEqual([core.readManifestOverlay(overlays, 'user', id), existsSync(dir('user', id)), atRegistration], [GRANTS, false, 'never registered']);
+    mkdirSync(join(root, 'user', 'apps'));
+
+    const res = await send();
     assert.equal(res.status, 200, await res.clone().text());
     assert.ok(existsSync(join(dir('user', id), 'app.manifest.json')));
-    assert.equal(atRegistration, null);
+    assert.deepEqual(atRegistration, LEFT);
     assert.deepEqual(core.readManifestOverlay(overlays, 'global', id), GRANTS);
   });
 }

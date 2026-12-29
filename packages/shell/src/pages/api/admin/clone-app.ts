@@ -10,7 +10,7 @@ import {
 } from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import {
-  changedSinceApproval, checkCreateInputs, createRequest, dropLeftoverGrants, manifestFromDir, revalidationRefusal, treeDigest,
+  changedSinceApproval, checkCreateInputs, createRequest, landSettingsOverlay, manifestFromDir, revalidationRefusal, treeDigest,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
 
@@ -279,7 +279,10 @@ export const POST: APIRoute = async (ctx) => {
       }
     }
 
-    dropLeftoverGrants(mgr, targetScopeId, targetAppId);
+    const landing = manifestFromDir(staging, targetAppId);
+    if ('status' in landing) return json(landing.body, landing.status);
+    try { landSettingsOverlay(mgr, targetScopeId, landing.manifest); }
+    catch (err) { return json({ error: 'land-failed', message: (err as Error).message }, 500); }
     mkdirSync(targetDef.appsDir, { recursive: true });
     try {
       renameSync(staging, dest);

@@ -19,7 +19,7 @@ import {
   revalidationRefusal, validateScaffold, type ScaffoldEnv,
   treeDigest, type CreateFile, type CreateTarget,
 } from '../src/lib/approvals/appCreate.ts';
-import { EXPLANATION_MAX_BYTES } from '../src/lib/approvals/display.ts';
+import { adminDisplay, EXPLANATION_MAX_BYTES } from '../src/lib/approvals/display.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
 
 const APP = 'com.example.notes';
@@ -62,6 +62,13 @@ test('a second entry for the same file is caught: the server could otherwise rea
   const twice = files({}, [{ relPath: 'x/../app.manifest.json', content: manifest({ tools: ['docker'] }) }]);
   assert.equal(duplicateFile(twice), 'x/../app.manifest.json');
   assert.equal(duplicateFile([{ relPath: 'a', content: '' }, { relPath: './a', content: '' }]), './a');
+});
+
+test('the dialog names every tool and permission the manifest declares, however many: their revokes end with this approval', () => {
+  const many = (p: string) => Array.from({ length: 60 }, (_, i) => `${p}-${i}.example`);
+  const f = files({ tools: many('tool'), permissions: many('perm') });
+  const shown = adminDisplay('x', createRequest(parse(f), target(f)).details!, 'x').details.join('\n');
+  for (const item of [...many('tool'), ...many('perm')]) assert.ok(shown.split(/[\s,]+/).includes(item), item);
 });
 
 test('the dialog shows the server\'s facts; a plain app is one click, app.create, forced', () => {

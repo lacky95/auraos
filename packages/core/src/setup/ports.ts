@@ -24,6 +24,7 @@ import type { AuditInput } from '../auth/AdminAudit.js';
 import type { ChangeAttribution } from '../auth/types.js';
 import type { CredentialVault } from '../context/CredentialVault.js';
 import type { OperationalBlock } from '../contract/types.js';
+import type { ScopeId } from '../scopes/types.js';
 import type { SetupConfigStore } from './store.js';
 import type { SetupStateMachine } from './state.js';
 import type { SetupChangeContract } from './change.js';
@@ -104,11 +105,12 @@ export interface SetupGrantWriter {
   grantable(permission: string): boolean;
   /**
    * A plain permission the approved payload adds: drop the owner's standing revoke of it (the
-   * settings overlay), since this approval is the owner granting it again. Absent: nothing to drop.
+   * settings overlay of the copy in `scope`, the one the approval was for), since this approval is the owner
+   * granting it again. Absent: nothing to drop.
    */
-  restorePermission?(g: { appId: string; permission: string }): Promise<void>;
+  restorePermission?(g: { appId: string; permission: string; scope?: ScopeId }): Promise<void>;
   /** D15b: the same for an Aura CLI capability the approved payload adds (`aura revoke caps` standing revoke). */
-  restoreTool?(g: { appId: string; tool: string }): Promise<void>;
+  restoreTool?(g: { appId: string; tool: string; scope?: ScopeId }): Promise<void>;
   /**
    * P8: revoke one `home.private[.sidecar:<n>]` grant of the app in `userId`'s
    * own scope (the user revokes their own Private Home; the admin grants

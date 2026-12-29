@@ -7,7 +7,7 @@ import {
 } from '@aura/core';
 import { auditOwner, ownerAction } from '../../../lib/approvals/admin.ts';
 import {
-  changedSinceApproval, dropLeftoverGrants, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
+  changedSinceApproval, landSettingsOverlay, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
 } from '../../../lib/approvals/appCreate.ts';
 import { handOwnAppSourceToOwner } from '../../../lib/identityReports.ts';
 import { refuseReleaseWrite } from '../../../lib/releaseReadOnly.ts';
@@ -141,8 +141,6 @@ export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () 
   await auditOwner(admin, replacing ? 'app.scaffold-overwrite' : 'app.create', {
     target: `app:${appId}`, detail: { scope, via: 'scaffold', filesDigest: v.target.files.digest },
   });
-  // Make sure the scope's apps dir exists: for non-system scopes on first boot it may not yet.
-  try { mkdirSync(appsDir, { recursive: true }); } catch { /* best-effort */ }
 
   // Replace, never merge (B2/S2): the old app's instances stop, its grants are
   // revoked, its tree goes to trash with its install record, and data a
@@ -162,12 +160,11 @@ export async function postScaffold(ctx: Parameters<APIRoute>[0], configDeps: () 
     }
   }
 
-  dropLeftoverGrants(getAppManager(), scope, appId);
-
   // Write everything. Errors here are 500s — partial writes are left in
   // place so the caller can inspect with `ls`; a future iteration could
   // stage into a temp dir + rename atomically.
   try {
+    landSettingsOverlay(getAppManager(), scope, v.manifest);
     mkdirSync(dest, { recursive: true });
     for (const f of files) {
       const target = join(dest, f.relPath);

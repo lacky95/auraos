@@ -22,11 +22,14 @@
  * that is present but invalid fails closed: the registry refuses that copy (like an invalid
  * manifest) rather than silently dropping a revoke.
  *
+ * Grants end with their copy. A revoke ends only by the owner's decision: a grant, an approved setup, an install,
+ * clone or scaffold dialog that listed the item (`landOverlay`, the one rule), or deleting the app with its data.
+ *
  * Before 2026-12-29 there was one file per app id (`apps/<appId>.json`), read by every copy of it.
  * `settleIdOnlyOverlays` gives such a file to the copies it was for, once, before the registry
  * loads anything; one that is still there (invalid, or not writable) refuses every copy.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ScopeId } from '../scopes/types.js';
 import { LEGACY_MANIFEST_PERMISSIONS } from '../types/manifest.js';
@@ -375,10 +378,11 @@ function revokesOf(o: ManifestOverlay): ManifestOverlay {
  *   - several copies: each gets the revokes, none gets the grants (the owner grants again);
  *   - no copy in sight: every scope gets the revokes;
  *   - a copy with its own overlay already (an older build ran in between): the revokes are added to it.
- * Safe to repeat after an interruption. An invalid file stays, and readManifestOverlay refuses for it.
+ * Safe to repeat after an interruption. An invalid file stays, as does one whose copies can't be told (a scope
+ * directory that can't be read), and readManifestOverlay refuses for it.
  */
 export function settleIdOnlyOverlays(
-  overlayAppsDir: string, scopes: readonly ScopeId[], hasCopy: (scope: ScopeId, appId: string) => boolean,
+  overlayAppsDir: string, scopes: readonly OverlayScope[],
 ): void {
   if (!existsSync(overlayAppsDir)) return;
   for (const e of readdirSync(overlayAppsDir, { withFileTypes: true })) {
@@ -388,8 +392,8 @@ export function settleIdOnlyOverlays(
       const path = idOnlyOverlayPath(overlayAppsDir, appId);
       const old = readOverlayFile(path);
       if (!old) continue;
-      const copies = scopes.filter((s) => hasCopy(s, appId));
-      for (const scope of copies.length ? copies : scopes) {
+      const copies = scopes.filter((s) => copyIn(s, appId)).map((s) => s.id);
+      for (const scope of copies.length ? copies : scopes.map((s) => s.id)) {
         const own = readOverlayFile(manifestOverlayPath(overlayAppsDir, scope, appId));
         const next = copies.length === 1 && !own ? old : mergeManifestOverlays(own, revokesOf(old));
         writeManifestOverlay(overlayAppsDir, scope, appId, next);
@@ -404,22 +408,61 @@ export function settleIdOnlyOverlays(
 
 /** Where a scope keeps its apps (a ScopeDefinition). */
 type OverlayScope = { id: ScopeId; appsDir: string };
-const copyIn = (s: OverlayScope, appId: string): boolean => existsSync(join(s.appsDir, appId, 'app.manifest.json'));
 
-/**
- * The copy of the app in `scope` ended: its overlay goes, and no other copy's. An id-only file the boot could
- * not settle refuses every copy, so it goes with the last one. Throws when it cannot.
- */
-export function dropManifestOverlay(overlayAppsDir: string, scopes: readonly OverlayScope[], scope: ScopeId, appId: string): void {
-  rmSync(manifestOverlayPath(overlayAppsDir, scope, appId), { force: true });
-  if (!scopes.some((s) => s.id !== scope && copyIn(s, appId))) rmSync(idOnlyOverlayPath(overlayAppsDir, appId), { force: true });
+/** Does the scope hold a copy of the app? Throws when its directory can't be read: out of sight is not gone. */
+function copyIn(s: OverlayScope, appId: string): boolean {
+  try {
+    if (!readdirSync(s.appsDir).includes(appId)) return false;
+    const dir = join(s.appsDir, appId);
+    statSync(dir);   // a link to a place that is not there: out of sight too
+    return statSync(join(dir, 'app.manifest.json'), { throwIfNoEntry: false }) !== undefined;
+  } catch (err) {
+    throw new ManifestOverlayError(`cannot tell whether the ${s.id} scope holds ${appId}, so its grants and revokes stay as they are: ${(err as Error).message}`);
+  }
 }
 
 /**
- * Before a new copy lands in `scope`: when no copy is there, an overlay that is, belongs to one that was deleted
- * by hand (a removal through AuraOS drops it), and the new copy earns its grants itself. With a copy in place
- * (an update) nothing happens. Throws when it cannot: the new copy must not land then.
+ * The copy of the app in `scope` is deleted with its data, so its setup approval ends too: its overlay goes whole,
+ * and no other copy's. An id-only file the boot could not settle refuses every copy, so it goes with the last one.
  */
-export function dropLeftoverOverlay(overlayAppsDir: string, scopes: readonly OverlayScope[], scope: ScopeId, appId: string): void {
-  if (!scopes.some((s) => s.id === scope && copyIn(s, appId))) dropManifestOverlay(overlayAppsDir, scopes, scope, appId);
+export function dropManifestOverlay(overlayAppsDir: string, scopes: readonly OverlayScope[], scope: ScopeId, appId: string): void {
+  rmSync(manifestOverlayPath(overlayAppsDir, scope, appId), { force: true });
+  const old = idOnlyOverlayPath(overlayAppsDir, appId);
+  if (existsSync(old) && !scopes.some((s) => s.id !== scope && copyIn(s, appId))) rmSync(old, { force: true });
+}
+
+/**
+ * The copy in `scope` goes but its installation may go on (an uninstall that keeps the data, an overwrite): the
+ * grants end, the revokes stay until the next copy lands (`landOverlay`). An invalid overlay stays, and throws.
+ */
+export function endOverlayGrants(overlayAppsDir: string, scope: ScopeId, appId: string): void {
+  const own = readOverlayFile(manifestOverlayPath(overlayAppsDir, scope, appId));
+  if (own) writeManifestOverlay(overlayAppsDir, scope, appId, revokesOf(own));
+}
+
+/**
+ * The one rule for a new copy that lands in `scope` where none is (install, clone, scaffold), right before its files
+ * do: no grant of an earlier copy is its own, and a revoke ends only when `manifest` declares the item, because
+ * then the owner saw it in the dialog and approved it. Every other revoke stays: the installation and its approved
+ * setup may go on, and the revoke may be all that holds back what a setup profile adds. Sidecar tools are not in the
+ * install dialog, so their revokes stay too. With a copy in place (an update) nothing happens. An invalid overlay
+ * stays and refuses the app. Throws when the scope can't be read: the copy must not land then.
+ */
+export function landOverlay(
+  overlayAppsDir: string, scopes: readonly OverlayScope[], scope: ScopeId,
+  manifest: { id: string; tools?: readonly string[]; permissions?: readonly string[] },
+): void {
+  let own: ManifestOverlay | null;
+  try { own = readOverlayFile(manifestOverlayPath(overlayAppsDir, scope, manifest.id)); }
+  catch { return; }
+  const target = scopes.find((s) => s.id === scope);
+  if (!own || !target || copyIn(target, manifest.id)) return;
+  const left = revokesOf(own);
+  const tools = manifest.tools ?? [];
+  const permissions = (manifest.permissions ?? []).map(canonicalPermissionName);
+  writeManifestOverlay(overlayAppsDir, scope, manifest.id, {
+    ...left,
+    tools: { add: [], remove: left.tools!.remove.filter((t) => !tools.includes(t)) },
+    permissions: { add: [], remove: left.permissions!.remove.filter((p) => !permissions.includes(canonicalPermissionName(p))) },
+  });
 }

@@ -114,7 +114,7 @@ export class AppRegistry {
       try { mkdirSync(scope.appsDir, { recursive: true }); } catch { /* best-effort */ }
     }
     if (this.opts.overlayAppsDir) {
-      settleIdOnlyOverlays(this.opts.overlayAppsDir, this.scopes.map((s) => s.id), (id, appId) => this.hasCopy(id, appId));
+      settleIdOnlyOverlays(this.opts.overlayAppsDir, this.scopes);
     }
 
     // Initial scan of all scope dirs in priority order (lower first so higher
@@ -410,11 +410,11 @@ export class AppRegistry {
 
   /**
    * D108: an approved `app.setup.apply` that adds `permission` is the owner granting it again:
-   * drop a standing revoke of it from the overlay and reload the app's manifest. True when one was dropped.
+   * drop a standing revoke of it from the overlay (of the copy in `scope`, the one the approval was for; else the
+   * one that speaks for the app) and reload the app's manifest. True when one was dropped.
    */
-  dropPermissionRevoke(id: string, permission: string): boolean {
+  dropPermissionRevoke(id: string, permission: string, scope: ScopeDefinition['id'] | null = this.overlayScope(id)): boolean {
     const dir = this.opts.overlayAppsDir;
-    const scope = this.overlayScope(id);
     if (!dir || !scope) return false;
     const overlay = readManifestOverlay(dir, scope, id);
     const ops = overlay?.permissions;
@@ -437,9 +437,8 @@ export class AppRegistry {
   }
 
   /** D15b: an approved `app.setup.apply` that adds `tool` drops a standing revoke of it. True when one was dropped. */
-  dropToolRevoke(id: string, tool: string): boolean {
+  dropToolRevoke(id: string, tool: string, scope: ScopeDefinition['id'] | null = this.overlayScope(id)): boolean {
     const dir = this.opts.overlayAppsDir;
-    const scope = this.overlayScope(id);
     if (!dir || !scope) return false;
     const overlay = readManifestOverlay(dir, scope, id);
     const ops = overlay?.tools;

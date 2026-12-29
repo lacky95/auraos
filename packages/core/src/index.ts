@@ -199,7 +199,7 @@ export {
 export type { InfraCredentialInput } from './infra/credentials.js';
 // Phase 6 O: the settings overlay (the owner's grants beside the installed tree), the effective
 // capability registry (release + the owner's sealed entries) and the one-shot migration of local edits.
-export { applyManifestOverlay, dropLeftoverOverlay, editManifestOverlay, readManifestOverlay, writeManifestOverlay } from './catalog/manifestOverlay.js';
+export { applyManifestOverlay, editManifestOverlay, landOverlay, readManifestOverlay, writeManifestOverlay } from './catalog/manifestOverlay.js';
 export type { ManifestOverlay, OverlayEdit } from './catalog/manifestOverlay.js';
 export { writeCapabilityRegistryOverlay } from './capabilities/registryOverlay.js';
 export { OverlayMigrationError, applyOverlayMigration, overlayMigrationReport } from './release/overlayMigration.js';

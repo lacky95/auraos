@@ -31,6 +31,17 @@ const MAX_LINE = 400;
 const clip = (s: string, n = MAX_LINE) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const list = (items: readonly string[]) => items.join(', ');
 
+/** Everything an app declares, on as many lines as it needs: a clipped line would hide what the owner grants. */
+export function listLines(label: string, items: readonly string[]): string[] {
+  const lines: string[] = [];
+  let line = `${label}: ${items[0] ?? 'none'}`;
+  for (const item of items.slice(1)) {
+    if (line.length + item.length + 2 <= MAX_LINE) line += `, ${item}`;
+    else { lines.push(line); line = `${label} (continued): ${item}`; }
+  }
+  return [...lines, line];
+}
+
 /** "Notes (com.example.notes-2)": the registry's name for a verified requester. */
 export function requesterLabel(r: ApprovalRequester, appName: (appId: string) => string | null): string {
   const name = (appId: string) => appName(appId) ?? appId;
@@ -165,8 +176,7 @@ export function installDisplay(binding: InstallBinding, diff: PermissionDiff, re
   if ((diff.contextAdded ?? []).length) details.push(`Context keys it may read (granted with this approval): ${list(diff.contextAdded)}`);
   if (diff.toolsRemoved.length) details.push(`Tools it gives up: ${list(diff.toolsRemoved)}`);
   if (diff.permissionsRemoved.length) details.push(`Permissions it gives up: ${list(diff.permissionsRemoved)}`);
-  details.push(`All tools: ${binding.tools.length ? list(binding.tools) : 'none'}`);
-  details.push(`All permissions: ${binding.permissions.length ? list(binding.permissions) : 'none'}`);
+  details.push(...listLines('All tools', binding.tools), ...listLines('All permissions', binding.permissions));
   if ((binding.context ?? []).length) details.push(`All Context keys: ${list(binding.context)}`);
   const risks = installRisks(binding, diff);
   // The app author's words for its root request: only as the labelled reason, never as AuraOS's text.

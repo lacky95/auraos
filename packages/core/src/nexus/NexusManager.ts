@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { layout as releaseLayout } from '../release/paths.js';
-import { dropLeftoverOverlay, dropManifestOverlay } from '../catalog/index.js';
+import { dropManifestOverlay, endOverlayGrants, landOverlay } from '../catalog/index.js';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import type { AppManifest } from '../types/manifest.js';
 import type { OsEventBus as OsEventBusSingleton } from '../ipc/OsEventBus.js';
@@ -812,7 +812,7 @@ export class NexusManager {
             patches: opts.patched?.patches ?? opts.patch.order.length, treeDigest: binding.digest,
             buildInputs: { lockfileHash: prepared?.lockfileHash ?? null, builderImage: prepared?.builderImage ?? null },
           } : undefined;
-          dropLeftoverOverlay(releaseLayout(this.rootDataDir).overlayApps, this.scopeDefs, targetScope, manifest.id);
+          landOverlay(releaseLayout(this.rootDataDir).overlayApps, this.scopeDefs, targetScope, manifest);
           record = await installer.install(stagingDir, manifest, resolved, link, {
             keepProvenance: opts.action === 'app.patch.activate', ...(patched ? { extra: { patched } } : {}),
           });
@@ -999,7 +999,7 @@ export class NexusManager {
     if (opts.purge) await this.hostLifecycle?.retireApp(appId, scope);
     else await this.hostLifecycle?.reserveApp(appId, scope);
     await this.installerFor(scope).uninstall(appId, opts);
-    this.dropSettingsOverlay(appId, scope);
+    this.endSettingsOverlay(appId, scope, opts.purge === true);
     // Deregister (or unmask a lower-scope copy) immediately.
     this.onAppChanged?.(appId);
     this.bus?.emit('nexus:uninstall.complete', { id: appId });
@@ -1020,7 +1020,7 @@ export class NexusManager {
     const removed = existsSync(dest);
     await this.hostLifecycle?.retireApp(appId, scopeId);
     await this.installerFor(scopeId).uninstall(appId, { purge: true });
-    this.dropSettingsOverlay(appId, scopeId);
+    this.endSettingsOverlay(appId, scopeId, true);
     this.onAppChanged?.(appId);
     return { removed, dest };
   }
@@ -1028,11 +1028,14 @@ export class NexusManager {
   /**
    * The owner's tool and permission grants of an app (the settings overlay, Phase 6 O) end with its
    * installation, as they did when they lived in its manifest: a later install or a local copy under
-   * the same id earns them again. Only this copy's: one in another scope keeps its grants and revokes.
+   * the same id earns them again. The revokes end only with the app's data (`purge`: its setup approval ends too);
+   * otherwise they stay until the next copy lands (`landOverlay`). Only this copy's: one in another scope keeps its
+   * grants and revokes.
    */
-  private dropSettingsOverlay(appId: string, scope: ScopeId): void {
-    try { dropManifestOverlay(releaseLayout(this.rootDataDir).overlayApps, this.scopeDefs, scope, appId); }
-    catch (err) { console.warn(`[nexus] could not drop the settings overlay of ${appId}: ${(err as Error).message}`); }
+  private endSettingsOverlay(appId: string, scope: ScopeId, purge: boolean): void {
+    const dir = releaseLayout(this.rootDataDir).overlayApps;
+    try { if (purge) dropManifestOverlay(dir, this.scopeDefs, scope, appId); else endOverlayGrants(dir, scope, appId); }
+    catch (err) { console.warn(`[nexus] could not end the settings overlay of ${appId}: ${(err as Error).message}`); }
   }
 
   /**
@@ -1047,7 +1050,7 @@ export class NexusManager {
   async setAsideForOverwrite(appId: string, scopeId: ScopeId): Promise<{ trash: string | null; retained: boolean }> {
     const installer = this.installerFor(scopeId);
     await this.hostLifecycle?.revokeGrants(appId, scopeId);
-    this.dropSettingsOverlay(appId, scopeId);
+    this.endSettingsOverlay(appId, scopeId, false);
     const bound = await this.hostLifecycle?.boundInstallation(appId, scopeId);
     return installer.setAsideForOverwrite(appId, bound?.state === 'reserved' ? bound.installationId : null);
   }
