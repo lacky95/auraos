@@ -7,7 +7,7 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { ScopeDefinition, ScopedManifest } from '../scopes/types.js';
 import type { ManifestHostGuard } from '../app-hosts/manifestHostGuard.js';
 import { operationalBlock, type OperationalBlock } from '../contract/types.js';
-import { applyManifestOverlay, canonicalPermissionName, ManifestOverlayError, readManifestOverlay, writeManifestOverlay } from './manifestOverlay.js';
+import { applyManifestOverlay, canonicalPermissionName, ManifestOverlayError, readManifestOverlay, settleIdOnlyOverlays, writeManifestOverlay } from './manifestOverlay.js';
 import { systemIdentityRefusal } from '../security/systemIdentity.js';
 
 export interface AppRegistryOptions {
@@ -112,6 +112,9 @@ export class AppRegistry {
     // watcher reliable.
     for (const scope of this.scopes) {
       try { mkdirSync(scope.appsDir, { recursive: true }); } catch { /* best-effort */ }
+    }
+    if (this.opts.overlayAppsDir) {
+      settleIdOnlyOverlays(this.opts.overlayAppsDir, this.scopes.map((s) => s.id), (id, appId) => this.hasCopy(id, appId));
     }
 
     // Initial scan of all scope dirs in priority order (lower first so higher
@@ -238,18 +241,18 @@ export class AppRegistry {
   }
 
   /**
-   * One manifest file, the app's settings overlay applied (Phase 6 O), schema-checked. The
-   * overlay is keyed by the manifest's own id. An invalid overlay throws: the app is refused
+   * One manifest file, this copy's settings overlay applied (Phase 6 O), schema-checked. The
+   * overlay is keyed by scope and the manifest's own id. An invalid overlay throws: the copy is refused
    * like an invalid manifest, never loaded without the owner's revokes.
    */
-  private parseManifest(manifestPath: string, scopeId: string): AppManifest {
+  private parseManifest(manifestPath: string, scopeId: ScopeDefinition['id']): AppManifest {
     // An app can make it a fifo, which would hang the shell.
     if (!statSync(manifestPath).isFile()) throw new Error('app.manifest.json is not a file');
     const raw = JSON.parse(readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
     const dir = this.opts.overlayAppsDir;
     const id = raw['id'];
     if (typeof id === 'string') this.warnLegacyPermissions(raw, id, scopeId);
-    const overlay = dir && typeof id === 'string' ? readManifestOverlay(dir, id) : null;
+    const overlay = dir && typeof id === 'string' ? readManifestOverlay(dir, scopeId, id) : null;
     return AppManifestSchema.parse(applyManifestOverlay(raw, overlay), ZOD3);
   }
 
@@ -379,6 +382,19 @@ export class AppRegistry {
     return this.manifests.get(id)?.scopeId;
   }
 
+  private hasCopy(scopeId: string, appId: string): boolean {
+    return this.scopes.some((s) => s.id === scopeId && existsSync(join(s.appsDir, appId, 'app.manifest.json')));
+  }
+
+  /**
+   * The scope whose overlay speaks for the app: the running copy's; for an app that is not registered
+   * (refused for its overlay) its highest copy's, so its broken overlay still throws. Null: no copy.
+   */
+  private overlayScope(id: string): ScopeDefinition['id'] | null {
+    return this.getScopeId(id)
+      ?? [...this.scopes].sort((a, b) => b.priority - a.priority).find((s) => this.hasCopy(s.id, id))?.id ?? null;
+  }
+
   /**
    * D108: the permissions the owner revoked in the app's settings overlay (`permissions.remove`),
    * read now. It includes standing revokes of permissions the base does not declare (a ready
@@ -387,8 +403,9 @@ export class AppRegistry {
    */
   revokedPermissions(id: string): string[] {
     const dir = this.opts.overlayAppsDir;
-    if (!dir) return [];
-    return (readManifestOverlay(dir, id)?.permissions?.remove ?? []).map(canonicalPermissionName);
+    const scope = this.overlayScope(id);
+    if (!dir || !scope) return [];
+    return (readManifestOverlay(dir, scope, id)?.permissions?.remove ?? []).map(canonicalPermissionName);
   }
 
   /**
@@ -397,12 +414,13 @@ export class AppRegistry {
    */
   dropPermissionRevoke(id: string, permission: string): boolean {
     const dir = this.opts.overlayAppsDir;
-    if (!dir) return false;
-    const overlay = readManifestOverlay(dir, id);
+    const scope = this.overlayScope(id);
+    if (!dir || !scope) return false;
+    const overlay = readManifestOverlay(dir, scope, id);
     const ops = overlay?.permissions;
     const wanted = canonicalPermissionName(permission);
     if (!overlay || !ops?.remove.some((p) => canonicalPermissionName(p) === wanted)) return false;
-    writeManifestOverlay(dir, id, { ...overlay, permissions: { add: ops.add, remove: ops.remove.filter((p) => canonicalPermissionName(p) !== wanted) } });
+    writeManifestOverlay(dir, scope, id, { ...overlay, permissions: { add: ops.add, remove: ops.remove.filter((p) => canonicalPermissionName(p) !== wanted) } });
     return true;
   }
 
@@ -413,18 +431,20 @@ export class AppRegistry {
    */
   revokedTools(id: string): string[] {
     const dir = this.opts.overlayAppsDir;
-    if (!dir) return [];
-    return [...(readManifestOverlay(dir, id)?.tools?.remove ?? [])];
+    const scope = this.overlayScope(id);
+    if (!dir || !scope) return [];
+    return [...(readManifestOverlay(dir, scope, id)?.tools?.remove ?? [])];
   }
 
   /** D15b: an approved `app.setup.apply` that adds `tool` drops a standing revoke of it. True when one was dropped. */
   dropToolRevoke(id: string, tool: string): boolean {
     const dir = this.opts.overlayAppsDir;
-    if (!dir) return false;
-    const overlay = readManifestOverlay(dir, id);
+    const scope = this.overlayScope(id);
+    if (!dir || !scope) return false;
+    const overlay = readManifestOverlay(dir, scope, id);
     const ops = overlay?.tools;
     if (!overlay || !ops?.remove.includes(tool)) return false;
-    writeManifestOverlay(dir, id, { ...overlay, tools: { add: ops.add, remove: ops.remove.filter((t) => t !== tool) } });
+    writeManifestOverlay(dir, scope, id, { ...overlay, tools: { add: ops.add, remove: ops.remove.filter((t) => t !== tool) } });
     return true;
   }
 

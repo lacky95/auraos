@@ -71,7 +71,8 @@ export interface ReleaseLayout {
   writesHeld: string;
   pnpmStore: string;
   overlayApps: string;
-  overlayApp(appId: string): string;
+  /** The overlay of the copy of an app in one scope (`system`, `global` or `user`). */
+  overlayApp(scope: string, appId: string): string;
   overlayCapabilities: string;
   appWorkspaces: string;
   appPatches: string;
@@ -105,7 +106,7 @@ export function layout(dataRoot: string): ReleaseLayout {
     writesHeld: p(WRITES_HELD_FILE),
     pnpmStore: p(PNPM_STORE_DIR),
     overlayApps: p(OVERLAY_APPS_DIR),
-    overlayApp: (appId) => { assertAppId(appId); return p(`${OVERLAY_APPS_DIR}/${appId}.json`); },
+    overlayApp: (scope, appId) => { assertScope(scope); assertAppId(appId); return p(`${OVERLAY_APPS_DIR}/${scope}/${appId}.json`); },
     overlayCapabilities: p(OVERLAY_CAPABILITIES_FILE),
     appWorkspaces: p(APP_WORKSPACES_DIR),
     appPatches: p(APP_PATCHES_DIR),
@@ -130,6 +131,9 @@ export function assertJobId(job: unknown): asserts job is string {
 }
 export function assertReleaseId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !RELEASE_ID_RE.test(id) || id.startsWith(STAGING_PREFIX)) throw new Error(`bad release id ${JSON.stringify(id)}`);
+}
+export function assertScope(scope: unknown): asserts scope is 'system' | 'global' | 'user' {
+  if (scope !== 'system' && scope !== 'global' && scope !== 'user') throw new Error(`bad scope ${JSON.stringify(scope)}`);
 }
 export function assertAppId(appId: unknown): asserts appId is string {
   if (typeof appId !== 'string' || !APP_ID_RE.test(appId) || appId.includes('..')) throw new Error(`bad app id ${JSON.stringify(appId)}`);

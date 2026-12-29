@@ -37,16 +37,18 @@ test('release/paths.ts layout() spells every path exactly as layout.mjs, and ref
   assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort());
   const job = P.newJobId(new Date('2026-11-27T10:00:00.000Z'));
   assert.equal(job, L.newJobId(new Date('2026-11-27T10:00:00.000Z')));
-  const args = { release: '0.1.0-abcdef123456-1234abcd', staging: job, job, jobFiles: job, overlayApp: 'com.example.notes' };
+  const args = { release: '0.1.0-abcdef123456-1234abcd', staging: job, job, jobFiles: job, overlayApp: ['user', 'com.example.notes'] };
   for (const k of Object.keys(b)) {
-    const v = typeof b[k] === 'function' ? [a[k](args[k]), b[k](args[k])] : [a[k], b[k]];
+    const v = typeof b[k] === 'function' ? [a[k](...[args[k]].flat()), b[k](...[args[k]].flat())] : [a[k], b[k]];
     assert.equal(v[0], v[1], k);
   }
-  assert.equal(a.overlayApp('com.example.notes'), '/data/aura/overlay/apps/com.example.notes.json');
+  assert.equal(a.overlayApp('user', 'com.example.notes'), '/data/aura/overlay/apps/user/com.example.notes.json');
   assert.equal(a.overlayCapabilities, '/data/aura/overlay/capabilities.yaml');
   assert.equal(a.trustedKeys, '/data/aura/release/trusted-keys');
   for (const bad of ['../x', 'a/b', '', '.staging-x']) assert.throws(() => a.release(bad)), assert.throws(() => b.release(bad));
-  for (const bad of ['..', 'a/b', '', '../etc', 'a..b']) assert.throws(() => a.overlayApp(bad), bad), assert.throws(() => b.overlayApp(bad), bad);
+  for (const bad of ['..', 'a/b', '', '../etc', 'a..b']) {
+    for (const l of [a, b]) assert.throws(() => l.overlayApp('user', bad), bad), assert.throws(() => l.overlayApp(bad, 'com.example.notes'), bad);
+  }
   assert.throws(() => a.job('2026'));
   assert.equal(P.subpathOf('/data', '/data/aura/pnpm-store'), L.subpathOf('/data', '/data/aura/pnpm-store'));
   assert.throws(() => P.subpathOf('/data', '/data/../etc'));

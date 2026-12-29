@@ -13,7 +13,7 @@ export { AppCatalogService, type CatalogOptions, type InstallRecoveryOutcome } f
 export { appDisabledError } from './errors.js';
 export {
   MANIFEST_OVERLAY_VERSION, ManifestOverlayError, applyManifestOverlay, editManifestOverlay, manifestOverlayPath,
-  mergeManifestOverlays, normalizeManifestOverlay, overlayFromDiff, parseManifestOverlay, readManifestOverlay, writeManifestOverlay,
+  mergeManifestOverlays, normalizeManifestOverlay, overlayFromDiff, parseManifestOverlay, readManifestOverlay, settleIdOnlyOverlays, writeManifestOverlay,
   type ManifestOverlay, type OverlayEdit, type OverlayListOps,
 } from './manifestOverlay.js';
 import type { AppCatalog, CatalogPorts, InstallationBinding } from './types.js';

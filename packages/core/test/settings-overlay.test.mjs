@@ -133,14 +133,14 @@ test('a changed base still merges predictably (a release adds, drops, or takes o
 
 test('files: written atomically, deleted when empty, invalid ones throw', () => {
   const dir = mkdtempSync(join(tmpdir(), 'aura-overlay-'));
-  writeManifestOverlay(dir, 'com.example.notes', { v: 1, tools: { add: ['rg'], remove: [] } });
-  assert.deepEqual(readManifestOverlay(dir, 'com.example.notes'), { v: 1, tools: { add: ['rg'], remove: [] } });
-  writeManifestOverlay(dir, 'com.example.notes', { v: 1, tools: { add: [], remove: [] } });
+  writeManifestOverlay(dir, 'user', 'com.example.notes', { v: 1, tools: { add: ['rg'], remove: [] } });
+  assert.deepEqual(readManifestOverlay(dir, 'user', 'com.example.notes'), { v: 1, tools: { add: ['rg'], remove: [] } });
+  writeManifestOverlay(dir, 'user', 'com.example.notes', { v: 1, tools: { add: [], remove: [] } });
   assert.equal(existsSync(join(dir, 'com.example.notes.json')), false);
-  assert.equal(readManifestOverlay(dir, 'com.example.notes'), null);
+  assert.equal(readManifestOverlay(dir, 'user', 'com.example.notes'), null);
   writeFileSync(join(dir, 'com.example.bad.json'), '{"v":1,"tools":');
-  assert.throws(() => readManifestOverlay(dir, 'com.example.bad'), /com\.example\.bad\.json/);
-  assert.throws(() => readManifestOverlay(dir, '../x'), /bad app id/);
+  assert.throws(() => readManifestOverlay(dir, 'user', 'com.example.bad'), /com\.example\.bad\.json/);
+  assert.throws(() => readManifestOverlay(dir, 'user', '../x'), /bad app id/);
   assert.deepEqual(mergeManifestOverlays({ v: 1, tools: { add: ['a'], remove: ['b'] } }, { v: 1, tools: { add: ['b'], remove: [] } }), { v: 1, tools: { add: ['a', 'b'], remove: [] } });
 });
 
@@ -154,10 +154,9 @@ test('AppRegistry applies the overlay for every scope; an invalid overlay refuse
   put(scopes[1], 'io.user.app', { tools: [] });
   put(scopes[1], 'io.user.bad', { tools: ['git'] });
   const overlayApps = layout(join(root, 'data')).overlayApps;
-  writeManifestOverlay(overlayApps, 'com.aura.sys', { v: 1, tools: { add: ['rg'], remove: [] }, permissions: { add: ['apps.mount'], remove: ['apps.read'] } });
-  writeManifestOverlay(overlayApps, 'io.user.app', { v: 1, tools: { add: ['node'], remove: [] } });
-  mkdirSync(overlayApps, { recursive: true });
-  writeFileSync(join(overlayApps, 'io.user.bad.json'), JSON.stringify({ v: 1, tools: { add: ['x'], remove: ['x'] } }));
+  writeManifestOverlay(overlayApps, 'system', 'com.aura.sys', { v: 1, tools: { add: ['rg'], remove: [] }, permissions: { add: ['apps.mount'], remove: ['apps.read'] } });
+  writeManifestOverlay(overlayApps, 'user', 'io.user.app', { v: 1, tools: { add: ['node'], remove: [] } });
+  writeFileSync(join(overlayApps, 'user', 'io.user.bad.json'), JSON.stringify({ v: 1, tools: { add: ['x'], remove: ['x'] } }));
   const reg = new AppRegistry(scopes, { overlayAppsDir: overlayApps });
   const errors = [];
   const orig = console.error; console.error = (...a) => errors.push(a.join(' '));
@@ -168,29 +167,29 @@ test('AppRegistry applies the overlay for every scope; an invalid overlay refuse
   assert.equal(reg.has('io.user.bad'), false, 'refused, not loaded without the revoke');
   assert.ok(errors.some((e) => e.includes('io.user.bad')));
   // reloadFromDisk (manifest-edit's reload) sees a new overlay; the installed tree is untouched.
-  writeManifestOverlay(overlayApps, 'com.aura.sys', { v: 1 });
+  writeManifestOverlay(overlayApps, 'system', 'com.aura.sys', { v: 1 });
   reg.reloadFromDisk('com.aura.sys');
   assert.deepEqual(reg.getById('com.aura.sys').tools, ['git']);
   assert.deepEqual(JSON.parse(readFileSync(join(scopes[0].appsDir, 'com.aura.sys', 'app.manifest.json'), 'utf8')).tools, ['git']);
   // D108: the owner's revokes as the setup engine reads them (standing ones included); an invalid overlay throws.
-  writeManifestOverlay(overlayApps, 'io.user.app', { v: 1, permissions: { add: [], remove: ['notifications.send'] } });
+  writeManifestOverlay(overlayApps, 'user', 'io.user.app', { v: 1, permissions: { add: [], remove: ['notifications.send'] } });
   assert.deepEqual(reg.revokedPermissions('io.user.app'), ['notifications.send']);
   assert.deepEqual(reg.revokedPermissions('com.aura.sys'), []);
   assert.throws(() => reg.revokedPermissions('io.user.bad'));
   assert.equal(reg.dropPermissionRevoke('io.user.app', 'apps.mount'), false);
   assert.equal(reg.dropPermissionRevoke('io.user.app', 'notifications.send'), true);
   assert.deepEqual(reg.revokedPermissions('io.user.app'), []);
-  assert.equal(existsSync(join(overlayApps, 'io.user.app.json')), false, 'an empty overlay is deleted');
+  assert.equal(existsSync(join(overlayApps, 'user', 'io.user.app.json')), false, 'an empty overlay is deleted');
   assert.deepEqual(new AppRegistry(scopes).revokedPermissions('io.user.app'), [], 'no overlay dir: nothing revoked');
   // D15b: the same for capabilities (`tools.remove`).
-  writeManifestOverlay(overlayApps, 'io.user.app', { v: 1, tools: { add: [], remove: ['jq'] } });
+  writeManifestOverlay(overlayApps, 'user', 'io.user.app', { v: 1, tools: { add: [], remove: ['jq'] } });
   assert.deepEqual(reg.revokedTools('io.user.app'), ['jq']);
   assert.deepEqual(reg.revokedTools('com.aura.sys'), []);
   assert.throws(() => reg.revokedTools('io.user.bad'));
   assert.equal(reg.dropToolRevoke('io.user.app', 'git'), false);
   assert.equal(reg.dropToolRevoke('io.user.app', 'jq'), true);
   assert.deepEqual(reg.revokedTools('io.user.app'), []);
-  assert.equal(existsSync(join(overlayApps, 'io.user.app.json')), false, 'an empty overlay is deleted');
+  assert.equal(existsSync(join(overlayApps, 'user', 'io.user.app.json')), false, 'an empty overlay is deleted');
   assert.deepEqual(new AppRegistry(scopes).revokedTools('io.user.app'), [], 'no overlay dir: nothing revoked');
 });
 
@@ -265,14 +264,14 @@ test('migration: grant edits become ops and the tracked manifest is restored; ot
   // The effective manifest is what the owner had.
   const overlayApps = layout(c.opts.dataRoot).overlayApps;
   const restored = JSON.parse(readFileSync(join(c.repo, 'apps/com.aura.a/app.manifest.json'), 'utf8'));
-  const eff = applyManifestOverlay(restored, readManifestOverlay(overlayApps, 'com.aura.a'));
+  const eff = applyManifestOverlay(restored, readManifestOverlay(overlayApps, 'system', 'com.aura.a'));
   assert.deepEqual([eff.tools, eff.permissions, eff.services[0].tools], [editedA.tools, editedA.permissions, ['psql']]);
   // Idempotent: what is left is b (other fields), and applying again changes nothing.
   const again = overlayMigrationReport(c.opts);
   assert.deepEqual(again.apps.map((x) => x.appId), ['com.aura.b']);
-  const before = readFileSync(join(overlayApps, 'com.aura.b.json'), 'utf8');
+  const before = readFileSync(join(overlayApps, 'system', 'com.aura.b.json'), 'utf8');
   applyOverlayMigration(c.opts, again.digest);
-  assert.equal(readFileSync(join(overlayApps, 'com.aura.b.json'), 'utf8'), before);
+  assert.equal(readFileSync(join(overlayApps, 'system', 'com.aura.b.json'), 'utf8'), before);
 });
 
 test('migration: a tracked registry edited in place is reported only', () => {
@@ -299,11 +298,11 @@ test('the overlay ends with the installation: removing the app drops its grants 
   mkdirSync(join(scopes[2].appsDir, 'io.user.app'), { recursive: true });
   writeFileSync(join(scopes[2].appsDir, 'io.user.app', 'app.manifest.json'), JSON.stringify(base({ id: 'io.user.app' })));
   const overlayApps = layout(rootDataDir).overlayApps;
-  writeManifestOverlay(overlayApps, 'io.user.app', { v: 1, permissions: { add: ['apps.mount'], remove: [] } });
-  writeManifestOverlay(overlayApps, 'io.other.app', { v: 1, tools: { add: ['git'], remove: [] } });
+  writeManifestOverlay(overlayApps, 'user', 'io.user.app', { v: 1, permissions: { add: ['apps.mount'], remove: [] } });
+  writeManifestOverlay(overlayApps, 'user', 'io.other.app', { v: 1, tools: { add: ['git'], remove: [] } });
   await mgr.removeFromScope('io.user.app', 'user');
-  assert.equal(readManifestOverlay(overlayApps, 'io.user.app'), null);
-  assert.ok(readManifestOverlay(overlayApps, 'io.other.app'), 'other apps keep theirs');
+  assert.equal(readManifestOverlay(overlayApps, 'user', 'io.user.app'), null);
+  assert.ok(readManifestOverlay(overlayApps, 'user', 'io.other.app'), 'other apps keep theirs');
 });
 
 test('containers see the effective registry at /workspace/.aura/capabilities.yaml, read-only, in both layouts (systemTreeMount)', async () => {
@@ -312,4 +311,116 @@ test('containers see the effective registry at /workspace/.aura/capabilities.yam
   assert.deepEqual(systemTreeMount({ kind: 'checkout', hostRoot: '/srv/aura', nodeModulesVolume: 'nm', dataVolume: 'appdata' }, '.aura', '/workspace/.aura'), want);
   assert.deepEqual(systemTreeMount({ kind: 'release', releaseId: '0.1.0-0123456789ab-cafebabe', dataVolume: 'appdata' }, '.aura', '/workspace/.aura'), want);
   assert.equal(capabilityRegistryMount('/data').subpath, 'aura/overlay/capabilities.yaml', 'the path the shell writes');
+});
+
+// ── one overlay per installed copy ──────────────────────────────────────────
+
+/** Three scopes on disk, with the registry and NexusManager over them. */
+async function world() {
+  const { AppRegistry } = await import('../dist/catalog/AppRegistry.js');
+  const { NexusManager } = await import('../dist/nexus/NexusManager.js');
+  const root = mkdtempSync(join(tmpdir(), 'aura-overlay-scopes-'));
+  const scopes = [['system', 0], ['global', 1], ['user', 2]].map(([id, priority]) =>
+    ({ id, appsDir: join(root, id, 'apps'), dataDir: join(root, id, 'data'), immutable: id === 'system', priority }));
+  const rootDataDir = join(root, 'data');
+  const apps = layout(rootDataDir).overlayApps;
+  const put = (scope, m = {}, id = 'io.demo.app') => {
+    const dir = join(root, scope, 'apps', id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'app.manifest.json'), JSON.stringify(base({ id, ...m })));
+  };
+  const old = (doc, id = 'io.demo.app') => { mkdirSync(apps, { recursive: true }); writeFileSync(join(apps, `${id}.json`), typeof doc === 'string' ? doc : JSON.stringify(doc)); };
+  /** A shell start: a fresh registry over what is on disk (no watchers left behind). */
+  const boot = async () => { const r = new AppRegistry(scopes, { overlayAppsDir: apps }); await r.init(); await r.close(); return r; };
+  return { apps, put, old, boot, nexus: new NexusManager({ scopes, rootDataDir }) };
+}
+const held = (reg, id = 'io.demo.app') => { const m = reg.getById(id); return m ? [m.scopeId, m.tools, m.permissions] : null; };
+const GRANTS = { v: 1, tools: { add: ['git'], remove: [] }, permissions: { add: ['apps.port'], remove: ['apps.mount'] } };
+
+test('a copy in another scope starts with its own manifest only, and removing it leaves the other copy\'s grants and revokes', async () => {
+  const w = await world();
+  w.put('global', { permissions: ['apps.mount'] });
+  writeManifestOverlay(w.apps, 'global', 'io.demo.app', GRANTS);
+  const reg = await w.boot();
+  assert.deepEqual(held(reg), ['global', ['git'], ['apps.port']]);
+  w.put('user');
+  reg.reloadFromDisk('io.demo.app');
+  assert.deepEqual(held(reg), ['user', [], []], 'nothing of the global app\'s grants');
+  assert.deepEqual(reg.revokedPermissions('io.demo.app'), [], 'nor its revokes');
+  await w.nexus.removeFromScope('io.demo.app', 'user');
+  reg.reloadFromDisk('io.demo.app');
+  assert.deepEqual(held(reg), ['global', ['git'], ['apps.port']], 'the revoked apps.mount does not come back');
+  assert.deepEqual(reg.revokedPermissions('io.demo.app'), ['apps.mount']);
+});
+
+test('overwriting one copy drops only its own overlay', async () => {
+  const w = await world();
+  for (const s of ['global', 'user']) { w.put(s); writeManifestOverlay(w.apps, s, 'io.demo.app', GRANTS); }
+  await w.nexus.setAsideForOverwrite('io.demo.app', 'user');
+  assert.equal(readManifestOverlay(w.apps, 'user', 'io.demo.app'), null);
+  assert.deepEqual(readManifestOverlay(w.apps, 'global', 'io.demo.app'), GRANTS);
+});
+
+test('an upgrade from 0.0.72: grants written into each copy\'s manifest stay that copy\'s, and a system app\'s migrated edits do not reach a copy of it', async () => {
+  const c = checkout();
+  // `aura cap grant` of 0.0.72 on the system app, moved into the overlay; the user's copy holds its own grants.
+  c.write('apps/com.aura.a/app.manifest.json', c.j(base({ id: 'com.aura.a', tools: ['git', 'rg'], permissions: ['apps.mount'] })));
+  applyOverlayMigration(c.opts, overlayMigrationReport(c.opts).digest);
+  const { AppRegistry } = await import('../dist/catalog/AppRegistry.js');
+  const user = { id: 'user', appsDir: join(c.root, 'user', 'apps'), dataDir: join(c.root, 'user', 'data'), immutable: false, priority: 2 };
+  mkdirSync(join(user.appsDir, 'com.aura.a'), { recursive: true });
+  writeFileSync(join(user.appsDir, 'com.aura.a', 'app.manifest.json'), JSON.stringify(base({ id: 'com.aura.a', tools: ['jq'], permissions: ['apps.read'] })));
+  const system = { id: 'system', appsDir: c.opts.systemAppsDir, dataDir: join(c.root, 'sysdata'), immutable: true, priority: 0 };
+  const start = async (scopes) => { const r = new AppRegistry(scopes, { overlayAppsDir: layout(c.opts.dataRoot).overlayApps }); await r.init(); await r.close(); return r; };
+  assert.deepEqual(held(await start([system, user]), 'com.aura.a'), ['user', ['jq'], ['apps.read']]);
+  assert.deepEqual(held(await start([system]), 'com.aura.a'), ['system', ['git', 'rg'], ['apps.mount']], 'the system copy has them');
+});
+
+test('an old id-only file: the only copy keeps it whole', async () => {
+  const w = await world();
+  w.put('user', { permissions: ['apps.mount'] });
+  w.old(GRANTS);
+  assert.deepEqual(held(await w.boot()), ['user', ['git'], ['apps.port']]);
+  assert.equal(existsSync(join(w.apps, 'io.demo.app.json')), false, 'settled once');
+  assert.deepEqual(readManifestOverlay(w.apps, 'user', 'io.demo.app'), GRANTS);
+  w.put('global', { permissions: ['apps.mount'] });
+  assert.equal(readManifestOverlay(w.apps, 'global', 'io.demo.app'), null, 'a later copy gets nothing of it');
+});
+
+test('an old id-only file with several copies: every copy keeps the revokes, none gets the grants', async () => {
+  const w = await world();
+  for (const s of ['global', 'user']) w.put(s, { permissions: ['apps.mount', 'apps.read'] });
+  w.old(GRANTS);
+  const reg = await w.boot();
+  assert.deepEqual(held(reg), ['user', [], ['apps.read']]);
+  await w.nexus.removeFromScope('io.demo.app', 'user');
+  reg.reloadFromDisk('io.demo.app');
+  assert.deepEqual(held(reg), ['global', [], ['apps.read']]);
+});
+
+test('an old id-only file: no copy in sight keeps the revokes for every scope; beside an overlay of its own only the revokes are added', async () => {
+  const w = await world();
+  w.old(GRANTS);
+  w.put('user', { permissions: ['apps.mount'] }, 'io.own.app');
+  writeManifestOverlay(w.apps, 'user', 'io.own.app', { v: 1, tools: { add: ['jq'], remove: [] }, permissions: { add: ['apps.mount'], remove: [] } });
+  w.old(GRANTS, 'io.own.app');
+  const reg = await w.boot();
+  for (const s of ['system', 'global', 'user']) {
+    assert.deepEqual(readManifestOverlay(w.apps, s, 'io.demo.app'), { v: 1, permissions: { add: [], remove: ['apps.mount'] } }, s);
+  }
+  assert.deepEqual(held(reg, 'io.own.app'), ['user', ['jq'], []]);
+});
+
+test('an invalid old id-only file refuses every copy, and goes with the last one', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const w = await world();
+  for (const s of ['global', 'user']) w.put(s);
+  w.old('{');
+  const reg = await w.boot();
+  assert.equal(reg.has('io.demo.app'), false);
+  assert.throws(() => reg.revokedPermissions('io.demo.app'), /io\.demo\.app\.json/);
+  await w.nexus.removeFromScope('io.demo.app', 'user');
+  assert.equal((await w.boot()).has('io.demo.app'), false, 'still unclear: closed');
+  await w.nexus.removeFromScope('io.demo.app', 'global');
+  assert.equal(existsSync(join(w.apps, 'io.demo.app.json')), false, 'a later install is not refused for it');
 });

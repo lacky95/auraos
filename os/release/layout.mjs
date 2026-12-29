@@ -22,7 +22,7 @@
 //   aura/boot/writes-held             the release is verifying: mutating requests answer 503 (stream U)
 //   aura/pnpm-store                   the shared pnpm store of the throwaway builds
 //   aura/pnpm-store/metadata-cache    pnpm's registry metadata cache of those builds (offline-first needs it)
-//   aura/overlay/apps/<appId>.json    the settings overlay of one app (stream O)
+//   aura/overlay/apps/<scope>/<appId>.json   the settings overlay of one installed copy (stream O)
 //   aura/overlay/capabilities.yaml    the capability registry overlay (stream O)
 //   aura/workspaces/, aura/patches/   app patch workspaces and patch repositories (Track P)
 //   patches/system/                   the system patch store (Phase 7b, the D68 slot): a git repository with
@@ -92,7 +92,7 @@ export function layout(dataRoot) {
     writesHeld: p(WRITES_HELD_FILE),
     pnpmStore: p(PNPM_STORE_DIR),
     overlayApps: p(OVERLAY_APPS_DIR),
-    overlayApp: (appId) => { assertAppId(appId); return p(`${OVERLAY_APPS_DIR}/${appId}.json`); },
+    overlayApp: (scope, appId) => { assertScope(scope); assertAppId(appId); return p(`${OVERLAY_APPS_DIR}/${scope}/${appId}.json`); },
     overlayCapabilities: p(OVERLAY_CAPABILITIES_FILE),
     appWorkspaces: p(APP_WORKSPACES_DIR),
     appPatches: p(APP_PATCHES_DIR),
@@ -115,6 +115,9 @@ export function assertJobId(job) {
 }
 export function assertReleaseId(id) {
   if (typeof id !== 'string' || !RELEASE_ID_RE.test(id) || id.startsWith(STAGING_PREFIX)) throw new Error(`bad release id ${JSON.stringify(id)}`);
+}
+export function assertScope(scope) {
+  if (scope !== 'system' && scope !== 'global' && scope !== 'user') throw new Error(`bad scope ${JSON.stringify(scope)}`);
 }
 export function assertAppId(appId) {
   if (typeof appId !== 'string' || !APP_ID_RE.test(appId) || appId.includes('..')) throw new Error(`bad app id ${JSON.stringify(appId)}`);

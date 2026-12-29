@@ -343,7 +343,7 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
       const res = await manifestEditRoute({ request: post('http://x/api/admin/manifest-edit', body, { 'x-aura-operator': 'AAAAA-AAAAA-AAAAA-AAAAA' }) } as never) as Response;
       return { status: res.status, body: await res.json() as Record<string, unknown> };
     };
-    const overlay = (id: string) => JSON.parse(readFileSync(join(dataDir, 'aura/overlay/apps', `${id}.json`), 'utf8'));
+    const overlay = (id: string) => JSON.parse(readFileSync(join(dataDir, 'aura/overlay/apps', id === 'com.aura.settings' ? 'system' : 'user', `${id}.json`), 'utf8'));
     let r = await call({ appId: 'com.aura.settings', action: 'add-permission', permission: 'apps.mount' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual([r.body['changed'], r.body['permissions']], [true, ['apps.read', 'apps.mount']]);
@@ -379,7 +379,7 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     assert.deepEqual(rechecked, ['com.acme.profiled']);
     r = await call({ appId: 'com.acme.profiled', action: 'add-permission', permission: 'notifications.send' });
     assert.equal(r.body['changed'], true);
-    assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
+    assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/user/com.acme.profiled.json')), false, 'the standing revoke is gone');
     assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);
     // D15b: the same for a capability only the profile gives (`aura revoke caps`): a standing revoke, re-checked at once.
     rechecked.length = 0;
@@ -392,12 +392,12 @@ test('manifest-edit writes the settings overlay for every scope, a system app\'s
     assert.deepEqual(rechecked, ['com.acme.profiled']);
     r = await call({ appId: 'com.acme.profiled', action: 'add-tool', tool: 'jq' });
     assert.equal(r.body['changed'], true, JSON.stringify(r.body));
-    assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/com.acme.profiled.json')), false, 'the standing revoke is gone');
+    assert.equal(existsSync(join(dataDir, 'aura/overlay/apps/user/com.acme.profiled.json')), false, 'the standing revoke is gone');
     assert.deepEqual(rechecked, ['com.acme.profiled', 'com.acme.profiled']);
     // D15/D15b amendment: the re-check names who made the edit (the persisted blocked reason says who revoked it).
     assert.deepEqual(recheckBy.slice(-2), ['operator', 'operator']);
     // A corrupt overlay is refused, not overwritten.
-    writeFileSync(join(dataDir, 'aura/overlay/apps/com.acme.notes.json'), '{');
+    writeFileSync(join(dataDir, 'aura/overlay/apps/user/com.acme.notes.json'), '{');
     r = await call({ appId: 'com.acme.notes', action: 'add-tool', tool: 'x' });
     assert.deepEqual([r.status, r.body['error']], [500, 'overlay-invalid']);
   });

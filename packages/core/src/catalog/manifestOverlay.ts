@@ -1,7 +1,7 @@
 /**
  * The settings overlay (Phase 6 stream O, level 1 of 5.5): the owner's grants on an app, kept
- * beside the installed tree instead of in it. One file per app at
- * `/data/aura/overlay/apps/<appId>.json` (release/paths.ts `overlayApp`):
+ * beside the installed tree instead of in it. One file per installed copy (a scope holds at most
+ * one copy of an app) at `/data/aura/overlay/apps/<scope>/<appId>.json` (release/paths.ts `overlayApp`):
  *
  *   { v: 1,
  *     tools:       { add: [...], remove: [...] },
@@ -19,11 +19,16 @@
  *
  * Merge rule per list: the base list without `remove`, then `add` (in order, no duplicates).
  * A service template the base no longer declares is ignored (its ops wait for it). An overlay
- * that is present but invalid fails closed: the registry refuses the app (like an invalid
+ * that is present but invalid fails closed: the registry refuses that copy (like an invalid
  * manifest) rather than silently dropping a revoke.
+ *
+ * Before 2026-12-29 there was one file per app id (`apps/<appId>.json`), read by every copy of it.
+ * `settleIdOnlyOverlays` gives such a file to the copies it was for, once, before the registry
+ * loads anything; one that is still there (invalid, or not writable) refuses every copy.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import type { ScopeId } from '../scopes/types.js';
 import { LEGACY_MANIFEST_PERMISSIONS } from '../types/manifest.js';
 
 export const MANIFEST_OVERLAY_VERSION = 1;
@@ -70,10 +75,15 @@ const canonicalPermissions = (v: unknown): unknown =>
 const APP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const ITEM_MAX = 256;
 
-/** The overlay file of one app in an overlay apps dir. */
-export function manifestOverlayPath(overlayAppsDir: string, appId: string): string {
+/** The overlay file of one app in an overlay apps dir as it was before scopes (`settleIdOnlyOverlays`). */
+export function idOnlyOverlayPath(overlayAppsDir: string, appId: string): string {
   if (!APP_ID_RE.test(appId) || appId.includes('..')) throw new ManifestOverlayError(`bad app id ${JSON.stringify(appId)}`);
   return join(overlayAppsDir, `${appId}.json`);
+}
+
+/** The overlay file of the copy of an app in one scope. */
+export function manifestOverlayPath(overlayAppsDir: string, scope: ScopeId, appId: string): string {
+  return idOnlyOverlayPath(join(overlayAppsDir, scope), appId);
 }
 
 function parseOps(v: unknown, where: string): OverlayListOps {
@@ -120,9 +130,17 @@ export function parseManifestOverlay(doc: unknown): ManifestOverlay {
   return out;
 }
 
-/** The app's overlay, or null when it has none. Throws ManifestOverlayError on an unreadable or invalid file. */
-export function readManifestOverlay(overlayAppsDir: string, appId: string): ManifestOverlay | null {
-  const path = manifestOverlayPath(overlayAppsDir, appId);
+/**
+ * The overlay of the app's copy in `scope`, or null when it has none. Throws ManifestOverlayError on an
+ * unreadable or invalid file, and while an id-only file of the app is not settled: whose it is, is unknown.
+ */
+export function readManifestOverlay(overlayAppsDir: string, scope: ScopeId, appId: string): ManifestOverlay | null {
+  const old = idOnlyOverlayPath(overlayAppsDir, appId);
+  if (readOverlayFile(old)) throw new ManifestOverlayError(`${old}: not settled yet (it names no scope); AuraOS settles it when it starts`);
+  return readOverlayFile(manifestOverlayPath(overlayAppsDir, scope, appId));
+}
+
+function readOverlayFile(path: string): ManifestOverlay | null {
   if (!existsSync(path)) return null;
   let doc: unknown;
   try { doc = JSON.parse(readFileSync(path, 'utf-8')); }
@@ -143,12 +161,12 @@ export function normalizeManifestOverlay(o: ManifestOverlay): ManifestOverlay | 
   return out.tools || out.permissions || out.services ? out : null;
 }
 
-/** Write (atomically) or, when empty, delete the app's overlay. */
-export function writeManifestOverlay(overlayAppsDir: string, appId: string, overlay: ManifestOverlay): void {
-  const path = manifestOverlayPath(overlayAppsDir, appId);
+/** Write (atomically) or, when empty, delete the overlay of the app's copy in `scope`. */
+export function writeManifestOverlay(overlayAppsDir: string, scope: ScopeId, appId: string, overlay: ManifestOverlay): void {
+  const path = manifestOverlayPath(overlayAppsDir, scope, appId);
   const doc = normalizeManifestOverlay(overlay);
   if (!doc) { rmSync(path, { force: true }); return; }
-  mkdirSync(overlayAppsDir, { recursive: true });
+  mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.aura-new-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n', { mode: 0o644 });
   renameSync(tmp, path);
@@ -339,4 +357,47 @@ export function overlayFromDiff(base: Record<string, unknown>, local: Record<str
     (out.services ??= {})[String(l['name'])] = { tools: ops };
   }
   return normalizeManifestOverlay(out);
+}
+
+/** The revokes of an overlay, without its grants. */
+function revokesOf(o: ManifestOverlay): ManifestOverlay {
+  const only = (ops: OverlayListOps | undefined): OverlayListOps => ({ add: [], remove: ops?.remove ?? [] });
+  return {
+    v: 1, tools: only(o.tools), permissions: only(o.permissions),
+    services: Object.fromEntries(Object.entries(o.services ?? {}).map(([name, s]) => [name, { tools: only(s.tools) }])),
+  };
+}
+
+/**
+ * Give every id-only overlay file to the copies of its app, then delete it. The file does not say whose
+ * grants it holds, so nothing may gain by it and no revoke may be lost:
+ *   - one installed copy, without an overlay of its own: the file is that copy's, whole;
+ *   - several copies: each gets the revokes, none gets the grants (the owner grants again);
+ *   - no copy in sight: every scope gets the revokes;
+ *   - a copy with its own overlay already (an older build ran in between): the revokes are added to it.
+ * Safe to repeat after an interruption. An invalid file stays, and readManifestOverlay refuses for it.
+ */
+export function settleIdOnlyOverlays(
+  overlayAppsDir: string, scopes: readonly ScopeId[], hasCopy: (scope: ScopeId, appId: string) => boolean,
+): void {
+  if (!existsSync(overlayAppsDir)) return;
+  for (const e of readdirSync(overlayAppsDir, { withFileTypes: true })) {
+    if (e.isDirectory() || !e.name.endsWith('.json')) continue;
+    const appId = e.name.slice(0, -'.json'.length);
+    try {
+      const path = idOnlyOverlayPath(overlayAppsDir, appId);
+      const old = readOverlayFile(path);
+      if (!old) continue;
+      const copies = scopes.filter((s) => hasCopy(s, appId));
+      for (const scope of copies.length ? copies : scopes) {
+        const own = readOverlayFile(manifestOverlayPath(overlayAppsDir, scope, appId));
+        const next = copies.length === 1 && !own ? old : mergeManifestOverlays(own, revokesOf(old));
+        writeManifestOverlay(overlayAppsDir, scope, appId, next);
+      }
+      rmSync(path, { force: true });
+      console.log(`[overlay] ${appId}: its id-only overlay is settled (${copies.length === 1 ? `the ${copies[0]} copy's` : `revokes only, for ${copies.join(' and ') || 'every scope'}`})`);
+    } catch (err) {
+      console.error(`[overlay] ${appId}: its id-only overlay could not be settled, so the app is refused: ${(err as Error).message}`);
+    }
+  }
 }

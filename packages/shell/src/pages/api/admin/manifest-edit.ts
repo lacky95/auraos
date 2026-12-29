@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   applyManifestOverlay, closestName, closestPermission, editManifestOverlay, isKnownPermission, listToolchainBinaries, namedTools,
-  readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type ManifestOverlay, type OverlayEdit,
+  readAliasMap, readManifestOverlay, releasePaths, toolchainMirrorBin, toolsGrant, writeManifestOverlay, type ManifestOverlay, type OverlayEdit, type ScopeId,
 } from '@aura/core';
 import { appInstallHomes, liveCapabilityDeps, placeGrantedCapabilities, resolveRegistry } from '../../../lib/capabilities.ts';
 import { overlayService } from '../../../lib/overlays/service.ts';
@@ -15,8 +15,8 @@ import { auditOwner, manifestEditLevel, ownerAction, type OwnerActor } from '../
  * so it works from anywhere (terminal sandboxes, sibling containers, the host).
  *
  * Phase 6 O (settings overlay): the edit is written as add/remove ops to the
- * app's overlay `/data/aura/overlay/apps/<appId>.json` (core
- * manifestOverlay.ts), never into `app.manifest.json`: installed trees and
+ * overlay of the app's running copy, `/data/aura/overlay/apps/<scope>/<appId>.json`
+ * (core manifestOverlay.ts), never into `app.manifest.json`: installed trees and
  * the release stay untouched, in every scope. The registry applies the
  * overlay when it loads the manifest; this route reloads the app and
  * refreshes its running instances' /aura/my-tools (no respawn). Whether an
@@ -123,9 +123,11 @@ export const POST: APIRoute = async (ctx) => {
   let base: Record<string, unknown>;
   try { base = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>; }
   catch (err) { return json({ error: 'manifest-parse-failed', message: `${appId}'s app.manifest.json is not valid JSON: ${(err as Error).message}` }, 500); }
+  // The copy this edit is about: the one the manifest above is of (getAppDir answers the system tree for an unregistered app).
+  const scope = mgr.registry.getScopeId(appId) ?? 'system';
   const overlayApps = releasePaths.layout(mgr.getDataDir()).overlayApps;
   let overlay: ManifestOverlay | null;
-  try { overlay = readManifestOverlay(overlayApps, appId); }
+  try { overlay = readManifestOverlay(overlayApps, scope, appId); }
   catch { return json({ error: 'overlay-invalid', message: `${appId}'s settings overlay is invalid: fix or remove it (diagnose/overlay names the problem); the app is refused until then.` }, 500); }
   const manifest = applyManifestOverlay(base, overlay);
 
@@ -138,8 +140,8 @@ export const POST: APIRoute = async (ctx) => {
   if (unknownTool) return json(unknownTool, 404);
 
   // The owner decides this exact edit (D50).
-  const edit: { appId: string; action: Action; tool?: string; tools?: string[]; permission?: string; service?: string } = {
-    appId, action,
+  const edit: { appId: string; scope: ScopeId; action: Action; tool?: string; tools?: string[]; permission?: string; service?: string } = {
+    appId, scope, action, // the scope: an approval for one copy never lands on another
     ...(PERMISSION_ACTIONS.has(action) ? { permission: body.permission! } : {}),
     ...(SERVICE_ACTIONS.has(action) ? { service: body.service! } : {}),
     ...(setTools ? { tools: setTools } : !PERMISSION_ACTIONS.has(action) ? { tool: tool! } : {}),
@@ -148,7 +150,7 @@ export const POST: APIRoute = async (ctx) => {
     action: 'admin.manifest-edit', level: manifestEditLevel(edit), payload: edit,
     title: editTitle(edit),
     details: [
-      `App: ${appId} (${mgr.registry.getScopeId(appId) ?? 'unknown'} scope)`,
+      `App: ${appId} (${scope} scope)`,
       ...(edit.service ? [`Sidecar template: ${edit.service}`] : []),
       ...(edit.tools ?? (edit.tool ? [edit.tool] : [])).includes('docker') ? ['Warning: docker controls the container runtime, which is root on the host.'] : [],
       ...(edit.tools ?? (edit.tool ? [edit.tool] : [])).includes('*') ? ['Warning: * grants every tool AuraOS can provide.'] : [],
@@ -179,7 +181,7 @@ export const POST: APIRoute = async (ctx) => {
     const suggest = unknown ? closestPermission(perm) : null;
 
     if (changed) {
-      const failed = saveOverlay(overlayApps, appId, r.overlay);
+      const failed = saveOverlay(overlayApps, scope, appId, r.overlay);
       if (failed) return failed;
       await auditOwner(admin, `manifest.${action}`, { target: `app:${appId}`, detail: { permission: perm, overlay: true } });
     }
@@ -245,7 +247,7 @@ export const POST: APIRoute = async (ctx) => {
     // A tool the app lacks is kept but not provisioned — tell the caller.
     const appHolds = tool === '*' || tool === '#' || toolsGrant(appTools, tool!, {}, readAliasMap(toolchainMirrorBin(mgr.getDataDir())));
     if (changed) {
-      const failed = saveOverlay(overlayApps, appId, r.overlay);
+      const failed = saveOverlay(overlayApps, scope, appId, r.overlay);
       if (failed) return failed;
       await auditOwner(admin, `manifest.${action}`, { target: `app:${appId}`, detail: { service: body.service, tool, overlay: true } });
     }
@@ -273,7 +275,7 @@ export const POST: APIRoute = async (ctx) => {
   const nextTools = changed ? listOf(applyManifestOverlay(base, r.overlay)['tools']) : tools;
 
   if (changed) {
-    const failed = saveOverlay(overlayApps, appId, r.overlay);
+    const failed = saveOverlay(overlayApps, scope, appId, r.overlay);
     if (failed) return failed;
     await auditOwner(admin, `manifest.${action}`, { target: `app:${appId}`, detail: { ...(action === 'set-tools' ? { tools: nextTools } : { tool }), overlay: true } });
 
@@ -321,8 +323,8 @@ async function recheckSetup(mgr: { setup?: { recheck(appId: string, opts?: { by?
 const listOf = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 /** Write the app's overlay (/data, never the installed tree); a Response when that failed (names the app, not the path). */
-function saveOverlay(dir: string, appId: string, overlay: ManifestOverlay): Response | null {
-  try { writeManifestOverlay(dir, appId, overlay); return null; }
+function saveOverlay(dir: string, scope: ScopeId, appId: string, overlay: ManifestOverlay): Response | null {
+  try { writeManifestOverlay(dir, scope, appId, overlay); return null; }
   catch (err) {
     return json({ error: 'write-failed', message: `${appId}'s settings overlay could not be written (${(err as NodeJS.ErrnoException).code ?? 'error'}).` }, 500);
   }

@@ -997,7 +997,7 @@ export class NexusManager {
     if (opts.purge) await this.hostLifecycle?.retireApp(appId, scope);
     else await this.hostLifecycle?.reserveApp(appId, scope);
     await this.installerFor(scope).uninstall(appId, opts);
-    this.dropSettingsOverlay(appId);
+    this.dropSettingsOverlay(appId, scope);
     // Deregister (or unmask a lower-scope copy) immediately.
     this.onAppChanged?.(appId);
     this.bus?.emit('nexus:uninstall.complete', { id: appId });
@@ -1018,7 +1018,7 @@ export class NexusManager {
     const removed = existsSync(dest);
     await this.hostLifecycle?.retireApp(appId, scopeId);
     await this.installerFor(scopeId).uninstall(appId, { purge: true });
-    this.dropSettingsOverlay(appId);
+    this.dropSettingsOverlay(appId, scopeId);
     this.onAppChanged?.(appId);
     return { removed, dest };
   }
@@ -1026,11 +1026,16 @@ export class NexusManager {
   /**
    * The owner's tool and permission grants of an app (the settings overlay, Phase 6 O) end with its
    * installation, as they did when they lived in its manifest: a later install or a local copy under
-   * the same id earns them again.
+   * the same id earns them again. Only this copy's: one in another scope keeps its grants and revokes.
    */
-  private dropSettingsOverlay(appId: string): void {
-    try { rmSync(releaseLayout(this.rootDataDir).overlayApp(appId), { force: true }); }
-    catch (err) { console.warn(`[nexus] could not drop the settings overlay of ${appId}: ${(err as Error).message}`); }
+  private dropSettingsOverlay(appId: string, scope: ScopeId): void {
+    try {
+      const L = releaseLayout(this.rootDataDir);
+      rmSync(L.overlayApp(scope, appId), { force: true });
+      // An id-only file the boot could not settle refuses every copy: it goes with the last one.
+      const other = this.scopeDefs.some((s) => s.id !== scope && existsSync(join(s.appsDir, appId, 'app.manifest.json')));
+      if (!other) rmSync(join(L.overlayApps, `${appId}.json`), { force: true });
+    } catch (err) { console.warn(`[nexus] could not drop the settings overlay of ${appId}: ${(err as Error).message}`); }
   }
 
   /**
@@ -1045,7 +1050,7 @@ export class NexusManager {
   async setAsideForOverwrite(appId: string, scopeId: ScopeId): Promise<{ trash: string | null; retained: boolean }> {
     const installer = this.installerFor(scopeId);
     await this.hostLifecycle?.revokeGrants(appId, scopeId);
-    this.dropSettingsOverlay(appId);
+    this.dropSettingsOverlay(appId, scopeId);
     const bound = await this.hostLifecycle?.boundInstallation(appId, scopeId);
     return installer.setAsideForOverwrite(appId, bound?.state === 'reserved' ? bound.installationId : null);
   }

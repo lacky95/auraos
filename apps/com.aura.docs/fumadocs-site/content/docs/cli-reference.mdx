@@ -261,7 +261,7 @@ aura port expose com.example.opsconsole:5173 --host --sticky
 
 | Command | What it does | Key flags |
 |---|---|---|
-| `aura grant perms <app> [names...]` | Add manifest permissions (system apps too); takes effect immediately. Grants and revokes are kept in the app's settings overlay (`/data/aura/overlay/apps/<app>.json`), never in its installed files. No names → picker (unchecking revokes). No app either → picks the app too. | — |
+| `aura grant perms <app> [names...]` | Add manifest permissions (system apps too); takes effect immediately. Grants and revokes are kept in the app's settings overlay (`/data/aura/overlay/apps/<scope>/<app>.json`, one per installed copy: a copy in another scope has its own), never in its installed files. No names → picker (unchecking revokes). No app either → picks the app too. | — |
 | `aura grant caps <app> [names...]` | Add capabilities to the app's `tools[]` and hot-refresh running instances (no respawn). `'*'` grants all, `'#'` all-except. No names → picker showing what is already granted. | `-i, --interactive` (picker even when names are given) |
 | `aura revoke perms <app> <names...>` | Remove manifest permissions. | — |
 | `aura revoke caps <app> <names...>` | Remove capabilities from the app's manifest and restart its running instances. Also gone from every OS sidecar of the app. | — |

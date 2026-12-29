@@ -232,7 +232,8 @@ export function applyOverlayMigration(opts: OverlayMigrationOptions, digest: str
   const result: OverlayMigrationResult = { applied: true, overlays: [], restored: [], movedAside: [] };
   for (const a of report.apps) {
     if (a.ops) {
-      writeManifestOverlay(overlayApps, a.appId, mergeManifestOverlays(readManifestOverlay(overlayApps, a.appId), a.ops));
+      // The tracked manifest is the system copy's; a user's or global copy of the id keeps its own.
+      writeManifestOverlay(overlayApps, 'system', a.appId, mergeManifestOverlays(readManifestOverlay(overlayApps, 'system', a.appId), a.ops));
       result.overlays.push(a.appId);
     }
     if (a.restore) {
