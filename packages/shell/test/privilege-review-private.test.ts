@@ -26,7 +26,7 @@ const manifests = [
   { ...base, id: PLAIN },
 ];
 
-type Instance = { instanceId: string; appId: string; uid?: number; runAs?: string; owner?: string; inPool?: boolean };
+type Instance = { instanceId: string; appId: string; uid?: number; runAs?: string; owner?: string; inPool?: boolean; state?: string };
 let instances: Instance[];
 let granted: { user: string; installation: string } | null;
 let effectiveHome: () => 'app' | 'private' | null;
@@ -34,6 +34,10 @@ let users: Record<string, { uid: number; gid: number; state: string }>;
 let grantsFail: boolean;
 let asked: string[];
 let gateRuns = 0;
+let installation: Record<string, unknown>;
+let policy: Record<string, string>;
+let block: { message: string } | null;
+let runtimeIdentity: string;
 afterEach(() => assert.equal(gateRuns, 0, 'the review is read-only: it never runs the start gate'));
 
 beforeEach(() => {
@@ -43,19 +47,23 @@ beforeEach(() => {
   users = { default: { uid: 1000, gid: 1000, state: 'active' }, bob: { uid: 100_000, gid: 100_000, state: 'active' } };
   grantsFail = false;
   asked = [];
-  const installation = { installationId: INSTALL, runAs: 'app' };
+  policy = { 'app-private-home': 'grant' };
+  block = null;
+  runtimeIdentity = 'enforced';
+  delete (manifests[1] as Record<string, unknown>)['execution'];
+  installation = { installationId: INSTALL, runAs: 'app' };
   g['__aura_app_manager__'] = {
     registry: { getAll: () => manifests, getById: (id: string) => manifests.find((m) => m.id === id) },
     getAllInstances: () => instances,
     ensureInstallation: async () => ({ installation }),
     installationRunAs: async () => installation,
     appGrantBinding: async () => ({ scope: 'user', installationId: INSTALL }),
-    resolveRuntime: async () => ({ runtime: 'container', capabilities: CAPS, module: {}, settings: {} }),
+    resolveRuntime: async () => ({ runtime: 'container', capabilities: { ...CAPS, identity: runtimeIdentity }, module: {}, settings: {} }),
     sourceModeOf: () => ({ mode: 'closed' }),
     lastAppStart: () => undefined,
     setup: {
       effectiveHome: (appId: string) => { asked.push(appId); return effectiveHome(); },
-      knownBlock: () => ({ message: 'its setup is blocked' }),
+      knownBlock: () => block,
       manifestView: (_id: string, m: unknown) => m,
       // On a lost authorization the start gate blocks the app and stops it: never from a report.
       check: () => { gateRuns += 1; return Promise.resolve({ ok: false, block: { message: 'gate' } }); },
@@ -64,7 +72,7 @@ beforeEach(() => {
   g['__auraAuthServices'] = {
     version: Number.MAX_SAFE_INTEGER,
     identity: { getApp: async () => ({ uid: APP_UID, gid: APP_UID, state: 'active' }), getUser: async (id: string) => users[id] ?? null },
-    securityPolicy: { get: async () => ({ 'app-private-home': 'grant' }) },
+    securityPolicy: { get: async () => policy },
     grants: {
       get: async (subject: { kind: string; id: string }, permission: string, scope: { kind: string; id: string }) => {
         if (grantsFail) throw new Error('the grants can\'t be read');
@@ -77,7 +85,8 @@ beforeEach(() => {
 
 async function look(appId = APP) {
   const row = (await privilegeReview()).rows.find((r) => r.appId === appId)!;
-  return { mismatched: row.mismatched, expected: row.instances[0]!.expectedUid, reason: row.instances[0]!.expectedReason, runAs: row.instances[0]!.runAs };
+  return { mismatched: row.mismatched, expected: row.instances[0]!.expectedUid, reason: row.instances[0]!.expectedReason, runAs: row.instances[0]!.runAs,
+    notJudged: row.notJudged, state: row.instances[0]!.state, restartHelps: row.instances[0]!.restartHelps, missing: row.instances[0]!.missing };
 }
 
 test('an app with a home.private grant that counts runs as its user: no mismatch, and the review says why', async () => {
@@ -137,4 +146,41 @@ test('the same app set up with its App Home, and an app that declares none, are 
   asked = [];
   assert.deepEqual([(await look(PLAIN)).mismatched, (await look(PLAIN)).expected], [[], APP_UID]);
   assert.deepEqual(asked, [], 'no setup is looked up for it');
+});
+
+test('an instance being created, or failed before it had a uid, is not judged and says its state; a running one is a mismatch', async () => {
+  for (const [state, mismatched, notJudged] of [['creating', [], [APP]], ['error', [], [APP]], ['resumed', [APP], []]] as const) {
+    instances = [{ instanceId: APP, appId: APP, owner: 'default', state }];
+    const r = await look();
+    assert.deepEqual([r.mismatched, r.notJudged, r.state], [mismatched, notJudged, state]);
+  }
+});
+
+test('a private app switched to root: no restart is advised, and the review says why it would not start', async () => {
+  installation['runAs'] = 'root';
+  let r = await look();
+  assert.deepEqual([r.mismatched, r.expected, r.restartHelps], [[APP], 0, false]);
+  assert.equal(r.missing, `a root installation gets no Private Home (switch it back: aura admin apps run-as ${APP} app)`);
+  // Once the start gate has refused it, the setup is blocked and says so itself.
+  effectiveHome = () => null;
+  block = { message: 'its setup is blocked' };
+  r = await look();
+  assert.deepEqual([r.mismatched, r.restartHelps, r.missing], [[APP], false, 'its setup is blocked']);
+});
+
+test('other refused starts: no restart is advised, and the review says what is missing', async () => {
+  const wrong = () => { instances = [{ instanceId: PLAIN, appId: PLAIN, uid: 1000, runAs: 'user', owner: 'default', state: 'resumed' }]; };
+  wrong();
+  assert.deepEqual([(await look(PLAIN)).restartHelps, (await look(PLAIN)).missing], [true, undefined], 'nothing in the way: restart it');
+  (manifests[1] as Record<string, unknown>)['execution'] = { runAs: 'root', reason: 'r' };
+  policy = { ...policy, 'app-root-execution': 'approve' };
+  assert.match((await look(PLAIN)).missing!, /^its root request is not approved \(approve it: /);
+  policy = { ...policy, 'app-root-execution': 'refuse' };
+  assert.equal((await look(PLAIN)).missing, 'root execution is turned off (security option app-root-execution)');
+  delete (manifests[1] as Record<string, unknown>)['execution'];
+  installation['runAsMigration'] = { to: 'app', startedAt: 0, journal: 'j' };
+  assert.match((await look(PLAIN)).missing!, /^its last run-as change did not finish \(restore it: .* --recover\)$/);
+  delete installation['runAsMigration'];
+  runtimeIdentity = 'none';
+  assert.equal((await look(PLAIN)).missing, 'its runtime can\'t run it as its own identity');
 });

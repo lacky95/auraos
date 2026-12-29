@@ -120,6 +120,8 @@ export interface PrivilegeReviewInstance {
   uid: number | null;
   /** How it was started, from the same source as `uid`. */
   runAs?: 'root' | 'app' | 'user' | null;
+  /** Its lifecycle state (types/lifecycle.ts). */
+  state?: string;
   /** Absent: unknown. */
   home?: InstanceHomeNow;
 }
@@ -128,6 +130,10 @@ export interface PrivilegeReviewInstance {
 export interface PrivilegeReviewInstanceRow extends Omit<PrivilegeReviewInstance, 'home'> {
   expectedUid: number | null;
   expectedReason: string;
+  /** Of a mismatched instance only: whether a restart would start it with the uid it should have. */
+  restartHelps?: boolean;
+  /** Why a restart would not start it, in one short sentence naming what is missing. */
+  missing?: string;
 }
 
 export interface PrivilegeReviewInput {
@@ -141,6 +147,8 @@ export interface PrivilegeReviewInput {
   needs: PrivilegeNeed[];
   /** Running instances: the uid each runs as and the home environment each is authorized for now. */
   instances: PrivilegeReviewInstance[];
+  /** Why the app would not start now, as far as the caller knows (an unapproved root request is found here). */
+  startRefused?: string | null;
   /** The last start under `runAs: app` since the shell started. */
   lastAppStart?: { at: string; ok: boolean; error?: string };
   /** The manifest's root request (identity/execution.ts): its digest and the author's reason. */
@@ -159,7 +167,7 @@ export type PrivilegeVerdict = 'app' | 'ready' | 'needs-review' | 'blocked' | 'r
  */
 export type ExecutionState = 'app' | 'session-host' | 'approved-root' | 'legacy-root' | 'not-approved' | 'unrecorded';
 
-export interface PrivilegeReviewRow extends Omit<PrivilegeReviewInput, 'instances'> {
+export interface PrivilegeReviewRow extends Omit<PrivilegeReviewInput, 'instances' | 'startRefused'> {
   instances: PrivilegeReviewInstanceRow[];
   migration: AppMigrationEntry | null;
   /**
@@ -176,9 +184,14 @@ export interface PrivilegeReviewRow extends Omit<PrivilegeReviewInput, 'instance
   elevated: string[];
   /**
    * Instances that don't run as `expectedUid` (a session host: those whose sessions run as uid 0).
-   * Fail closed: an unknown uid or an unknown expectation is a mismatch, except a session host's unknown uid.
+   * Fail closed: an unknown uid or an unknown expectation is a mismatch, except for the ones in `notJudged`.
    */
   mismatched: string[];
+  /**
+   * Instances with no uid to judge, never to be read as ok: still being created, failed before they got one
+   * (their `state` says which), or a session host whose uid is unknown.
+   */
+  notJudged: string[];
   execution: ExecutionState;
 }
 
@@ -206,6 +219,16 @@ function expectedIdentity(i: PrivilegeReviewInput, x: PrivilegeReviewInstance, s
   return { uid: null, reason: `its home environment is not known to be authorized: ${home.reason}` };
 }
 
+/** What keeps a restart from starting a mismatched instance as it should; null: nothing known. */
+function restartObstacle(i: PrivilegeReviewInput, x: PrivilegeReviewInstance, execution: ExecutionState): string | null {
+  if (i.startRefused) return i.startRefused;
+  if (execution === 'not-approved') return `its root request is not approved (approve it: aura admin apps run-as ${i.appId} root)`;
+  if (execution === 'unrecorded') return 'it has no installation record';
+  // A root installation whose setup doesn't hold, such as one that wants the Private Home (D107 I3): the start gate refuses it.
+  if (i.runAs !== 'app' && x.home?.environment === 'unknown') return x.home.reason;
+  return null;
+}
+
 export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], now: () => number = Date.now): PrivilegeReview {
   const rows = [...inputs].sort((a, b) => a.appId.localeCompare(b.appId)).map((i): PrivilegeReviewRow => {
     const migration = APP_MIGRATION[i.appId] ?? null;
@@ -214,18 +237,17 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
       ...(migration && migration.expect !== 'convert' && migration.expect !== 'session-host' ? [`needs elevated privileges: ${migration.note}`] : []),
     ];
     const sessionHost = migration?.expect === 'session-host';
-    const instances = i.instances.map((x): PrivilegeReviewInstanceRow => {
-      const { home: _home, ...rest } = x;
-      const want = expectedIdentity(i, x, sessionHost);
-      return { ...rest, expectedUid: want.uid, expectedReason: want.reason };
-    });
+    const wanted = i.instances.map((x) => expectedIdentity(i, x, sessionHost));
+    const notJudged = i.instances.filter((x) => x.uid === null && (sessionHost || x.state === 'creating' || x.state === 'error'))
+      .map((x) => x.instanceId);
     const mismatched = i.instances.filter((x, n) => {
+      if (notJudged.includes(x.instanceId)) return false;
       // A session host runs its sessions as its user's uid (any user's) through the session launcher, never 0.
       // uid 0 is a legacy instance (from before the launcher, or started inside the deploy window): its ordinary
       // sessions run as root and write root-owned files into the Private Home (root cause 2026-12-02).
       // @security-control inv.private-home-no-root-writes
       if (sessionHost) return x.uid === 0;
-      const want = instances[n]!.expectedUid;
+      const want = wanted[n]!.uid;
       if (want === null || x.uid !== want) return true;
       // The user's uid is right only for an instance the kernel started as that user.
       return i.runAs === 'app' && x.home?.environment === 'private' && x.runAs !== 'user';
@@ -238,6 +260,15 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     else if (i.runAs === 'app') execution = 'app';
     else if (i.runAs === null) execution = 'unrecorded';
     else execution = approvedRoot ? 'approved-root' : 'legacy-root';
+    const instances = i.instances.map((x, n): PrivilegeReviewInstanceRow => {
+      const { home: _home, ...rest } = x;
+      const { uid: expectedUid, reason: expectedReason } = wanted[n]!;
+      const row = { ...rest, expectedUid, expectedReason };
+      if (!mismatched.includes(x.instanceId)) return row;
+      const obstacle = sessionHost ? null : restartObstacle(i, x, execution);
+      const missing = obstacle && !expectedReason.includes(obstacle) ? obstacle : null;   // said once
+      return { ...row, restartHelps: !obstacle && (sessionHost || expectedUid !== null), ...(missing ? { missing } : {}) };
+    });
     if (sessionHost && mismatched.length) {
       elevated.push(`ordinary sessions run as uid 0 in ${mismatched.join(', ')} (a legacy instance without the session launcher): `
         + 'what they write into the Private Home is root\'s; restart it with the owner (aura restart inst <id>)');
@@ -258,7 +289,8 @@ export function buildPrivilegeReview(inputs: readonly PrivilegeReviewInput[], no
     else if (i.needs.some((n) => n.level === 'blocks') || migration?.expect === 'blocked') verdict = 'blocked';
     else if (migration?.expect === 'review') verdict = 'needs-review';
     else verdict = 'ready';
-    return { ...i, instances, migration, verdict, elevated, mismatched, execution };
+    const { startRefused: _startRefused, ...facts } = i;
+    return { ...facts, instances, migration, verdict, elevated, mismatched, notJudged, execution };
   });
   const summary: Record<PrivilegeVerdict, number> = {
     app: 0, ready: 0, 'needs-review': 0, blocked: 0, root: 0, 'approved-root': 0, 'not-approved': 0,

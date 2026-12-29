@@ -462,8 +462,8 @@ const reviewed = (instance, over = {}) => {
     appId: 'org.p.webui', scope: 'user', installationId: 'i', runAs: 'app', identity: { uid: APP_UID, gid: APP_UID }, needs: [],
     instances: [{ instanceId: 'w', ...instance }], ...over,
   }], () => 0).rows[0];
-  const { uid, expectedUid, expectedReason } = row.instances[0];
-  return { ok: row.mismatched.length === 0, uid, expectedUid, expectedReason };
+  const { uid, expectedUid, expectedReason, state, restartHelps, missing } = row.instances[0];
+  return { ok: row.mismatched.length === 0 && row.notJudged.length === 0, mismatched: row.mismatched, notJudged: row.notJudged, uid, expectedUid, expectedReason, state, restartHelps, missing };
 };
 
 test('privilege review: an app with an authorized Private Home is expected to run as its user, and only as that user', () => {
@@ -508,6 +508,56 @@ test('privilege review: an unknown state is a mismatch whatever the uid is, neve
   }
   const none = reviewed({ uid: null, runAs: null, home: { environment: 'app' } }, { identity: null });
   assert.deepEqual([none.ok, none.expectedUid], [false, null], 'no uid and no identity never compare as equal');
+});
+
+const ROOT = { runAs: 'root', identity: null };
+const TERMINAL = { appId: 'com.aura.terminal', scope: 'system', ...ROOT };
+
+test('privilege review: an instance without a uid is not judged while it is created or after a failed start; a running one is a mismatch', () => {
+  for (const [name, over, home] of [['root', ROOT, undefined], ['app', {}, { environment: 'app' }], ['private', {}, PRIVATE], ['unknown home', {}, undefined]]) {
+    for (const state of ['creating', 'error']) {
+      const r = reviewed({ uid: null, runAs: null, state, ...(home ? { home } : {}) }, over);
+      assert.deepEqual([r.ok, r.mismatched, r.notJudged, r.state, r.restartHelps], [false, [], ['w'], state, undefined], `${name}, ${state}`);
+    }
+    for (const state of ['created', 'starting', 'started', 'resumed', 'paused', undefined]) {
+      const r = reviewed({ uid: null, runAs: null, state, ...(home ? { home } : {}) }, over);
+      assert.deepEqual([r.mismatched, r.notJudged], [['w'], []], `${name}, ${state}`);
+    }
+  }
+  // A uid that is known is judged in every state.
+  for (const state of ['creating', 'error']) assert.deepEqual(reviewed({ uid: 0, runAs: 'root', state, home: { environment: 'app' } }).mismatched, ['w']);
+  const host = reviewed({ uid: null, state: 'resumed' }, TERMINAL);
+  assert.deepEqual([host.mismatched, host.notJudged], [[], ['w']], 'a session host with an unknown uid: not judged, as before, and now said so');
+});
+
+test('privilege review: a root installation is expected as uid 0, and only uid 0 is ok', () => {
+  const right = reviewed({ uid: 0, runAs: 'root', state: 'resumed' }, ROOT);
+  assert.deepEqual([right.ok, right.expectedUid, right.expectedReason], [true, 0, 'its installation runs as root']);
+  for (const uid of [null, OWNER_UID, APP_UID]) {
+    const r = reviewed({ uid, state: 'resumed' }, ROOT);
+    assert.deepEqual([r.mismatched, r.expectedUid, r.restartHelps, r.missing], [['w'], 0, true, undefined], `uid ${uid}`);
+  }
+});
+
+test('privilege review: a restart is advised only where it would start the app with the uid it should have', () => {
+  const advice = (instance, over) => { const r = reviewed({ state: 'resumed', ...instance }, over); assert.deepEqual(r.mismatched, ['w']); return [r.restartHelps, r.missing]; };
+  const home = { environment: 'app' };
+  assert.deepEqual(advice({ uid: 0, runAs: 'root', home }), [true, undefined]);
+  assert.deepEqual(advice({ uid: 0 }, TERMINAL), [true, undefined]);
+  // No uid is right: the expected reason says what is missing.
+  assert.deepEqual(advice({ uid: APP_UID, runAs: 'app', home: { environment: 'unknown', reason: 'revoked' } }), [false, undefined]);
+  assert.deepEqual(advice({ uid: APP_UID, runAs: 'app', home: { environment: 'unknown', reason: 'it is blocked' } }, { startRefused: 'it is blocked' }), [false, undefined], 'said once');
+  const request = { rootRequest: { digest: 'sha256:x', reason: 'r' } };
+  const approve = 'its root request is not approved (approve it: aura admin apps run-as org.p.webui root)';
+  assert.deepEqual(advice({ uid: APP_UID, runAs: 'app', home }, { ...ROOT, ...request }), [false, approve]);
+  assert.deepEqual(advice({ uid: 0, runAs: 'root', home }, request), [false, approve]);
+  // A private app switched to root, still running as its user.
+  assert.deepEqual(advice({ uid: OWNER_UID, runAs: 'user', home: { environment: 'unknown', reason: 'no Private Home for root' } }, ROOT), [false, 'no Private Home for root']);
+  assert.deepEqual(advice({ uid: OWNER_UID, runAs: 'user', home }, { runAs: null, installationId: null, identity: null }), [false, 'it has no installation record']);
+  assert.deepEqual(advice({ uid: 0, runAs: 'root', home }, { startRefused: 'its setup is blocked' }), [false, 'its setup is blocked']);
+  // An instance that runs as it should carries no advice.
+  assert.deepEqual(Object.keys(buildPrivilegeReview([{ appId: 'a.b', scope: 'user', installationId: 'i', needs: [], ...ROOT, instances: [{ instanceId: 'w', uid: 0 }], startRefused: 'x' }]).rows[0].instances[0]).sort(),
+    ['expectedReason', 'expectedUid', 'instanceId', 'uid']);
 });
 
 test('D64: the per-installation runAs is listed in the security options registry', () => {

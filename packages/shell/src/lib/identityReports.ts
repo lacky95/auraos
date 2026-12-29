@@ -195,21 +195,36 @@ export async function identityCheck(): Promise<IdentityCheck> {
  * the start gate itself (`setup.check`, `privateHomeForSpawn`): on a lost authorization that one also blocks and stops
  * the app. An app that doesn't declare the Private Home never gets one. A refusal or a failed read is `unknown`, never `app`.
  */
-async function homeNow(mgr: Mgr, m: ReturnType<Mgr['registry']['getAll']>[number], installationId: string | null, userId: string | undefined): Promise<core.InstanceHomeNow> {
+async function homeNow(mgr: Mgr, m: ReturnType<Mgr['registry']['getAll']>[number], inst: core.AppInstallation | null, userId: string | undefined): Promise<core.InstanceHomeNow> {
   if (!m.homeEnvironments?.supported.includes('private')) return { environment: 'app' };
   const unknown = (reason: string): core.InstanceHomeNow => ({ environment: 'unknown', reason });
   try {
     const home = mgr.setup?.effectiveHome?.(m.id) ?? null;
     if (home === 'app') return { environment: 'app' };
     if (!mgr.setup || home === null) return unknown(mgr.setup?.knownBlock(m.id)?.message ?? 'its setup has no validated configuration');
-    if (!installationId || !userId) return unknown(installationId ? 'the instance has no recorded user' : 'it has no recorded installation');
-    const d = await core.homeEnvironmentPort(mgr).homePrivateDecision!({ appId: m.id, installationId, userId, manifest: mgr.setup.manifestView(m.id, m) });
+    if (!inst || !userId) return unknown(inst ? 'the instance has no recorded user' : 'it has no recorded installation');
+    if (inst.runAs !== 'app') return unknown(`a root installation gets no Private Home (switch it back: aura admin apps run-as ${m.id} app)`);
+    const d = await core.homeEnvironmentPort(mgr).homePrivateDecision!({ appId: m.id, installationId: inst.installationId, userId, manifest: mgr.setup.manifestView(m.id, m) });
     if (!d.ok) return unknown(d.error.message);
     const user = await core.getAuthServices().identity.getUser(userId);
     return { environment: 'private', userUid: user?.state === 'active' ? user.uid : null };
   } catch (err) {
     return unknown((err as Error).message);
   }
+}
+
+/**
+ * Why a start of the app would be refused now, for the review's restart advice (reads only; not every cause a start
+ * checks): an unfinished run-as change, root execution turned off, a runtime without identities, a blocked setup.
+ */
+async function startRefusedNow(mgr: Mgr, m: ReturnType<Mgr['registry']['getAll']>[number], inst: core.AppInstallation | null, runtimeIdentity: string | null): Promise<string | null> {
+  if (inst?.runAsMigration) return `its last run-as change did not finish (restore it: aura admin apps run-as ${m.id} --recover)`;
+  if (core.executionConfigOf(m) || inst?.execution) {
+    const policy = await core.getAuthServices().securityPolicy.get().then((p) => core.securityPolicyValue(p, core.APP_ROOT_EXECUTION_OPTION), () => null);
+    if (policy !== 'approve') return `root execution is turned off (security option ${core.APP_ROOT_EXECUTION_OPTION})`;
+  }
+  if (inst?.runAs === 'app' && runtimeIdentity === 'none') return 'its runtime can\'t run it as its own identity';
+  return mgr.setup?.knownBlock(m.id)?.message ?? null;
 }
 
 /** The privilege review (P5-3, stream A): per installed app, how it runs and what it would need. */
@@ -233,9 +248,10 @@ export async function privilegeReview(): Promise<core.PrivilegeReview> {
       identity: app ? { uid: app.uid, gid: app.gid } : null,
       needs: core.manifestPrivilegeNeeds(m, runtime, core.BASE_IMAGE),
       instances: await Promise.all(instances.filter((i) => i.appId === m.id && !i.inPool).map(async (i) => ({
-        instanceId: i.instanceId, uid: typeof i.uid === 'number' ? i.uid : null, runAs: i.runAs ?? null,
-        home: await homeNow(mgr, m, inst?.installationId ?? null, i.owner),
+        instanceId: i.instanceId, uid: typeof i.uid === 'number' ? i.uid : null, runAs: i.runAs ?? null, state: i.state,
+        home: await homeNow(mgr, m, inst, i.owner),
       }))),
+      startRefused: await startRefusedNow(mgr, m, inst, runtime.identity),
       ...(last ? { lastAppStart: last } : {}),
       rootRequest: (() => {
         const c = core.executionConfigOf(m);

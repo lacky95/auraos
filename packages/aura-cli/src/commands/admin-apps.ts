@@ -37,7 +37,11 @@ interface ReviewRow {
   identity: { uid: number; gid: number } | null; verdict: string; elevated: string[]; mismatched: string[];
   migration: { wave: number | string; expect: string; note: string } | null;
   /** `expectedUid`/`expectedReason`: the uid it should run as now (null: none is right) and why; absent from an older shell. */
-  instances: Array<{ instanceId: string; uid: number | null; expectedUid?: number | null; expectedReason?: string }>;
+  instances: Array<{
+    instanceId: string; uid: number | null; state?: string; expectedUid?: number | null; expectedReason?: string; restartHelps?: boolean; missing?: string;
+  }>;
+  /** Instances without a uid to judge (still being created, or failed before they got one): neither ok nor a mismatch. */
+  notJudged?: string[];
   /** app | session-host | approved-root | legacy-root | not-approved | unrecorded (owner decision 5-main item 3). */
   execution?: string;
   lastAppStart?: { at: string; ok: boolean; error?: string };
@@ -66,9 +70,18 @@ export function mismatchLines(x: Pick<ReviewRow, 'appId' | 'mismatched' | 'insta
     const i = x.instances.find((n) => n.instanceId === id);
     if (!i?.expectedReason) return `${x.appId}: instance not running as recorded: ${id} (restart it)`;
     const runs = `${x.appId}: ${id} runs as ${i.uid === null ? 'an unknown uid' : `uid ${i.uid}`}`;
-    return typeof i.expectedUid === 'number'
-      ? `${runs}, expected ${i.expectedUid} (${i.expectedReason}): restart it`
-      : `${runs}, not as it should: ${i.expectedReason}`;
+    const should = typeof i.expectedUid === 'number' ? `, expected ${i.expectedUid} (${i.expectedReason})` : `, not as it should (${i.expectedReason})`;
+    if (i.missing) return `${runs}${should}. A restart would not start it: ${i.missing}`;
+    return `${runs}${should}${i.restartHelps ? ': restart it' : ''}`;
+  });
+}
+
+/** One line per instance that has no uid to judge, with its state. */
+export function notJudgedLines(x: Pick<ReviewRow, 'appId' | 'instances' | 'notJudged'>): string[] {
+  return (x.notJudged ?? []).map((id) => {
+    const state = x.instances.find((n) => n.instanceId === id)?.state ?? 'unknown state';
+    const why = state === 'creating' ? 'it is still being created' : state === 'error' ? 'its start failed before it got a uid' : 'its uid is unknown';
+    return `${x.appId}: ${id} is not judged${state === 'creating' ? ' yet' : ''} (${state}): ${why}`;
   });
 }
 
@@ -102,6 +115,7 @@ export function registerAdminApps(admin: Command): void {
       for (const x of r.rows) {
         for (const e of x.elevated) console.log(`  ${x.appId}: ${e}`);
         for (const w of mismatchLines(x)) warn(w);
+        for (const n of notJudgedLines(x)) info(n);
         if (x.lastAppStart && !x.lastAppStart.ok) warn(`${x.appId}: last app start failed: ${x.lastAppStart.error ?? ''}`);
       }
       info(Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join(', '));
