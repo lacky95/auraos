@@ -49,7 +49,8 @@ const powerRaw = () => ({
 });
 
 test('item 1: a profile\'s permission, tool and Context key count only while the setup that approved them is ready', async () => {
-  const w = await world(h, AppManifestSchema.parse(powerRaw()));
+  // With its scope, as AppRegistry.getById gives it to both the engine and the manager (compose.ts).
+  const w = await world(h, { ...AppManifestSchema.parse(powerRaw()), scopeId: 'system' });
   const applied = [];
   const mgr = await managerFor(w, powerRaw(), {
     context: {
