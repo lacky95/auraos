@@ -109,7 +109,7 @@ export async function runInstanceUpdate(deps: InstanceUpdateDeps, appId: string,
       await session.callHook('onUpdate', { fromVersion: opts.fromVersion, toVersion: opts.toVersion });
       hookCalled = true;
     } catch (err) {
-      await session.finish('stop').catch(() => undefined);
+      await session.finish('stop').catch((e: Error) => log(`${appId}: its maintenance instance could not be stopped: ${e.message}`));
       return restoreOld('onUpdate', failed(`${appId}: onUpdate (${opts.fromVersion} → ${opts.toVersion}) failed: ${(err as Error).message}`,
         'update-hook-failed', 'provisioning-failed', `the app's onUpdate refused the update; the previous version${opts.rollback ? ' is back' : ' is not restored'}: see aura logs app ${appId}`));
     }
@@ -117,7 +117,7 @@ export async function runInstanceUpdate(deps: InstanceUpdateDeps, appId: string,
   // 5. Serve.
   try { await session.finish('serve'); }
   catch (err) {
-    await session.finish('stop').catch(() => undefined);
+    await session.finish('stop').catch((e: Error) => log(`${appId}: its maintenance instance could not be stopped: ${e.message}`));
     return restoreOld('the start', failed(`${appId}: the new code did not start: ${(err as Error).message}`));
   }
   // Every other user who ran it gets their own instance back on the new code (direct starts: onUpdate ran once).

@@ -89,3 +89,46 @@ test('without an engine an app that declares setup never starts (setup-unsupport
   const r = await w.spawnContext('io.plain.app').then(() => null, (e) => e);
   assert.ok(!r || r.name !== 'OperationalBlockError');
 });
+
+// Run 20261229-132908-vm6 (d108/security-engine): `aura start app` while onSetup still ran (90 s) answered 500
+// "Invalid lifecycle transition: created → creating": the setup's own maintenance instance holds the app's one id.
+test('a single-instance app is started while its setup hooks run: the gate\'s 409, and the running setup is left alone', async () => {
+  const ID = 'io.single.app';
+  let state = 'initializing';
+  const engine = fakeEngine((id) => (state === 'ready' ? { ok: true, effective: null }
+    : { ok: false, block: setupGateBlock(id, 'setup-required', state, `${id} is initializing its setup`, `aura app setup ${id}`) }));
+  const w = await gateWorld({ [ID]: { ...SETUP, instanceMode: 'single', warmPool: 0 }, 'io.plain.app': { instanceMode: 'single' } }, engine);
+  const eng = w.mgr.lifecycle;
+  for (const at of ['creating', 'created']) {
+    const own = { instanceId: ID, appId: ID, sandbox: 'container', state: at, pid: 1, port: null, startedAt: new Date(), lastTransitionAt: new Date(0), inPool: false, maintenance: 'setup' };
+    eng.instances.set(ID, own);
+    eng.fsm.set(ID, at);
+    await assert.rejects(w.mgr.start(ID), (e) => e.name === 'OperationalBlockError' && e.code === 'setup-required' && e.body.state === 'initializing', at);
+    assert.equal(eng.instances.get(ID), own, 'its record is untouched');
+    assert.equal(eng.fsm.get(ID), at);
+  }
+  // No blanket: a second start next to one that is coming up stays refused, for a set-up app and a simple one.
+  state = 'ready';
+  await assert.rejects(w.mgr.start(ID), /Invalid lifecycle transition: created → creating/);
+  eng.instances.set('io.plain.app', { ...eng.instances.get(ID), instanceId: 'io.plain.app', appId: 'io.plain.app', maintenance: undefined });
+  eng.fsm.set('io.plain.app', 'created');
+  engine.calls.length = 0;
+  await assert.rejects(w.mgr.start('io.plain.app'), /Invalid lifecycle transition: created → creating/);
+  assert.deepEqual(engine.calls, [], 'a simple app never reaches the engine');
+});
+
+test('a maintenance instance that can\'t be stopped is logged, after a setup and after an update; the outcome stays', async (t) => {
+  const { runSetupHooks } = await import('../dist/setup/hooks.js');
+  const { runInstanceUpdate } = await import('../dist/app-manager/instanceUpdate.js');
+  const lines = [];
+  t.mock.method(console, 'warn', (l) => { lines.push(l); });
+  const session = { instanceId: 'a', callHook: async (h) => { if (h === 'onUpdate') throw new Error('no'); return { ok: true }; }, finish: async () => { throw new Error('the runtime is blocked'); } };
+  const startMaintenance = async () => ({ ok: true, session });
+  await runSetupHooks({ appId: 'a', manifest: { setup: { init: { hook: true } } }, userId: 'u', hook: { configDigest: DIGEST }, starter: { startMaintenance } });
+  assert.deepEqual(lines, ['[setup] a: its maintenance instance could not be stopped: the runtime is blocked']);
+  const log = [];
+  const out = await runInstanceUpdate({ running: () => [{ instanceId: 'a' }], keepsRunning: () => false, drain: async () => {}, startMaintenance, start: async () => 'a', markPending() {}, log: (l) => log.push(l) },
+    'a', { fromVersion: '1', toVersion: '2', switchCode: async () => {}, rollback: async () => {} });
+  assert.equal(out.error.error, 'update-hook-failed');
+  assert.ok(log.includes('a: its maintenance instance could not be stopped: the runtime is blocked'), log.join('\n'));
+});

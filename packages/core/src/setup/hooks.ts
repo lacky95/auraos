@@ -147,7 +147,8 @@ export async function runSetupHooks(i: RunSetupHooksInput): Promise<{ validate: 
     return { validate };
   } finally {
     i.onSession?.(null);
-    await session.finish('stop').catch(() => undefined);
+    // Never silent: what is left of it keeps the app from starting.
+    await session.finish('stop').catch((e: unknown) => console.warn(`[setup] ${label}: its maintenance instance could not be stopped: ${appWords(e)}`));
   }
 }
 
