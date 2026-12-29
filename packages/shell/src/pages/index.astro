@@ -2,7 +2,7 @@
 import OSLayout from '../layouts/OSLayout.astro';
 import Icon from '../components/ui/Icon.astro';
 import LayoutManager from '../components/layout/LayoutManager.astro';
-import { getAppManager, DEFAULT_WORKSPACE_STATE, readUserPref, readUserPrefValue, type WorkspaceState } from '@aura/core';
+import { getAppManager, DEFAULT_WORKSPACE_STATE, readShellWorkspaces, readUserPrefValue, type WorkspaceState } from '@aura/core';
 import { sharedKv } from '../lib/sharedKv';
 import { sessionBootInfo, waitForRestore } from '../lib/desktopSession';
 import { slotInnerHtml, iframeHtml, SLOT_STYLE } from '../lib/desktop/slotMarkup';
@@ -10,7 +10,8 @@ import { escapeJsonForScript } from '@aura/ui/lib/utils';
 import { ssrGridLayout } from '../lib/layout/gridShape';
 import { logicalFrameUrl } from '../lib/appFrame';
 import { desktopSignIn } from '../lib/authSurface';
-import { localOwnerId, requestUserId } from '../lib/userContext';
+import { localOwnerId, requestUser } from '../lib/userContext';
+import { resolvePageShell } from '../lib/shellSessionsApi';
 import type { DockBoot } from '../lib/dockPins';
 
 // The shell page must never be served stale: WebView hosts (Android) cache
@@ -44,13 +45,19 @@ const session = sessionBootInfo();
 // Per-user preferences (D46): the caller's own value, the same one
 // `/api/kv/os/<pref>` serves the browser, else the shared one from before the move.
 const kv = sharedKv();
-const userId = (await requestUserId(Astro.request)) ?? localOwnerId();
+const caller = await requestUser(Astro.request);
+const userId = caller?.userId ?? localOwnerId();
+// D163: the shell session this tab shows, `/?shell=<id>` when it is the
+// signed-in user's own (the kernel's record), else the default shell plus a
+// notice (lib/shellSessionsApi.ts). Bare `/` asks nothing and reads the
+// default shell's document exactly as before.
+const pageShell = await resolvePageShell(Astro.url.searchParams.get('shell'), caller);
 // `dock-pins` and `launcher-tags` (D4) are core USER_PREF_KEYS; typed through
 // the parameter until the shell type-checks against a core build that has them.
 const prefKey = (k: 'dock-pins' | 'launcher-tags') => k as Parameters<typeof readUserPrefValue>[2];
 const [mruMap, workspacesEntry, storedPins, launcherTags] = await Promise.all([
   readUserPrefValue<Record<string, number>>(kv, userId, 'app-mru').then((v) => v ?? {}).catch(() => ({} as Record<string, number>)),
-  readUserPref<WorkspaceState>(kv, userId, 'workspaces').catch(() => null),
+  readShellWorkspaces<WorkspaceState>(kv, userId, pageShell.id).catch(() => null),
   readUserPrefValue<unknown>(kv, userId, prefKey('dock-pins')).catch(() => null),
   readUserPrefValue<unknown>(kv, userId, prefKey('launcher-tags')).catch(() => null),
 ]);
@@ -78,7 +85,8 @@ const dockBoot: DockBoot = Array.isArray(storedPins)
 // SSR workspace state — the user's `workspaces` preference, else the shared
 // `os/workspaces` that bootstrapKv() populates before any request hits this
 // route. Defaults are used only if Redis is unhealthy (shouldn't happen in
-// steady state).
+// steady state). D163: another shell reads its own document, which has no
+// fallback (a new one starts as the default state).
 let workspaceState: WorkspaceState = DEFAULT_WORKSPACE_STATE;
 // The stored version: the browser's writes are conditional on it
 // (lib/workspaceClient.ts), so a page that grew stale can't roll newer
@@ -267,6 +275,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     <div id="layout-overlay" aria-hidden="true"></div>
     <script type="application/json" id="aura-initial-views" set:html={escapeJsonForScript(initialViews)}></script>
     <script type="application/json" id="aura-initial-workspaces" data-updated-at={workspacesUpdatedAt ?? undefined} set:html={escapeJsonForScript(workspaceState)}></script>
+    <script type="application/json" id="aura-initial-shell" set:html={escapeJsonForScript({ ...pageShell, userId })}></script>
     <script type="application/json" id="aura-boot" set:html={escapeJsonForScript(session)}></script>
 
     <!-- Focus mode: covers the entire viewport when activated from Process Manager -->
@@ -289,6 +298,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
 
 <script>
   import * as workspaceClient from '../lib/workspaceClient';
+  import * as shellSessions from '../lib/shellSessionsClient.ts';
   import * as nativeSurface from '../lib/nativeSurface.ts';
   import { getKeyDispatcher } from '../lib/keyDispatcher.ts';
   import { nextInDirection, getViewRects } from '../lib/windowNav.ts';
@@ -1284,7 +1294,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       const live = new Set(views.map((v) => v.viewId));
       const order = warmOrder({
         workspaces: st.workspaces, activeWorkspaceId: st.activeWorkspaceId,
-        recent: recentWorkspaces(),
+        recent: recentWorkspaces(undefined, workspaceClient.currentShellSessionId()),
         parked: Array.isArray(parked) ? parked.filter((x): x is string => typeof x === 'string') : [],
       }).filter((id) => live.has(id));
       layoutLog.debug('warm order', iframeWarmer.policy(), order);
@@ -1548,6 +1558,21 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   const focusTitleEl  = document.getElementById('focus-title')!;
   const focusExitBtn  = document.getElementById('focus-exit')!;
   const focusFullscreenBtn = document.getElementById('focus-fullscreen') as HTMLButtonElement;
+
+  // D163: the tab's shell session (lib/shellSessionsClient.ts). Every
+  // workspaces read and write goes to that shell's document; a shell that
+  // is gone (deleted elsewhere, refused by the server) sends the tab back to
+  // the default shell with a notice.
+  const tabShell = shellSessions.bootTabShell() ?? shellSessions.currentShell();
+  const ownShell = { userId: tabShell.userId, shellSessionId: tabShell.id };
+  workspaceClient.configure({
+    shellSessionId: tabShell.id,
+    onShellSessionNotFound: (id) => shellSessions.leaveToDefault('deleted', id),
+  });
+  (window as unknown as { __auraClientSession?: { setShell?(id: string): void } }).__auraClientSession?.setShell?.(tabShell.id);
+  window.addEventListener('aura:shell-refused', () => shellSessions.leaveToDefault('deleted'));
+  // Windows this tab is launching itself: its launch claims them (pending.replaceWith), never a `shell:claim`.
+  const launchOwnedViews = new Set<string>();
 
   // Hydrate from SSR initial views so the JS-side state matches what's already on screen.
   // Once we have data, switch to the JS-managed dynamicLayout immediately so close/minimize
@@ -2438,7 +2463,7 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
     const activeWsId = wsState?.activeWorkspaceId ?? null;
     if (activeWsId && activeWsId !== lastActiveWsId) {
       lastActiveWsId = activeWsId;
-      rememberRecentWorkspace(activeWsId);
+      rememberRecentWorkspace(activeWsId, undefined, workspaceClient.currentShellSessionId());
     }
     const inActiveWorkspace = (v: AppView) => {
       // Placeholders (instanceId === '') are pinned to the workspace that
@@ -3767,6 +3792,17 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
   });
 
   osEvents.subscribe(['app:*', 'activity:*', 'workspaces:*', 'workspace:*'], (ev: any) => onOsEvent(ev));
+
+  // D163: a window an app opened lands in the shell the server chose
+  // (lib/shellPlacement.ts); this tab claims it for its active workspace only
+  // for its own shell, unless its document holds it already or its own
+  // launch is placing it. A deleted shell sends its tabs back to the default one.
+  osEvents.subscribe(['shell:claim', 'shell:sessionsChanged'], (ev: any) => {
+    if (shellSessions.isOwnShellDeleted(ev, ownShell)) { shellSessions.leaveToDefault('deleted'); return; }
+    if (!shellSessions.isOwnClaim(ev, ownShell)) return;
+    if (launchOwnedViews.delete(ev.viewId) || workspaceClient.findOwner(ev.viewId)) return;
+    workspaceClient.addMemberToActive(ev.viewId).catch(() => undefined);
+  });
   function onOsEvent(ev: any): void {
     // The OS is going down: its instances stopping and activities closing are
     // the shutdown, not the user. Keep the windows and their workspace
@@ -3853,7 +3889,11 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       //     this app — the pending fetch will add the view itself.
       const alreadyHaveView = views.some((v) => v.activityId === ev.activityId);
       const shellInFlight   = (pendingActivityOpens.get(ev.appId) ?? 0) > 0;
-      if (alreadyHaveView || shellInFlight) return;
+      if (alreadyHaveView || shellInFlight) {
+        launchOwnedViews.add(ev.activityId);
+        setTimeout(() => launchOwnedViews.delete(ev.activityId), 30_000);
+        return;
+      }
 
       const cachedName  = manifestCache.get(ev.appId)?.name ?? ev.appId;
       const cachedBg    = manifestCache.get(ev.appId)?.backgroundService === true;
@@ -3863,17 +3903,14 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
       // event payload — default to 'resumed' so the iframe loads right away.
       // (An open activity necessarily means the parent backend is running.)
       views = [...views, buildView(ev.appId, title, ev.parentInstanceId, ev.activityId, ev.path ?? '/', 'resumed', minimizable)];
-      // The activity was opened externally (another iframe, an intent, etc.)
-      // — claim it on the active workspace so the user can actually see it.
-      // Not when a workspace already owns it, and never for a desktop restore:
-      // after an OS restart every saved activity is re-opened while this page
-      // is still connected, and the workspaces are remapped server-side. An
-      // activity that was hidden before the restart (no workspace: a closed
-      // window whose handle lived on, a rebind trail) must stay hidden, or the
-      // restore piles them all onto the active workspace (seen 2026-10-30).
-      if (!(ev as { restored?: boolean }).restored && !workspaceClient.findOwner(ev.activityId)) {
-        workspaceClient.addMemberToActive(ev.activityId).catch(() => undefined);
-      }
+      // The activity was opened externally (another iframe, an intent, etc.).
+      // D163: its workspace is no longer claimed here. The server picks the
+      // shell session that places it and says so with `shell:claim`
+      // (lib/shellPlacement.ts: at once while the user has only the default
+      // shell, as before). A desktop restore is never claimed: after an OS
+      // restart every saved activity is re-opened while this page is still
+      // connected, and the workspaces are remapped server-side; an activity
+      // that was hidden before the restart must stay hidden (seen 2026-10-30).
       renderLayout();
     }
     if (ev.type === 'activity:closed') {
@@ -3931,7 +3968,8 @@ const dynamicLayoutStyle = ssrPlaced.length > 0 ? ssrGrid.container : 'display:n
         (window as any).auraFocusInstance?.(target.instanceId, ev.activityId);
       }
     }
-    if (ev.type === 'workspaces:changed' || ev.type === 'workspace:activated') {
+    // D163: only this tab's user and shell session (absent: the default shell).
+    if ((ev.type === 'workspaces:changed' || ev.type === 'workspace:activated') && shellSessions.isOwnShellEvent(ev, ownShell)) {
       // The event payload only carries summaries (no member arrays), so we
       // have to re-fetch the full state to reconcile membership. The
       // refresh() call notifies subscribers — which triggers renderLayout()

@@ -21,6 +21,16 @@
  * of rolling every newer change back (2026-11-17: a day-old tab replaced 8
  * workspaces with 3).
  *
+ * Shell sessions (D163): a tab shows one shell session, and each has its
+ * own document. `configure({ shellSessionId })` points every read and write
+ * (refresh, conditional PUTs, the unload flush) at
+ * `/api/kv/os/workspaces?shell=<id>`; the default shell stays the bare
+ * endpoint, so a page that configures nothing behaves exactly as before.
+ * Unconfigured, the first request takes the id from the page's
+ * `#aura-initial-shell` (index.astro SSR). When the server says the shell is
+ * gone (404 `SHELL_SESSION_NOT_FOUND`) the `onShellSessionNotFound` hook runs
+ * once (the page goes back to the default shell).
+ *
  * Members are kept as activityIds (or instanceIds for activityMode='none'
  * apps). The shell's viewId already equals `activityId ?? instanceId`, so
  * matching `members.includes(view.viewId)` is the natural filter.
@@ -75,6 +85,66 @@ export interface WorkspaceState {
 }
 
 const ENDPOINT = '/api/kv/os/workspaces';
+const DEFAULT_SHELL = 'default';
+
+/** The workspaces document of a shell session: the bare endpoint for the default shell. */
+export function workspacesEndpoint(shellSessionId: string | null | undefined): string {
+  return shellSessionId && shellSessionId !== DEFAULT_SHELL ? `${ENDPOINT}?shell=${encodeURIComponent(shellSessionId)}` : ENDPOINT;
+}
+
+let shellSessionId = DEFAULT_SHELL;
+let configured = false;
+let onShellLost: ((shellSessionId: string) => void) | null = null;
+let shellLostReported = false;
+
+/** D163: which shell session's document this page reads and writes, and what to do when it is gone. */
+export function configure(opts: { shellSessionId?: string | null; onShellSessionNotFound?: (shellSessionId: string) => void }): void {
+  configured = true;
+  if (opts.shellSessionId !== undefined) {
+    const next = opts.shellSessionId || DEFAULT_SHELL;
+    if (next !== shellSessionId) shellLostReported = false;
+    shellSessionId = next;
+  }
+  if (opts.onShellSessionNotFound) onShellLost = opts.onShellSessionNotFound;
+}
+
+/** The shell session this page's document belongs to. */
+export function currentShellSessionId(): string {
+  autoConfigure();
+  return shellSessionId;
+}
+
+/** Unconfigured in a page: the shell its SSR rendered (`#aura-initial-shell`). */
+function autoConfigure(): void {
+  if (configured) return;
+  configured = true;
+  if (typeof document === 'undefined') return;
+  try {
+    const initial = JSON.parse(document.getElementById('aura-initial-shell')?.textContent ?? 'null') as { id?: unknown } | null;
+    if (typeof initial?.id === 'string' && initial.id) shellSessionId = initial.id;
+  } catch { /* no initial shell: the default one */ }
+}
+
+function endpoint(): string {
+  autoConfigure();
+  return workspacesEndpoint(shellSessionId);
+}
+
+/** A 404 naming the shell: it was deleted (or never was this user's). Tell the page once. */
+async function noteShellLost(res: Response): Promise<void> {
+  if (res.status !== 404 || shellSessionId === DEFAULT_SHELL || shellLostReported) return;
+  const body = await res.clone().json().catch(() => null) as { code?: unknown } | null;
+  if (body?.code !== 'SHELL_SESSION_NOT_FOUND') return;
+  shellLostReported = true;
+  try { onShellLost?.(shellSessionId); } catch (err) { console.warn('[workspaceClient] onShellSessionNotFound threw', err); }
+}
+
+/** A request to this page's document (boot retry included). */
+async function request(init?: RequestInit): Promise<Response> {
+  const res = await fetchWithBootRetry(endpoint(), init);
+  await noteShellLost(res);
+  return res;
+}
 
 /**
  * Boot-race retry: the shell middleware spins up Valkey + AppManager on the
@@ -192,7 +262,7 @@ export function flushPendingOnUnload(): void {
   try {
     // Conditional like every write: a stale page loses its last patch
     // rather than overwriting newer state.
-    void fetch(ENDPOINT, {
+    void fetch(endpoint(), {
       method: 'PUT', keepalive: true,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(putBody(s)),
@@ -235,7 +305,7 @@ export function peekCached(): Readonly<WorkspaceState> | null {
 
 export async function refresh(): Promise<WorkspaceState> {
   const gen = writeGen;
-  const res = await fetchWithBootRetry(ENDPOINT);
+  const res = await request();
   if (!res.ok) throw new Error(`[workspaceClient] GET → HTTP ${res.status}`);
   // KV API wraps values: `{ value: WorkspaceState, updatedAt: number }`.
   // Unwrap before notifying subscribers; they speak `WorkspaceState`.
@@ -281,7 +351,7 @@ async function commit(mutate: Mutation): Promise<void> {
   writesInFlight++;
   try {
     for (let attempt = 0; ; attempt++) {
-      const res = await fetchWithBootRetry(ENDPOINT, {
+      const res = await request({
         method:  'PUT',
         headers: { 'Content-Type': 'application/json' },
         // KV PUT body shape is `{ value: <payload> }` — wrap the

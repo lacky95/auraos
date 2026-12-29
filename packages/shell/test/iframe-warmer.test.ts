@@ -148,3 +148,14 @@ test('recent workspaces: most recent first, deduped, capped', () => {
   for (let i = 0; i < 20; i++) rememberRecentWorkspace(`x${i}`, storage);
   assert.equal(recentWorkspaces(storage).length, 12);
 });
+
+test('recent workspaces per shell session (D163): the default shell keeps its key, others have their own', () => {
+  const store = new Map<string, string>();
+  const storage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } };
+  rememberRecentWorkspace('w1', storage);
+  rememberRecentWorkspace('w9', storage, 'sh-AAAAAAAAAAAAAAAB');
+  rememberRecentWorkspace('w2', storage, 'default');
+  assert.deepEqual(recentWorkspaces(storage), ['w2', 'w1']);
+  assert.deepEqual(recentWorkspaces(storage, 'sh-AAAAAAAAAAAAAAAB'), ['w9']);
+  assert.deepEqual([...store.keys()].sort(), ['aura.recentWorkspaces', 'aura.recentWorkspaces.sh-AAAAAAAAAAAAAAAB']);
+});

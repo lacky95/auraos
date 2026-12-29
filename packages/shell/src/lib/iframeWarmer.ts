@@ -183,20 +183,31 @@ export function warmOrder(input: WarmOrderInput): string[] {
 
 const RECENT_KEY = 'aura.recentWorkspaces';
 
-/** Remember `wsId` as the most recently active workspace (localStorage). */
-export function rememberRecentWorkspace(wsId: string, storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage()): void {
+/**
+ * D163: each shell session has its own workspaces, so its own recent list.
+ * The default shell keeps the key it always had.
+ */
+export function recentWorkspacesKey(shellSessionId?: string | null): string {
+  return shellSessionId && shellSessionId !== 'default' ? `${RECENT_KEY}.${shellSessionId}` : RECENT_KEY;
+}
+
+/** Remember `wsId` as the most recently active workspace of a shell (localStorage). */
+export function rememberRecentWorkspace(
+  wsId: string, storage: Pick<Storage, 'getItem' | 'setItem'> | null = safeStorage(), shellSessionId?: string | null,
+): void {
   if (!storage) return;
+  const key = recentWorkspacesKey(shellSessionId);
   try {
-    const cur = JSON.parse(storage.getItem(RECENT_KEY) ?? '[]') as unknown;
+    const cur = JSON.parse(storage.getItem(key) ?? '[]') as unknown;
     const list = Array.isArray(cur) ? cur.filter((x): x is string => typeof x === 'string' && x !== wsId) : [];
-    storage.setItem(RECENT_KEY, JSON.stringify([wsId, ...list].slice(0, 12)));
+    storage.setItem(key, JSON.stringify([wsId, ...list].slice(0, 12)));
   } catch { /* storage full / blocked */ }
 }
 
-export function recentWorkspaces(storage: Pick<Storage, 'getItem'> | null = safeStorage()): string[] {
+export function recentWorkspaces(storage: Pick<Storage, 'getItem'> | null = safeStorage(), shellSessionId?: string | null): string[] {
   if (!storage) return [];
   try {
-    const cur = JSON.parse(storage.getItem(RECENT_KEY) ?? '[]') as unknown;
+    const cur = JSON.parse(storage.getItem(recentWorkspacesKey(shellSessionId)) ?? '[]') as unknown;
     return Array.isArray(cur) ? cur.filter((x): x is string => typeof x === 'string') : [];
   } catch { return []; }
 }

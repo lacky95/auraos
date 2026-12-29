@@ -14,6 +14,8 @@
  *     sync()   → Promise<bool>    heartbeat with the current state; re-registers
  *                                 when the server forgot the session
  *     onChange(fn) → off          fn({sid, lock}) after every acked change
+ *     shell                       the shell session this tab shows (D163)
+ *     setShell(id)                correct it (the page fell back to the default shell); heartbeats at once
  *   }
  *
  * The sid is kept in sessionStorage (per tab) for diagnostics, but every
@@ -21,6 +23,14 @@
  * sessionStorage) never shares its lock state. The sid is NOT a credential:
  * it only selects the lock-screen view. Unknown / expired sessions read as
  * locked on the server.
+ *
+ * D163: the registration and every heartbeat also carry the tab's
+ * attachment, its shell session (`?shell=` of the page; none: the default
+ * shell) and when it was last focused (`focusedAt`, with `clientNow` so the
+ * server can take it on its own clock). A focus, or the tab becoming visible,
+ * heartbeats at once, so the server knows the most recently focused tab
+ * (lib/shellPlacement.ts). When the server refuses the shell (deleted, or not
+ * this user's), the page hears `aura:shell-refused` on `window`.
  *
  * Deliberately `is:inline` and import-free (like LockScreenOverlay): it must
  * work in every host even if bundled modules fail to load.
@@ -37,6 +47,13 @@
     var listeners = [];
     var chain = Promise.resolve();
     var readyResolve;
+    var shell = null;             // D163: null = the default shell, not named
+    var focusedAt = 0;
+    try {
+      var q = new URLSearchParams(location.search).get('shell');
+      if (q && q !== 'default') shell = q;
+    } catch (_) { /* no URL API */ }
+    try { if (document.hasFocus()) focusedAt = Date.now(); } catch (_) { /* ignore */ }
     var ready = new Promise(function (r) { readyResolve = r; });
 
     function store(v) {
@@ -56,8 +73,18 @@
         keepalive: !!keepalive,
       });
     }
+    // D163: what the tab tells the server about its attachment.
+    function attachment(body) {
+      try { if (document.hasFocus()) focusedAt = Date.now(); } catch (_) { /* ignore */ }
+      if (shell) body.shellSessionId = shell;
+      if (focusedAt) { body.focusedAt = focusedAt; body.clientNow = Date.now(); }
+      return body;
+    }
     function apply(res) {
       return res.json().then(function (j) {
+        if (j && typeof j.shellRefused === 'string') {
+          try { window.dispatchEvent(new CustomEvent('aura:shell-refused', { detail: { shellSessionId: shell, code: j.shellRefused } })); } catch (_) { /* ignore */ }
+        }
         if (j && typeof j.sid === 'string') { sid = j.sid; store(sid); }
         if (j && (j.lock === 'locked' || j.lock === 'unlocked')) acked = j.lock;
         emit();
@@ -65,7 +92,7 @@
       });
     }
     function register() {
-      return post('/api/os/clients', { lock: desired }).then(function (res) {
+      return post('/api/os/clients', attachment({ lock: desired })).then(function (res) {
         if (!res.ok) throw new Error('register ' + res.status);
         return apply(res);
       });
@@ -99,12 +126,20 @@
       sync: function () {
         return queue(function () {
           if (!sid) return register();
-          return post('/api/os/clients/' + encodeURIComponent(sid) + '/heartbeat', { lock: desired }).then(function (res) {
+          return post('/api/os/clients/' + encodeURIComponent(sid) + '/heartbeat', attachment({ lock: desired })).then(function (res) {
             if (res.status === 404) { sid = null; return register(); }
             if (!res.ok) throw new Error('heartbeat ' + res.status);
             return apply(res);
           });
         });
+      },
+      get shell() { return shell || 'default'; },
+      setShell: function (id) {
+        // From here on the id is always sent, `default` included, so a correction reaches the record.
+        var next = id ? String(id) : 'default';
+        if (next === (shell || 'default')) return;
+        shell = next;
+        api.sync();
       },
       onChange: function (fn) {
         listeners.push(fn);
@@ -118,6 +153,15 @@
     setInterval(function () { api.sync(); }, HEARTBEAT_MS);
     document.addEventListener('visibilitychange', function () {
       if (document.visibilityState === 'visible') api.sync();
+    });
+    // D163: the most recently focused tab places windows apps open; tell the server at once.
+    // Focus moves between the shell and app iframes often: at most one such heartbeat per 2 s.
+    var focusSyncAt = 0;
+    window.addEventListener('focus', function () {
+      focusedAt = Date.now();
+      if (focusedAt - focusSyncAt < 2000) return;
+      focusSyncAt = focusedAt;
+      api.sync();
     });
     window.addEventListener('pageshow', function (ev) { if (ev.persisted) api.sync(); });
   })();
