@@ -518,8 +518,9 @@
       <div class="acc-in">
         <div class="panel brackets term">
           <div class="term-bar"><span>bash</span><button class="copy" id="copy-btn" type="button">Copy</button></div>
-          <div class="term-body"><pre><span class="ps1">$</span> git clone https://github.com/lacky95/auraos.git
+          <div class="term-body"><pre><span class="ps1">$</span> git clone --branch v0.1.0-alpha.rc.10 https://github.com/lacky95/auraos.git
 <span class="ps1">$</span> cd auraos
+<span class="ps1">$</span> git switch -c main   <span class="cm"># makes your local main this version; updates need it</span>
 <span class="ps1">$</span> sh os/install/identity-env.sh .env &amp;&amp;
     sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 <span class="ps1">$</span> docker compose up   <span class="cm"># then open http://localhost:3000</span>
@@ -689,7 +690,7 @@
     var btn = document.getElementById("copy-btn");
     if (!btn) return;
     btn.addEventListener("click", function () {
-      var cmd = "git clone https://github.com/lacky95/auraos.git\ncd auraos\nsh os/install/identity-env.sh .env &&\n  sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false\ndocker compose up";
+      var cmd = "git clone --branch v0.1.0-alpha.rc.10 https://github.com/lacky95/auraos.git\ncd auraos\ngit switch -c main\nsh os/install/identity-env.sh .env &&\n  sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false\ndocker compose up";
       navigator.clipboard.writeText(cmd).then(function () {
         btn.textContent = "Copied";
         setTimeout(function () { btn.textContent = "Copy"; }, 1600);
