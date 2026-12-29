@@ -412,6 +412,8 @@ export async function attachSio(httpServer) {
     // (Phase 5: the legacy content-carrying 'notification' event is gone.)
     'theme:changed', 'mode:changed', 'ui:command',
     'workspaces:changed', 'workspace:activated', 'kv:changed',
+    // D163 shell sessions: the user's set changed / the server placed a window in one shell.
+    'shell:sessionsChanged', 'shell:claim',
     // OS restarts: a planned restart is starting (tabs flush + show it) /
     // the desktop session was restored after boot (lib/desktopSession.ts).
     'os:shuttingDown', 'session:restored',

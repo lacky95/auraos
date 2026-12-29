@@ -21,6 +21,7 @@
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { KvValue } from '@aura/kv-store';
+import { DEFAULT_SHELL_SESSION_ID, SHELL_SESSION_ID_PATTERN } from '../auth/shellSessionContracts.js';
 
 /**
  * The preferences that are per user. Everything else in `os` stays OS-wide.
@@ -63,6 +64,46 @@ export async function readUserPrefValue<T = unknown>(kv: Pick<UserDataKv, 'get'>
 /** Writes only the user's own value; the old `os` value is kept for the fallback. */
 export function writeUserPref<T = unknown>(kv: Pick<UserDataKv, 'set'>, userId: string, key: UserPrefKey, value: T): Promise<KvValue<T>> {
   return kv.set(userPrefsNamespace(userId), key, value);
+}
+
+/**
+ * D163: the key of a shell session's workspaces document in the user's
+ * preferences. The default shell keeps the `workspaces` preference (with its
+ * `os` fallback, no migration); every other shell has its own sub-key,
+ * `workspaces/<shellSessionId>`, without a fallback. Null for an id that is
+ * not a shell id. Whether the shell exists is the kernel's record
+ * (`auth/ShellSessions.ts`), checked by the caller.
+ */
+export function shellWorkspacesKey(shellSessionId: string): string | null {
+  if (shellSessionId === DEFAULT_SHELL_SESSION_ID) return 'workspaces';
+  return SHELL_SESSION_ID_PATTERN.test(shellSessionId) ? `workspaces/${shellSessionId}` : null;
+}
+
+function requireShellWorkspacesKey(shellSessionId: string): string {
+  const key = shellWorkspacesKey(shellSessionId);
+  if (!key) throw new Error(`invalid shell session id: ${shellSessionId}`);
+  return key;
+}
+
+/** One shell's workspaces document of a user. The default shell falls back to the shared `os` value; others do not. */
+export async function readShellWorkspaces<T = unknown>(
+  kv: Pick<UserDataKv, 'get'>, userId: string, shellSessionId: string,
+): Promise<KvValue<T> | null> {
+  if (shellSessionId === DEFAULT_SHELL_SESSION_ID) return readUserPref<T>(kv, userId, 'workspaces');
+  return kv.get<T>(userPrefsNamespace(userId), requireShellWorkspacesKey(shellSessionId));
+}
+
+/** Writes one shell's workspaces document (the user's own value only). */
+export async function writeShellWorkspaces<T = unknown>(
+  kv: Pick<UserDataKv, 'set'>, userId: string, shellSessionId: string, value: T,
+): Promise<KvValue<T>> {
+  return kv.set(userPrefsNamespace(userId), requireShellWorkspacesKey(shellSessionId), value);
+}
+
+/** Removes a deleted shell's document. Never the default shell's. */
+export async function deleteShellWorkspaces(kv: Pick<UserDataKv, 'del'>, userId: string, shellSessionId: string): Promise<boolean> {
+  if (shellSessionId === DEFAULT_SHELL_SESSION_ID) throw new Error('the default shell\'s workspaces are never deleted');
+  return kv.del(userPrefsNamespace(userId), requireShellWorkspacesKey(shellSessionId));
 }
 
 /** An app's value for this user (or the shared area), falling back to its pre-D46 bucket for a user. */

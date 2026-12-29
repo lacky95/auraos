@@ -261,9 +261,24 @@ export interface OsEvents {
   'workspaces:changed': {
     workspaces:        Array<{ id: string; name: string; layoutId: string; memberCount: number }>;
     activeWorkspaceId: string;
+    /** D163: whose document and which shell session's (absent from older emitters: the default shell). */
+    userId?:           string;
+    shellSessionId?:   string;
   };
-  /** Active workspace changed (subset of `workspaces:changed`). */
-  'workspace:activated': { workspaceId: string };
+  /** Active workspace changed (subset of `workspaces:changed`). D163: of `userId`'s shell `shellSessionId`. */
+  'workspace:activated': { workspaceId: string; userId?: string; shellSessionId?: string };
+  /**
+   * D163: a user's set of shell sessions changed (created, renamed, deleted;
+   * core `auth/ShellSessions.ts`, through the shell's `/api/os/shells`
+   * routes). No names: a subscriber lists them again.
+   */
+  'shell:sessionsChanged': { userId: string; shellSessionId: string; change: 'created' | 'renamed' | 'deleted' };
+  /**
+   * D163 (phase 2): the server chose the shell session that places a window
+   * opened by an app; only that shell's tabs claim `viewId` for their active
+   * workspace. Declared now, emitted from phase 2 (shell `lib/shellPlacement.ts`).
+   */
+  'shell:claim': { userId: string; shellSessionId: string; viewId: string };
   /**
    * KV write or delete. `value: null` means a delete. Namespace + key
    * together form the KV address (`os:theme`, `app/com.aura.notepad:foo`).
@@ -279,6 +294,8 @@ export interface OsEvents {
     userId?: string;
     /** An app's shared storage (`osClient.storage.shared`). */
     shared?: true;
+    /** D163: `os:workspaces` of this shell session (`default`, or a created one's `sh-` id). */
+    shellSessionId?: string;
   };
   /**
    * A user's profile changed (D46). Carries no field values, so nothing an

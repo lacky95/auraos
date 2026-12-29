@@ -27,9 +27,17 @@
  * that user (`effectiveLock(sid, { userId })` reads `locked` for anyone
  * else), and `endBy` ends a user's screens when the account is disabled or
  * its login sessions are revoked. There is no device concept.
+ *
+ * D163: the record is also the ATTACHMENT of a tab to a shell session. A
+ * client names its `shellSessionId` (absent: the default shell) and when it
+ * was last focused (`focusedAt`), on register and on each heartbeat. The
+ * store checks only the id's form; whether the shell is the user's is checked
+ * before (core `ShellSessions.ts` `attach`, by the route). `listByUser` is how
+ * the shell counts a shell's attached clients and finds the newest focus.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Redis } from '@aura/kv-store';
+import { isShellSessionId } from './shellSessionContracts.js';
 
 export type LockState = 'locked' | 'unlocked';
 
@@ -50,6 +58,16 @@ export interface ClientSessionRecord {
   lastSeen: number;
   lockAt?: number;
   unlockAt?: number;
+  /** D163: the shell session this client shows. Absent: the default shell. */
+  shellSessionId?: string;
+  /** D163: when the client last reported focus (never later than the store's clock). */
+  focusedAt?: number;
+}
+
+/** D163: what a client reports about its attachment, on register and heartbeat. */
+export interface ClientAttachment {
+  shellSessionId?: string;
+  focusedAt?: number;
 }
 
 export interface ClientSessionState {
@@ -165,12 +183,20 @@ export class ClientSessionStore {
     }
   }
 
+  /** D163: take a well-formed shell id and a focus time no later than now; ignore the rest. */
+  private attach(rec: ClientSessionRecord, opts: ClientAttachment, now: number): void {
+    if (isShellSessionId(opts.shellSessionId)) rec.shellSessionId = opts.shellSessionId;
+    if (typeof opts.focusedAt === 'number' && Number.isFinite(opts.focusedAt) && opts.focusedAt > 0) {
+      rec.focusedAt = Math.max(rec.focusedAt ?? 0, Math.min(opts.focusedAt, now));
+    }
+  }
+
   private state(sid: string, rec: ClientSessionRecord, unlockRefused?: string): ClientSessionState {
     return { sid, lock: rec.lock, ttlMs: this.ttlMs, ...(unlockRefused ? { unlockRefused } : {}) };
   }
 
   /** A new session. `lock` is the client's current state; unlocked goes through the verifier. */
-  async register(opts: { lock?: LockState; proof?: unknown; userId?: string; loginSessionId?: string } = {}): Promise<ClientSessionState> {
+  async register(opts: { lock?: LockState; proof?: unknown; userId?: string; loginSessionId?: string } & ClientAttachment = {}): Promise<ClientSessionState> {
     const clientId = b64(randomBytes(16));
     const sid = `cs1.${clientId}.${await this.sign(clientId)}`;
     const now = this.now();
@@ -186,6 +212,7 @@ export class ClientSessionStore {
       ...(opts.userId && opts.loginSessionId ? { loginSessionId: opts.loginSessionId } : {}),
       ...(lock === 'locked' ? { lockAt: now } : { unlockAt: now }),
     };
+    this.attach(rec, opts, now);
     await this.save(rec);
     return this.state(sid, rec, refused);
   }
@@ -195,7 +222,7 @@ export class ClientSessionStore {
    * works; unlocking asks the verifier. `null` when the sid is unknown,
    * invalid or expired — the client re-registers.
    */
-  async setLock(sid: string, lock: LockState, proof?: unknown): Promise<ClientSessionState | null> {
+  async setLock(sid: string, lock: LockState, proof?: unknown, attachment: ClientAttachment = {}): Promise<ClientSessionState | null> {
     const clientId = await this.clientIdOf(sid);
     if (!clientId) return null;
     const rec = await this.load(clientId);
@@ -211,6 +238,7 @@ export class ClientSessionStore {
       rec.lockAt = now;
     }
     rec.lastSeen = now;
+    this.attach(rec, attachment, now);
     await this.save(rec);
     return this.state(sid, rec, refused);
   }
@@ -223,14 +251,19 @@ export class ClientSessionStore {
     return this.setLock(sid, 'unlocked', proof);
   }
 
-  /** Keep the session alive; with `lock`, also re-sync the client's state. */
-  async heartbeat(sid: string, opts: { lock?: LockState; proof?: unknown } = {}): Promise<ClientSessionState | null> {
-    if (opts.lock) return this.setLock(sid, opts.lock, opts.proof);
+  /** Keep the session alive; with `lock`, also re-sync the client's state; D163: and its attachment. */
+  async heartbeat(sid: string, opts: { lock?: LockState; proof?: unknown } & ClientAttachment = {}): Promise<ClientSessionState | null> {
+    const attachment: ClientAttachment = {
+      ...(opts.shellSessionId !== undefined ? { shellSessionId: opts.shellSessionId } : {}),
+      ...(opts.focusedAt !== undefined ? { focusedAt: opts.focusedAt } : {}),
+    };
+    if (opts.lock) return this.setLock(sid, opts.lock, opts.proof, attachment);
     const clientId = await this.clientIdOf(sid);
     if (!clientId) return null;
     const rec = await this.load(clientId);
     if (!rec) return null;
     rec.lastSeen = this.now();
+    this.attach(rec, attachment, rec.lastSeen);
     await this.save(rec);
     return this.state(sid, rec);
   }
@@ -258,6 +291,17 @@ export class ClientSessionStore {
    */
   async endBy(sel: { userId: string } | { loginSessionId: string }): Promise<number> {
     return this.endWhere((rec) => ('userId' in sel ? rec.userId === sel.userId : rec.loginSessionId === sel.loginSessionId));
+  }
+
+  /**
+   * D163: the live screens a user registered (their attachments). Expired
+   * records (past the TTL by our clock) are left out, like `get`.
+   */
+  async listByUser(userId: string): Promise<ClientSessionRecord[]> {
+    const out: ClientSessionRecord[] = [];
+    const now = this.now();
+    await this.eachRecord((rec) => { if (rec.userId === userId && now - rec.lastSeen <= this.ttlMs) out.push(rec); });
+    return out;
   }
 
   /** D87 B1: end the screens whose login session is no longer live (after a revoke). How many. */

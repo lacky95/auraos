@@ -310,3 +310,65 @@ test('J.6: a root grant is single use, bound to its user and instance, and expir
   assert.equal(g.consume(d.grant, 'default', 'com.aura.terminal-1'), false, 'expired');
   assert.equal(g.consume('short', 'default', 'com.aura.terminal-1'), false);
 });
+
+// ─── D163: the client session record carries the tab's shell attachment ───
+
+/** The Valkey calls ClientSessionStore makes, in memory (TTL by the store's own clock). */
+function memoryRedis() {
+  const m = new Map();
+  return {
+    m,
+    async get(k) { return m.get(k) ?? null; },
+    async set(k, v) { m.set(k, v); return 'OK'; },
+    async del(...keys) { let n = 0; for (const k of keys) n += m.delete(k) ? 1 : 0; return n; },
+    async scan(_cursor, _match, pattern) {
+      const prefix = pattern.replace(/\*$/, '');
+      return ['0', [...m.keys()].filter((k) => k.startsWith(prefix))];
+    },
+    async mget(...keys) { return keys.map((k) => m.get(k) ?? null); },
+  };
+}
+
+test('D163: register and heartbeat record the shell session and the focus; listByUser lists a user\'s live tabs', async () => {
+  const { ClientSessionStore, CLIENT_SESSION_PREFIX } = await import('../dist/auth/ClientSessions.js');
+  const redis = memoryRedis();
+  let t = 1_000_000;
+  const cs = new ClientSessionStore({ redis: () => redis, now: () => t, ttlMs: 90_000, secret: Buffer.alloc(32, 9) });
+  const shell = 'sh-AAAAAAAAAAAAAAAA';
+  const a = await cs.register({ lock: 'unlocked', userId: 'default', shellSessionId: shell, focusedAt: t });
+  let rec = await cs.get(a.sid);
+  assert.equal(rec.shellSessionId, shell);
+  assert.equal(rec.focusedAt, t);
+
+  // A focus from the future is clamped to the store's clock; a malformed shell id is ignored.
+  t += 10;
+  await cs.heartbeat(a.sid, { focusedAt: t + 60_000, shellSessionId: '../etc' });
+  rec = await cs.get(a.sid);
+  assert.equal(rec.focusedAt, t);
+  assert.equal(rec.shellSessionId, shell);
+  // Switching back to the default shell, through the lock-resync path too.
+  t += 10;
+  await cs.heartbeat(a.sid, { lock: 'locked', shellSessionId: 'default', focusedAt: t });
+  rec = await cs.get(a.sid);
+  assert.deepEqual([rec.lock, rec.shellSessionId, rec.focusedAt], ['locked', 'default', t]);
+  // An older focus never moves it back.
+  await cs.heartbeat(a.sid, { focusedAt: t - 5 });
+  assert.equal((await cs.get(a.sid)).focusedAt, t);
+
+  // An old record without the fields still reads, and counts as the default shell (no field).
+  const old = await cs.register({ userId: 'default' });
+  const oldId = old.sid.split('.')[1];
+  const raw = JSON.parse(redis.m.get(CLIENT_SESSION_PREFIX + oldId));
+  assert.equal('shellSessionId' in raw, false);
+  assert.equal('focusedAt' in raw, false);
+  assert.equal((await cs.get(old.sid)).lock, 'locked');
+
+  const bob = await cs.register({ userId: 'uaaaaaaaaaaaaaaa', shellSessionId: shell });
+  await cs.register({});
+  const mine = await cs.listByUser('default');
+  assert.deepEqual(mine.map((r) => r.clientId).sort(), [a.sid.split('.')[1], oldId].sort());
+  assert.deepEqual((await cs.listByUser('uaaaaaaaaaaaaaaa')).map((r) => r.clientId), [bob.sid.split('.')[1]]);
+  // Past the TTL by the store's clock: not listed.
+  t += 91_000;
+  assert.deepEqual(await cs.listByUser('default'), []);
+});

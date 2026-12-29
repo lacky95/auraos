@@ -16,6 +16,7 @@ import {
 } from './AdminAudit.js';
 import { ApiKeyStore } from './ApiKeyStore.js';
 import { ClientSessionStore } from './ClientSessions.js';
+import { ShellSessionStore } from './ShellSessions.js';
 import { Authorizer } from './Authorizer.js';
 import { GrantStore } from './GrantStore.js';
 import { defaultIdentityKeyFile } from './identityKey.js';
@@ -28,7 +29,7 @@ import { SECURITY_AUDIT_ACTIONS, SecurityPolicyStore } from '../security/Securit
 import { CapabilityRegistryStore } from '../capabilities/CapabilityRegistryStore.js';
 
 /** Bump when the shape changes, so a singleton made by an older module copy is replaced. */
-export const AUTH_SERVICES_VERSION = 12;
+export const AUTH_SERVICES_VERSION = 13;
 
 export interface AuthServices {
   version: number;
@@ -42,6 +43,8 @@ export interface AuthServices {
   authorizer: Authorizer;
   /** Phase 5: lock state per shell client (tab). Not a credential. */
   clientSessions: ClientSessionStore;
+  /** D163: each user's shell sessions (`user/<id>/shells`); the tab's attachment is on its client session. */
+  shellSessions: ShellSessionStore;
   /** The user accounts: the owner and (5-main) members (I.2). */
   users: ValkeyUserStore;
   /** The Linux identity registry (stream I, D70/D84): uid/gid per user and per installation. */
@@ -132,6 +135,7 @@ export function getAuthServices(): AuthServices {
       key: INTERFACE_REFUSAL_AUDIT_KEY, maxlen: INTERFACE_REFUSAL_AUDIT_MAXLEN, exactTrim: true, counted: true,
     }),
     clientSessions,
+    shellSessions: new ShellSessionStore(),
     users, identity, loginSessions, setupTickets,
     approvals: new ValkeyApprovalStore({ redis }),
     securityPolicy: new SecurityPolicyStore({
