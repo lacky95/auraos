@@ -71,8 +71,8 @@ export interface RuntimeExposeRequest {
 export interface RuntimeExposure extends RuntimeExposeRequest { containerName: string; createdAt: string }
 /** `network.endpointExposure` (present ⇔ `portExpose`; 5b-2 D-P). */
 export interface RuntimeEndpoints {
-  /** Every live exposure; [] when they can't be read. */
-  list(): RuntimeExposure[];
+  /** Every live exposure; when they can't be read: [], or with `strict` a throw. */
+  list(opts?: { strict?: boolean }): RuntimeExposure[];
   /** Realises one; throws (nothing left behind) when it can't. */
   expose(req: RuntimeExposeRequest): Promise<RuntimeExposure>;
   /** Ends one by its handle; throws when the runtime could not. */

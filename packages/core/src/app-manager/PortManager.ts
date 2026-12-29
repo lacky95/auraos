@@ -73,7 +73,18 @@ interface PortManagerOpts {
   owner(instanceId: string): { appId: string; lifetime: string | null } | null;
 }
 
+/** How long after a boot an app never seen with `apps.port` keeps its exposures (`closeUnpermitted`). */
+const UNSEEN_GRACE_MS = 60_000;
+/** The pause after a failed read or close there: a runtime that hangs must not hold up every beat. */
+const RETRY_MS = 30_000;
+
 export class PortManager {
+  /** Instances that may have live exposures, for the heartbeat: whether their app was seen with the permission. */
+  private readonly watched = new Map<string, { held: boolean; since: number }>();
+  /** The exposures that survived the last kernel were read into `watched`. */
+  private adopted = false;
+  private retryAt = 0;
+
   constructor(private readonly opts: PortManagerOpts) {}
 
   // ─── Declarations (sticky) ───────────────────────────────────────────────
@@ -185,6 +196,7 @@ export class PortManager {
       ...(spec.kind === 'host' ? { bindAddr: spec.bindAddr ?? '127.0.0.1' } : {}),
       sticky: spec.sticky === true,
     });
+    if (!this.watched.has(ownerInstanceId)) this.watched.set(ownerInstanceId, { held: true, since: Date.now() });
     // It took a while: the instance may have gone (an uninstall dropped its declarations: none may be written
     // again) or lost the permission. Then this exposure ends here.
     const now = this.opts.owner(ownerInstanceId);
@@ -215,6 +227,55 @@ export class PortManager {
     for (const e of this.list(instanceId)) {
       try { this.opts.endpoints.remove(e.containerName); }
       catch (err) { console.warn(`[PortManager] remove ${e.id} failed: ${(err as Error).message}`); }
+    }
+  }
+
+  /**
+   * The app lost `apps.port`: close what `instanceId` has open. Unlike `removeAll` it throws when one is
+   * still open or the runtime can't tell. The declarations stay (a replay asks for the permission).
+   */
+  revoke(instanceId: string): void {
+    const failed: string[] = [];
+    for (const e of this.opts.endpoints.list({ strict: true }).filter((x) => x.ownerInstanceId === instanceId)) {
+      try { this.opts.endpoints.remove(e.containerName); }
+      catch (err) { failed.push(`${e.id}: ${(err as Error).message}`); }
+    }
+    if (failed.length) throw new Error(`still open on ${instanceId}: ${failed.join('; ')}`);
+    this.watched.delete(instanceId);
+  }
+
+  /**
+   * Heartbeat: close the exposures of every app that does not hold `apps.port` any more, however it lost it
+   * (an overlay or manifest change, a setup profile), and retry a close that failed. Cheap: the runtime is
+   * asked only when there is something to close. An app this kernel never saw with the permission gets a
+   * minute: after a boot a setup profile's permissions count only once the setup engine has recovered.
+   */
+  closeUnpermitted(now = Date.now()): void {
+    if (now < this.retryAt) return;
+    if (!this.adopted) {
+      try {
+        for (const e of this.opts.endpoints.list({ strict: true })) {
+          if (!this.watched.has(e.ownerInstanceId)) this.watched.set(e.ownerInstanceId, { held: false, since: now });
+        }
+        this.adopted = true;
+      } catch (err) {
+        this.retryAt = now + RETRY_MS;
+        console.warn(`[PortManager] ${(err as Error).message}; trying again`);
+        return;
+      }
+    }
+    for (const [instanceId, seen] of this.watched) {
+      const owner = this.opts.owner(instanceId);
+      if (!owner) continue; // gone, or not adopted yet: `reconcile` and the stop paths take care of it
+      if (this.opts.mayExpose(owner.appId)) { seen.held = true; continue; }
+      if (!seen.held && now - seen.since < UNSEEN_GRACE_MS) continue;
+      try {
+        this.revoke(instanceId);
+        console.warn(`[PortManager] closed the port exposures of ${instanceId}: ${owner.appId} does not hold 'apps.port' any more`);
+      } catch (err) {
+        this.retryAt = now + RETRY_MS;
+        console.warn(`[PortManager] ${owner.appId} does not hold 'apps.port' any more, but: ${(err as Error).message}; trying again`);
+      }
     }
   }
 

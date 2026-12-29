@@ -2833,6 +2833,9 @@ export class LifecycleEngine {
       }
     }
 
+    // An app that lost apps.port keeps no port open.
+    this.portExpose.closeUnpermitted();
+
     // Force the interface projection back into agreement with the instance
     // table. Principle: the registry is derived state, so a bug in ANY of the
     // register/unregister call sites above must not be able to leave a

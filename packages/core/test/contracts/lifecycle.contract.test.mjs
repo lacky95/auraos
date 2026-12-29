@@ -316,7 +316,7 @@ function holdings() {
   return {
     h,
     mounts: { reapply: async (id) => { h.binds.add(id); return { restored: 1, failed: 0 }; }, removeAll: (id) => h.binds.delete(id), forget: (id) => h.binds.delete(id), dataConsumers: () => [] },
-    portExpose: { reapply: async (id) => { h.forwarders.add(id); return { restored: 1, failed: 0 }; }, removeAll: (id) => h.forwarders.delete(id) },
+    portExpose: { reapply: async (id) => { h.forwarders.add(id); return { restored: 1, failed: 0 }; }, removeAll: (id) => h.forwarders.delete(id), closeUnpermitted: () => {} },
     osSidecars: { removeAll: (id) => h.osSidecars.delete(id), forget: (id) => h.osSidecars.delete(id) },
     interfaceWriter: { registerInstance: (i) => h.interfaces.add(i.instanceId), unregisterInstance: (i) => h.interfaces.delete(i.instanceId), reconcile: () => ({ dropped: 0, restored: 0 }) },
     lifecycle: {
@@ -468,7 +468,12 @@ contractCase('port-replay-permission', 'a start restores saved port exposures on
     assert.deepEqual(live.map((e) => e.id), ['into-5432'], 'held: restored; its own host exposure stays closed');
     await t.engine.stop(id);
     assert.deepEqual(live, []);
-    t.manifest.permissions = [];
+    const again = await t.engine.start(EXIT_APP);
+    assert.equal(live.length, 1);
+    t.manifest.permissions = []; // by whatever way: the engine reads the effective manifest
+    await t.engine.reconcileInstances();
+    assert.deepEqual(live, [], 'lost while it runs: closed at the next heartbeat');
+    await t.engine.stop(again);
     await t.engine.start(EXIT_APP);
     assert.deepEqual(live, [], 'revoked: not restored');
     assert.ok(warnings.some((m) => /not restoring into-5432/.test(m)), 'and said so');

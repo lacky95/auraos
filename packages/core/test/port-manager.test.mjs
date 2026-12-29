@@ -227,3 +227,60 @@ test('a revoke while exposures are replayed ends the replay with nothing open', 
   assert.deepEqual(w.ids(), []);
   assert.ok(w.warnings.some((m) => /lost 'apps\.port' meanwhile/.test(m)), 'and said so');
 });
+
+test('revoke closes what one instance has open; a failed close or an unreadable runtime is an error, never silence', async t => {
+  const w = stickyWorld(t, new Set(['com.x.notes', 'com.x.other']));
+  await w.manager.expose('com.x.notes', PUBLIC);
+  await w.manager.expose('com.x.notes', PULLED);
+  await w.manager.expose('com.x.other', PULLED);
+  const remove = w.endpoints.remove;
+  w.endpoints.remove = (name) => { if (name.includes('host-')) throw new Error('docker says no'); remove(name); };
+  assert.throws(() => w.manager.revoke('com.x.notes'), /still open on com\.x\.notes: host-0\.0\.0\.0-8080: docker says no/);
+  assert.deepEqual(w.ids(), ['com.x.notes/host-0.0.0.0-8080', 'com.x.other/into-5432'], 'the others are closed all the same');
+  w.endpoints.remove = remove;
+  w.manager.revoke('com.x.notes');
+  assert.deepEqual(w.ids(), ['com.x.other/into-5432']);
+  assert.ok(existsSync(w.file('com.x.notes')), 'the declarations stay for a new grant');
+  w.endpoints.list = (o) => { if (o?.strict) throw new Error("the port exposures can't be read"); return []; };
+  assert.throws(() => w.manager.revoke('com.x.notes'), /can't be read/);
+});
+
+test('the runtime\'s strict list throws when Docker cannot be asked; the plain one stays []', t => {
+  const { manager } = fixture(t, args => { if (args[0] === 'ps') throw dockerError('daemon is down'); });
+  assert.deepEqual(manager.list(), []);
+  assert.throws(() => manager.revoke('test.source'), /can't be read: daemon is down/);
+});
+
+test('the heartbeat closes what an app without apps.port still has open, and retries a failure after a pause', async t => {
+  const held = new Set(['com.x.notes', 'com.x.other']);
+  const w = stickyWorld(t, held);
+  await w.manager.expose('com.x.notes', PULLED);
+  await w.manager.expose('com.x.other', PULLED);
+  const now = Date.now();
+  w.manager.closeUnpermitted(now);
+  assert.equal(w.live.length, 2, 'held: nothing closes');
+  held.delete('com.x.notes');
+  const remove = w.endpoints.remove;
+  let tries = 0;
+  w.endpoints.remove = () => { tries++; throw new Error('docker says no'); };
+  w.manager.closeUnpermitted(now + 5_000);
+  w.manager.closeUnpermitted(now + 10_000);
+  assert.equal(tries, 1, 'a failing runtime is not asked every beat');
+  assert.ok(w.warnings.some((m) => /com\.x\.notes does not hold 'apps\.port' any more, but: still open/.test(m)));
+  w.endpoints.remove = remove;
+  w.manager.closeUnpermitted(now + 40_000);
+  assert.deepEqual(w.ids(), ['com.x.other/into-5432']);
+});
+
+test('the heartbeat after a kernel restart: survivors are read once; an app not seen with the permission gets a minute', async t => {
+  const held = new Set();
+  const w = stickyWorld(t, held);
+  for (const id of ['com.x.lost', 'com.x.profile']) w.live.push({ id: 'into-1', ownerInstanceId: id, containerName: `f-${id}` });
+  const now = Date.now();
+  w.manager.closeUnpermitted(now);
+  held.add('com.x.profile'); // the setup engine has recovered its profile
+  w.manager.closeUnpermitted(now + 30_000);
+  assert.equal(w.live.length, 2);
+  w.manager.closeUnpermitted(now + 61_000);
+  assert.deepEqual(w.ids(), ['com.x.profile/into-1']);
+});
