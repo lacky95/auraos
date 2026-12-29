@@ -5,6 +5,7 @@ import { join, dirname, resolve } from 'node:path';
 import {
   getAppManager, getNexusManager, initRepo, installAppDepsUnprivileged, scaffoldFileMode, SCAFFOLD_INSTALL_ARGS,
 } from '@aura/core';
+import { errorText, failureResponse } from '../../../lib/appResponse.ts';
 import { auditOwner, liveOwnerActionDeps, ownerAction, type OwnerActionDeps } from '../../../lib/approvals/admin.ts';
 import {
   changedSinceApproval, landSettingsOverlay, revalidationRefusal, validateScaffold, type CreateFile, type CreateScope,
@@ -189,7 +190,7 @@ async function scaffold(
       warnings.push(...r.notes);
       stopped = r.stopped;
     } catch (err) {
-      return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.${stoppedNote(appId, true)}` }, 500);
+      return await failureResponse(ctx, new Error(`${errorText(err)}; nothing was written.${stoppedNote(appId, true)}`), { error: 'stop-failed' });
     }
   }
   if (replacing) {

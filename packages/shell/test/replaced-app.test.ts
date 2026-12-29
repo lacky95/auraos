@@ -184,6 +184,14 @@ test('an instance whose stop fails is killed; one that is still there stops the 
     assert.match(r.body.message, /To start it again: aura start app com\.example\.notes\./);
     assert.equal(calls.at(-1), `hold ${APP} false`, 'the hold ends with the request');
   }
+  // Who asked is not known as the owner here: the text of an engine error names no container, path or secret.
+  mgr.forceKill = () => { throw new Error('docker rm aura-1234abcd-notes failed at /data/scopes/x: DB_PASSWORD=hunter2'); };
+  for (const post of [clone, scaffold]) {
+    const r = await post(APP, operator);
+    assert.deepEqual([r.status, r.body.error], [500, 'stop-failed']);
+    assert.doesNotMatch(r.body.message, /aura-1234abcd|\/data\/|hunter2/);
+    assert.match(r.body.message, /docker rm .*nothing was written\..*aura start app com\.example\.notes\./);
+  }
 });
 
 for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) {

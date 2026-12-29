@@ -8,6 +8,7 @@ import {
   getAppManager, getNexusManager, rewriteAppIdentity,
   type ManifestPatch, type ScopeDefinition, type ScopeId,
 } from '@aura/core';
+import { errorText, failureResponse } from '../../../lib/appResponse.ts';
 import { auditOwner, liveOwnerActionDeps, ownerAction, type OwnerActionDeps } from '../../../lib/approvals/admin.ts';
 import {
   changedSinceApproval, checkCreateInputs, createRequest, landSettingsOverlay, manifestFromDir, revalidationRefusal, treeDigest,
@@ -293,7 +294,7 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
         warnings.push(...r.notes);
         stopped = r.stopped;
       } catch (err) {
-        return json({ error: 'stop-failed', message: `${(err as Error).message}; nothing was written.${stoppedNote(targetAppId, true)}` }, 500);
+        return await failureResponse(ctx, new Error(`${errorText(err)}; nothing was written.${stoppedNote(targetAppId, true)}`), { error: 'stop-failed' });
       }
     }
     if (destExists) {
