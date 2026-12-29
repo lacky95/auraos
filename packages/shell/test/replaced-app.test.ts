@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as core from '@aura/core';
 import { getNexusManager } from '@aura/core';
 import type { OwnerActionDeps } from '../src/lib/approvals/admin.ts';
 import type { CallerPrincipal } from '../src/lib/access/identify.ts';
@@ -206,6 +207,19 @@ for (const [name, post] of [['clone', clone], ['scaffold', scaffold]] as const) 
     assert.deepEqual([land.status, land.body.error], [500, name === 'clone' ? 'land-failed' : 'write-failed']);
     assert.match(land.body.message, /com\.example\.notes was stopped\. To start it again: .*move \/trash\/notes back .*, then aura start app com\.example\.notes\.$/);
     assert.deepEqual(calls.filter((c) => c.startsWith('ports')), [], 'no copy landed: the saved ports are kept');
+
+    // The settings overlay refuses the landing (an old file that names no scope): the same note.
+    rmSync(dir('user', APP), { force: true });
+    putApp('user', APP);
+    running.set(APP, [`${APP}-1`]);
+    setAside(async () => { rmSync(dir('user', APP), { recursive: true, force: true }); return { trash: '/trash/notes', retained: false }; });
+    const overlays = core.releasePaths.layout(root).overlayApps;
+    mkdirSync(overlays, { recursive: true });
+    writeFileSync(join(overlays, `${APP}.json`), JSON.stringify({ v: 1, permissions: { add: [], remove: ['apps.port'] } }));
+    const unsettled = await post(APP, operator, { force: true });
+    rmSync(overlays, { recursive: true, force: true });
+    assert.deepEqual([unsettled.status, unsettled.body.error], [500, name === 'clone' ? 'land-failed' : 'write-failed']);
+    assert.match(unsettled.body.message, /not settled yet.*com\.example\.notes was stopped\. To start it again: .*move \/trash\/notes back .*, then aura start app/);
 
     // Nothing ran: nothing to start again.
     rmSync(dir('user', APP), { force: true });

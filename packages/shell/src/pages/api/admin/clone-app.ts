@@ -311,9 +311,9 @@ export async function postClone(ctx: Parameters<APIRoute>[0], ownerDeps: () => O
     }
 
     const landing = manifestFromDir(staging, targetAppId);
-    if ('status' in landing) return json(landing.body, landing.status);
+    if ('status' in landing) return landFailed(new Error(String(landing.body['message'] ?? landing.body['error'])));
     try { landSettingsOverlay(mgr, targetScopeId, landing.manifest); }
-    catch (err) { return json({ error: 'land-failed', message: (err as Error).message }, 500); }
+    catch (err) { return landFailed(err); }
     mkdirSync(targetDef.appsDir, { recursive: true });
     try {
       renameSync(staging, dest);
