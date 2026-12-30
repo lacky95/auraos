@@ -83,13 +83,13 @@ after it is published, and what it finds is fixed in later versions.
 
 These tests passed on the code of this version, before its version number and
 its signing key were added. They ran on NixOS; on Fedora and Ubuntu only the host
-tests ran.
+tests ran. The numbers count single results; one check can give several.
 
 - **Installing:** the steps in the README and `install.sh` with its defaults, up
   to the first sign-in. By default AuraOS answers only on the machine itself.
 - **Everyday use:** windows, apps, app setup, patches and the Terminal in
   Chromium, Firefox and WebKit (the engine of Safari), on an installation in
-  Developer Mode: 3964 checks passed, none failed, 140 were skipped.
+  Developer Mode: 4339 results passed, none failed, 140 were skipped.
 - **Security:** the complete set of security checks in Normal Mode, once on an
   unsigned installation and once on one signed with a test key.
 - **Fedora 45 (SELinux enforcing) and Ubuntu 24.04 (AppArmor):** the host tests,
@@ -101,11 +101,11 @@ tests ran.
   releases.
 - **Updating in Normal Mode:** switching versions, updating, an update that is cut
   off, starting without a desktop, and apps that start by themselves. Login files
-  were the same after an update. 162 checks passed, none failed.
+  were the same after an update. 220 results passed, none failed.
 - **When an update goes wrong, in Normal Mode:** a failed build, a full disk, a
   version that does not start or fails after the switch, a switch that is cut off,
   a refused step back to an older version, a changed signing key, and the limits
-  of a rollback. 344 checks passed, none failed.
+  of a rollback. 344 results passed, none failed.
 - **Updating an earlier 0.1 build:** your sign-ins to command line tools are
   kept.
 - **The migration tool:** from 0.0.70 and 0.0.72, with apps, files and
