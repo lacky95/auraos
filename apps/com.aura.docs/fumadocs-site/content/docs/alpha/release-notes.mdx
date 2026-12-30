@@ -58,6 +58,9 @@ does not check a signature there.
 - **From an earlier 0.1 build: restart your apps before you update to this
   version.** The earlier build removes old releases without checking whether an
   app still runs from one. From this version on, a release in use stays.
+- **Restart your Terminals after the update.** A Terminal that stays open keeps
+  running the version it was started from. A restart ends its sessions, so save
+  your work first.
 
 What changes at the first start:
 
@@ -66,6 +69,105 @@ What changes at the first start:
 - **Flights (floating windows) need your grant, `shell.flight`.** Apps that are
   installed at the first start and ask for it get it once, without a dialog; the
   audit log records it. For an app you install later, you decide.
+- **Permissions and tools you granted or revoked are now stored per installed
+  copy of an app.** If an app is installed twice (for example built in and in
+  your own scope), AuraOS can't tell which copy an old grant was for: it drops
+  the grants you added and keeps the revokes for both. Grant again what you need.
+
+## Tests still running
+
+This is a release candidate: **its full test had not finished when this was
+written.** Testing goes on after it is published, and what it finds is fixed in
+later versions.
+
+### Tested on this release candidate
+
+These tests passed on the code of this version, before its version number and
+its signing key were added. They ran on NixOS; on Fedora and Ubuntu only the host
+tests ran. The numbers count single results; one check can give several.
+
+- **Installing:** the steps in the README and `install.sh` with its defaults, up
+  to the first sign-in. By default AuraOS answers only on the machine itself.
+- **Everyday use:** windows, apps, app setup, patches and the Terminal in
+  Chromium, Firefox and WebKit (the engine of Safari), on an installation in
+  Developer Mode: 4339 results passed, none failed, 140 were skipped.
+- **Security:** the complete set of security checks in Normal Mode, once on an
+  unsigned installation and once on one signed with a test key.
+- **Fedora 45 (SELinux enforcing) and Ubuntu 24.04 (AppArmor):** the host tests,
+  which include the complete set of security checks. This was not the full test,
+  and the only browser was Chromium.
+- **Approvals:** the approval dialog with keyboard, mouse and touch in Chromium,
+  Firefox and WebKit.
+- **Release lines:** listing them, switching to one and updating in it, with test
+  releases.
+- **Updating in Normal Mode:** switching versions, updating, an update that is cut
+  off, starting without a desktop, and apps that start by themselves. Login files
+  were the same after an update. 220 results passed, none failed.
+- **When an update goes wrong, in Normal Mode:** a failed build, a full disk, a
+  version that does not start or fails after the switch, a switch that is cut off,
+  a refused step back to an older version, a changed signing key, and the limits
+  of a rollback. 344 results passed, none failed.
+- **Updating an earlier 0.1 build:** your sign-ins to command line tools are
+  kept.
+- **The migration tool:** from 0.0.70 and 0.0.72, with apps, files and
+  permissions kept, after an interruption too, and the way back. It refuses
+  0.0.69.
+- **Nexus:** installing and uninstalling an app in its window. Nothing is
+  installed before you approve.
+- **Stored keys:** running apps without your grant could not read them.
+- **Company networks:** installing and building with a proxy, an internal
+  certificate authority, internal mirrors and internal DNS, without falling back
+  to public servers.
+- **Network address:** opening AuraOS by the machine's IP address, up to the
+  sign-in.
+
+### Not finished or not covered yet
+
+- **The full test on the final version.** This text is part of the version that is
+  tested, so it can't contain the result. The test had not finished when this was
+  written. The result is given in the description of the release on GitHub.
+- **What the everyday checks above do not show.** They ran before the version
+  number, the signing key and the final texts were added, so they are not the full
+  test of the published version. The skipped checks include those that need another
+  kind of installation: the ones for updates and Normal Mode ran separately, see
+  above. They also include those for apps that were not installed, and most of
+  these did not run at all. Compared with older runs we found nothing that got weaker, but six
+  recorded values are not explained; all six are the same as in the last full
+  test.
+- **What the update checks in Normal Mode do not show.** They too ran before the
+  version number, the signing key and the final texts were added. The test
+  releases were signed with test keys, not with the real release key; the version
+  they started from was built from the source code and not signed. The login data
+  was made up. Every update started from this same version; moving from 0.0.70 and
+  0.0.72 was tested separately with the migration tool.
+- **The last full test, on an earlier build,** ended with five failed checks.
+  We found no fault in AuraOS behind them, but for two the cause is not proven.
+  All five have passed on this version since, but we corrected the tests
+  themselves in between. We judged four of the five as faults of the test or its
+  measurement, one of them without proof of the cause. What caused the fifth is
+  unknown.
+- **The published release itself:** downloading it from GitHub and checking it
+  with the real signing key. The tests used local copies and test keys. This
+  command, with the real key, was not tested when this was written:
+  `sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key`.
+- **Other systems than NixOS.** Fedora and Ubuntu passed the host tests only: the
+  other tests in the list above, and Firefox and WebKit, did not run there. Other
+  Linux systems were not tested for this version.
+- **Real devices:** a second device on your network, and Safari on a real iPad,
+  iPhone or Mac.
+- **Installing as a user other than root.**
+- **Some setups of the migration tool:** a 0.0.x folder with your own uncommitted
+  changes, and apps that start their own Docker containers.
+- **Parts of company networks:** that a server with client certificates turns
+  away an installation without one, and that a running AuraOS takes over a
+  changed certificate authority without a restart.
+- **Registry sign-ins:** that none is left behind after use. The check ran, but
+  without a real sign-in before it.
+- **Separate setup secrets for each app:** covered by code tests only, not on a
+  full installation.
+- **Seen in tests of earlier builds, cause unknown:** text typed on the on-screen
+  keyboard did not arrive in a Terminal shown inside another app; a PRoot app
+  stopped at its start after an update (once).
 
 ## Known limitations
 
@@ -80,6 +182,12 @@ What changes at the first start:
 - **The switch to Normal needs a Git remote with an `https` address,** or `ssh`
   on the standard port. With no remote, an `http` address or a local directory
   it is refused.
+- **Updates and the switch to Normal need a local branch `main` at your
+  version.** The [installation steps](/docs/installation#run-auraos) create it. A
+  folder cloned at a tag without that line has none: the switch is refused, and
+  an update can put the folder back to an old version while AuraOS runs. Run
+  `git switch -c main` in the folder. Do this before any update. If Git says
+  `main` already exists, stop and check what it holds.
 - **The switch to Normal works once.** After going
   [back to Developer Mode](/docs/developer-mode#back-to-developer-mode-after-converting),
   a second conversion is refused. AuraOS then stays on the checkout and updates in
@@ -87,7 +195,18 @@ What changes at the first start:
 - **On a source checkout with Developer Mode off, Docs may not start after you
   update the checkout.** Docs can't rebuild itself there, because the system code
   is read-only. Turn Developer Mode on, wait until Docs opens again, then turn it
-  off. Installed releases are not affected.
+  off. The same can happen when you turn Developer Mode off right after you
+  edited Docs: the switch can then fail. Developer Mode stays on, and Docs can
+  stay stopped until you start it (`aura start app com.aura.docs`). Wait until Docs opens, then
+  switch again. Installed releases are not affected.
+- **Going back from this version to an older build ignores your permission
+  changes.** The older build does not read the new storage, so a permission or
+  tool you revoked counts again. In Normal Mode an update that fails before it is
+  healthy puts the data from before it back, and so does
+  `aura release rollback --restore-data` (every change since then is lost);
+  `aura release rollback` alone keeps the data. `release-ctl.sh rollback` on the
+  host also keeps the data. In Developer Mode going back
+  resets only the code. Check your apps' permissions afterwards.
 - **Failed switches leave files behind in Developer Mode.** A release that was
   built but never started stays on disk. The first update after a successful
   switch removes it; if no switch ever succeeds, you have to remove it by hand.
@@ -117,10 +236,44 @@ What changes at the first start:
 - A plan saved by an older build can lose the recorded network address and PRoot
   setting. Make a new plan.
 - `release-ctl.sh rollback` is not the way back to the old installation;
-  `release-ctl.sh migrate-d121 <id> rollback` is, until you accept the result.
+  `release-ctl.sh migrate-d121 <release> rollback --id <migration>` is, until you
+  accept the result.
+- **That way back loses everything written after the switch.** You get the data
+  from before the switch. App data, files and settings added or changed since
+  then are gone: the rollback deletes the new installation's volumes, so they
+  can't be recovered from there. First copy the files you want to keep to a
+  place outside AuraOS.
 
 ### Apps and patches
 
+- If you deny an app's setup request, the app may still show
+  'awaiting-approval'. Choose RESUME in the app's settings. If you deny a
+  change to an app that already works, new starts of it are refused until you
+  do this; it then keeps its previous configuration. If more than about 20
+  minutes have passed (longer for a request you put on hold), AuraOS asks once
+  more; you can deny it again.
+- If you pick a different stored secret for an app that is already set up,
+  AuraOS answers "unchanged" and keeps the old one. Change another setup value
+  in the same step, or enter a new value for the secret the app already uses.
+  Then restart the app.
+- If you take the port permission away from an app, its open ports close at
+  once. Its saved connections to other apps stay stored: if you grant the
+  permission again, they come back at the app's next start.
+- **An app you install from Nexus over a built-in app with the same id** does not
+  stop the built-in one. If that is running, it keeps running until you stop it.
+  Stop it before you grant the new app anything.
+- **`aura revoke caps` does not work tool by tool for an app that has all tools
+  (`*`) or all except some (`#`).** It does not take a single tool away. With `#`,
+  the named tools are the ones the app does not get, so revoking one of them
+  gives it to the app. Use `aura cap grant <app>` to choose tools: uncheck `*` and
+  `#`, and check exactly the tools the app may use.
+- **An app's ports can close by themselves after a failed permission check.**
+  Restart the app. If a port is still closed then, open it again
+  (`aura port expose`).
+- **`aura admin overlay apply` can lose a grant under an old permission name.**
+  This is about `system.overlay`, now called `shell.flight`, which the Webviewer
+  still declares under the old name. Check that permission afterwards and grant
+  it again if it is gone.
 - **Many patches block AuraOS.** While it checks a patch series, AuraOS answers
   nothing else: in one measurement about 3 seconds for 50 patches and 26 seconds
   for 400.
@@ -139,6 +292,11 @@ What changes at the first start:
 
 ### General
 
+- **Docs loses its window after a reload.** If you follow a link in Docs and then
+  reload its page, the page no longer knows which window it is in, and its
+  history of visited pages is gone. Close the window and open Docs again. Other
+  apps that change their own address can also lose their window after a reload:
+  closing it from the app and saving its state then fail.
 - **Plain HTTP by default.** For access from other devices set up HTTPS
   ([Reaching AuraOS](/docs/reaching-auraos)).
 - **PRoot runtime:** `aura jump`, closed installs and cross-app mounts are
@@ -154,6 +312,10 @@ What changes at the first start:
 - **Manifest `dependencies`** are declarations only: the installer does not
   install or refuse by them.
 - **Interface permissions** (`provides[].permission`) are advisory.
+- **Input piped into a session without a command can lose output,** and a program
+  started that way can keep running. Examples: `echo ls | aura exec inst <instance>`
+  and `aura inst shell <instance> </dev/null`. Pass the command instead:
+  `aura exec inst <instance> -- ls`. This is not new: 0.0.72 does the same.
 - **Exit code `5`** means "not approved" for most CLI commands but "invalid
   input" for `aura app setup|config|profile`
   ([CLI exit codes](/docs/reference/errors#cli-exit-codes)).

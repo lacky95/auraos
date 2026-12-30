@@ -22,9 +22,9 @@ Settings → About, and the host recovery below on such an installation are ther
 the data volume before you try one.
 </Callout>
 
-**What needs a published release:** `install.sh` and `aura update` work only with a source that has a signed release
-and signed release lines. `aura update --list` shows whether yours has: without them it lists only `main`, as
-`unknown`, and `aura update` answers `no-lines` and changes nothing. That is so when AuraOS runs from a release. When
+**What needs a published release:** `install.sh` works only with a source that has a signed release; name it with
+`--ref`. `aura update` also needs signed release lines. `aura update --list` shows whether yours has: without them
+it lists only `main`, as `unknown`, and `aura update` answers `no-lines` and changes nothing. That is so when AuraOS runs from a release. When
 it runs from a checkout, both refuse: update in Settings → About instead. Without a signed release, install with
 [these steps](/docs/installation#run-auraos); `sh install.sh --check-only` works either way.
 

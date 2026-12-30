@@ -10,7 +10,7 @@ This page is the overview. Each choice links to the page that owns the details.
 ## Host requirements
 
 The installer's preflight (`sh install.sh --check-only`) checks every item and
-names the fix for each one that fails:
+names the fix for each one that fails. [Where to get `install.sh`](/docs/configuration#installer-flags).
 
 | Requirement | Minimum | Why |
 |---|---|---|
@@ -46,15 +46,10 @@ what it chose.
 
 ### Layout: Normal or Developer
 
-{/* installer-not-usable-yet: remove when the release key and the first signed release are published */}
-**Not usable yet:** `install.sh` cannot complete an installation until a release key and the first signed release
-are published. Until then, install with [these steps](/docs/installation#run-auraos); only `sh install.sh --check-only`
-is useful today.
-
 | Layout | Install | Runs from |
 |---|---|---|
-| **Normal** (default) | `sh install.sh` | a verified, signed release; updates come as signed releases (`--channel signed`, the default) |
-| **Developer** | `sh install.sh --developer` | a git checkout at `--dir`, for working on AuraOS itself |
+| **Normal** (default) | `sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key` | a verified, signed release; updates come as signed releases (`--channel signed`, the default) |
+| **Developer** | `sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key --developer` | a git checkout at `--dir`, for working on AuraOS itself |
 
 The system mode (Developer Mode on or off) is a separate switch on top of the
 layout; see [Developer Mode](/docs/developer-mode).
@@ -90,6 +85,8 @@ mirrors, install with `--config <file>`; `sh install.sh --print-requirements
 [Enterprise integration](/docs/enterprise).
 
 ## Check before you install
+
+In the AuraOS folder ([where to get `install.sh`](/docs/configuration#installer-flags)):
 
 ```bash
 sh install.sh --check-only            # preflight only, no writes

@@ -15,7 +15,7 @@ on demand. You don't install per-app dependencies on the host.
   [Platforms and deployment profiles](/docs/platforms-and-profiles#host-requirements).
 - A modern browser (anything with WebGL2 + ES2022 support; we test
   Firefox + Chromium).
-- About 10 GB free disk space for the first build. Once it is running,
+- About 15 GB free disk space for the first build. Once it is running,
   AuraOS uses about 5.5 GB: the shell image (~2.5 GB), `aura-base`
   (~1.7 GB) and its volumes (~1.1 GB). The rest is Docker's build cache;
   `docker builder prune` frees it.
@@ -75,12 +75,23 @@ Podman's Docker emulation (`podman-docker`) is not supported.
 ## Run AuraOS
 
 ```bash
-git clone https://github.com/lacky95/auraos.git
+git clone --branch v0.1.0-alpha.rc.10 https://github.com/lacky95/auraos.git
 cd auraos
+git switch -c main
 sh os/install/identity-env.sh .env &&
   sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 docker compose up
 ```
+
+`--branch` checks out exactly this version, by its tag; without it you get the public `main`,
+which can be an older version where these steps fail. Git then prints a note about a
+"detached HEAD". The line `git switch -c main` ends that state.
+This makes your local `main` this version. Updates need it.
+
+**Settings → About → Update** compares your folder with the public `main`. While that is older than
+your version, it refuses ("… local commit(s) are not on main") and changes nothing: there is
+nothing to push or move. Once it has this version or a newer one of the same release
+line, Update can take you there ([Updates and rollback](/docs/updates-and-rollback)).
 
 The two `sh` lines run once per checkout. The first creates this
 installation's identity. The second records who can reach port 3000
@@ -101,8 +112,9 @@ seconds:
   OS's helper containers) runs from. Compose builds it first; the shell
   starts once it is there.
 
-Open `http://localhost:3000` in your browser as soon as the containers
-are up. You don't have to wait for the build to finish. When the page asks
+The terminal shows this build first; until it is done, nothing answers in the
+browser. Then the page *AuraOS is starting* appears by itself at
+`http://localhost:3000` (reload if you opened it too early). When it asks
 for a one-time code, create it in a second terminal, in the `auraos` folder:
 
 ```bash

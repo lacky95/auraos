@@ -109,12 +109,23 @@ The agents do the work; a human reviews and keeps the leash.
 ## Quick start
 
 ```bash
-git clone https://github.com/lacky95/auraos.git
+git clone --branch v0.1.0-alpha.rc.10 https://github.com/lacky95/auraos.git
 cd auraos
+git switch -c main
 sh os/install/identity-env.sh .env &&
   sh os/developer-env.sh write --dir . --bind 127.0.0.1 --proot false
 docker compose up
 ```
+
+`--branch` checks out exactly this version, by its tag; without it you get the public `main`,
+which can be an older version where these steps fail. Git then prints a note about a
+"detached HEAD". The line `git switch -c main` ends that state.
+This makes your local `main` this version. Updates need it.
+
+**Settings → About → Update** compares your folder with the public `main`. While that is older than
+your version, it refuses ("… local commit(s) are not on main") and changes nothing: there is
+nothing to push or move. Once it has this version or a newer one of the same release
+line, Update can take you there.
 
 The two `sh` lines run once per checkout. The first creates this
 installation's identity. The second records who can reach port 3000
@@ -124,15 +135,16 @@ Both go into the checkout's `.env`; without them `docker compose up` stops with 
 message that names what is missing. To change the address later, edit `AURA_BIND` in
 `.env` and run `docker compose up -d`.
 
-Docker is the only dependency, with the Compose plugin 2.24.4 or newer. Leave about **10 GB** of free disk for the
+Docker is the only dependency, with the Compose plugin 2.24.4 or newer. Leave about **15 GB** of free disk for the
 first build; once it is up, AuraOS uses about 5.5 GB and `docker builder prune`
 frees the rest (the build cache).
 
-Open `http://localhost:3000` right away — you don't have to wait. An
-*AuraOS is starting* page shows the progress and switches to the desktop by
-itself. The first build takes a few minutes (compose builds the shell and
-`aura-base`, the image container apps run from); after that the desktop comes
-up in seconds.
+The first time, the terminal shows a build: compose builds the shell and
+`aura-base`, the image container apps run from. Until it is done, nothing
+answers in the browser. Then the page *AuraOS is starting* appears by itself at
+`http://localhost:3000` (reload if you opened it too early), shows the progress
+and switches to the desktop. After the first build the desktop comes up in
+seconds.
 
 The first visit asks for a **one-time code** to create the owner account. Create it in
 a second terminal, in the `auraos` folder:
@@ -146,26 +158,37 @@ from then on you sign in with them.
 
 ### The installer (`install.sh`)
 
-<!-- installer-not-usable-yet: remove when the release key and the first signed release are published -->
-> **Not usable yet:** no signed release is published, and this repository ships no
-> release key. Until both exist, `--accept-shipped-key` stops with an error and there
-> is no `release.pub` to pass. Use the quick start above. Only
-> `sh install.sh --check-only` is useful today.
-
-`install.sh` installs a **verified** release unattended, without the Web Shell:
+`install.sh` is in the folder you cloned in the quick start; the branch `main` may not have
+it yet. Run it there: it needs the other files of that folder, so one downloaded alone does
+not work. It installs a **verified** release unattended, without the Web Shell:
 
 ```bash
-sh install.sh --check-only                          # preflight only: Docker, Compose, buildx, disk, network
-sh install.sh --trusted-key release.pub             # newest signed release, Normal Mode (a locked, read-only release)
-sh install.sh --accept-shipped-key                  # the same, trusting the key this installer ships (fingerprint shown)
-sh install.sh --trusted-key release.pub --developer # Developer layout: a git checkout at /opt/auraos
-sh install.sh --config infrastructure.yaml --credentials-dir ./creds …   # corporate proxy, CA, mirrors, DNS, mTLS
+# preflight only: Docker, Compose, buildx, disk, network
+sh install.sh --check-only
+# this signed release, Normal Mode (a locked, read-only release), trusting the key this installer ships
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key
+# the same, naming the key file yourself
+sh install.sh --ref v0.1.0-alpha.rc.10 --trusted-key os/release-keys/*.pub
+# Developer layout: a git checkout at /opt/auraos
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key --developer
+# corporate proxy, CA, mirrors, DNS, mTLS
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key --config infrastructure.yaml --credentials-dir ./creds
 ```
+
+Always name the version with `--ref`: without it the installer looks for the version that
+the branch `main` recommends, and can refuse.
 
 It verifies the release's Ed25519 signature (`tools/release/README.md`) before anything
 from it runs, and applies `--config` before anything is downloaded or built. The trust
 anchor is explicit: the installer prints the key id and full fingerprint of every key it
-trusts; compare them with the ones the maintainer publishes. Unattended, it needs
+trusts. For this version they must be:
+
+```text
+key id      KEYID-HERE
+fingerprint FINGERPRINT-HERE
+```
+
+The key is in `os/release-keys/`. Unattended, the installer needs
 `--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`. Credentials are only
 referenced from the config (files in `--credentials-dir`, mode 0600) and never land in
 Git, images, layers or logs. Normal Mode (the default) builds the release with the release

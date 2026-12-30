@@ -20,12 +20,21 @@ says which is which and links the reference for each; it does not repeat them.
 
 ## Installer flags
 
-`install.sh` installs one AuraOS on a host with Docker. `install.sh --help` prints the same list.
+`install.sh` installs one AuraOS on a host with Docker. `sh install.sh --help` prints the same list.
 
-{/* installer-not-usable-yet: remove when the release key and the first signed release are published */}
-**Not usable yet:** `install.sh` cannot complete an installation until a release key and the first signed release
-are published. Until then, install with [these steps](/docs/installation#run-auraos); only `sh install.sh --check-only`
-is useful today.
+**Where it is:** in the AuraOS folder that the `git clone` command of [these steps](/docs/installation#run-auraos) creates.
+Run it there: it needs the other files of that folder, so one downloaded alone does not work. The branch `main` may not
+have it yet; the tag in that command does.
+
+To install this version:
+
+```bash
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key
+```
+
+Always name the version with `--ref`: without it the installer looks for the version that `main` recommends, and can
+refuse. `--accept-shipped-key` trusts the key in `os/release-keys/`; the installer shows its key id and
+fingerprint. An unattended install needs this flag or `--trusted-key`.
 
 | Flag | What it does |
 |---|---|
