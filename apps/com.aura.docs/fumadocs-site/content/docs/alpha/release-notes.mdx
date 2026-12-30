@@ -263,6 +263,10 @@ tests ran. The numbers count single results; one check can give several.
 - If you take the port permission away from an app, its open ports close at
   once. Its saved connections to other apps stay stored: if you grant the
   permission again, they come back at the app's next start.
+- **Three apps in the store do not work yet:** DevBox 0.2.0 and Hermes 0.2.1 do not
+  start, and VS Code 0.2.0 opens without an editor. This is not new: they do not
+  work on 0.0.72 either. They need an update for this version. Hello works.
+  CallGemini opens, but we did not test it with a Gemini key.
 - **An app you install from Nexus over a built-in app with the same id** does not
   stop the built-in one. If that is running, it keeps running until you stop it.
   Stop it before you grant the new app anything.
