@@ -35,6 +35,7 @@ import { toLocal } from './keyboard/floatGesture.ts';
 import { fitTopBar } from './topBarFit.ts';
 import { placeUnder, type TopBarMenus } from './topBarMenus.ts';
 import { scrollMotion } from './motion.ts';
+import { DRAG_START_PX, edgeScrollStep } from './dragReorder.ts';
 
 export interface LayoutMeta { id: string; name: string; icon?: string; description?: string }
 
@@ -47,8 +48,6 @@ export interface WorkspaceBar {
 
 const SCRUB_DELAY_MS = 300;
 const WS_PEEK_MS = 2000;
-const DRAG_START_PX = 5;
-const EDGE_SCROLL_PX = 36;
 /** A window dragged onto the selector opens the workspace list after this. */
 const DRAG_OPEN_DWELL_MS = 350;
 const NAME_MAX = 40;
@@ -788,23 +787,9 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
   function edgeScroll(): void {
     const d = drag;
     if (!d?.started) return;
-    const box = d.container;
-    const r = box.getBoundingClientRect();
+    const r = d.container.getBoundingClientRect();
     const y = d.axis === 'y';
-    const pos = y ? lastY : lastX;
-    const start = y ? r.top : r.left;
-    const end = y ? r.bottom : r.right;
-    const room = y ? box.scrollHeight - box.clientHeight : box.scrollWidth - box.clientWidth;
-    let v = 0;
-    if (room > 0) {
-      if (pos < start + EDGE_SCROLL_PX) v = -Math.min(1, (start + EDGE_SCROLL_PX - pos) / EDGE_SCROLL_PX);
-      else if (pos > end - EDGE_SCROLL_PX) v = Math.min(1, (pos - end + EDGE_SCROLL_PX) / EDGE_SCROLL_PX);
-    }
-    if (v) {
-      const before = y ? box.scrollTop : box.scrollLeft;
-      if (y) box.scrollTop += v * 12; else box.scrollLeft += v * 12;
-      if ((y ? box.scrollTop : box.scrollLeft) !== before) placeIndicator();
-    }
+    if (edgeScrollStep(d.container, y, y ? lastY : lastX, y ? r.top : r.left, y ? r.bottom : r.right)) placeIndicator();
     edgeRaf = requestAnimationFrame(edgeScroll);
   }
 
@@ -875,18 +860,6 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     menus.placeOpen();
     openedForWindowDrag = true;
   }
-  /** One step of edge scrolling for `box` along an axis; true when it moved. */
-  function edgeStep(box: HTMLElement, y: boolean, pos: number, start: number, end: number): boolean {
-    const room = y ? box.scrollHeight - box.clientHeight : box.scrollWidth - box.clientWidth;
-    if (room <= 0) return false;
-    let v = 0;
-    if (pos < start + EDGE_SCROLL_PX) v = -Math.min(1, (start + EDGE_SCROLL_PX - pos) / EDGE_SCROLL_PX);
-    else if (pos > end - EDGE_SCROLL_PX) v = Math.min(1, (pos - end + EDGE_SCROLL_PX) / EDGE_SCROLL_PX);
-    if (!v) return false;
-    const before = y ? box.scrollTop : box.scrollLeft;
-    if (y) box.scrollTop += v * 12; else box.scrollLeft += v * 12;
-    return (y ? box.scrollTop : box.scrollLeft) !== before;
-  }
   function windowDragTick(): void {
     if (!windowDragging) return;
     let moved = false;
@@ -895,7 +868,7 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
       // so a pointer that overshoots the last number keeps scrolling.
       const r = pillsEl.getBoundingClientRect();
       if (wy >= r.top - 8 && wy <= r.bottom + 8 && wx >= r.left - 48 && wx <= r.right + 48) {
-        moved = edgeStep(pillsEl, false, wx, r.left, r.right);
+        moved = edgeScrollStep(pillsEl, false, wx, r.left, r.right);
       }
     }
     const arrow = document.elementFromPoint(wx, wy)?.closest<HTMLButtonElement>('[data-ws-action="prev"], [data-ws-action="next"]');
@@ -907,7 +880,7 @@ export function installWorkspaceBar(o: { menus: TopBarMenus }): WorkspaceBar {
     if (menus.isOpen(wsMenu) && listEl.clientHeight > 0) {
       const r = listEl.getBoundingClientRect();
       if (wx >= r.left && wx <= r.right && wy >= r.top - 24 && wy <= r.bottom + 24) {
-        moved = edgeStep(listEl, true, wy, r.top, r.bottom) || moved;
+        moved = edgeScrollStep(listEl, true, wy, r.top, r.bottom) || moved;
       }
     }
     if (moved) { updateStripEdges(); retrackWindowDrag(); }

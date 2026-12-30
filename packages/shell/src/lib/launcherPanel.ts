@@ -4,7 +4,10 @@
  * per-app context menu (Open, Open in workspace ›, Start new instance,
  * Pin / Unpin, Clone app… (lib/newAppWizard.ts), Edit tags ›,
  * App details ›) and the tag context menu (Show,
- * Rename… with merge confirmation, Move, Delete…). LauncherOverlay.astro owns
+ * Rename… with merge confirmation, Move, Delete…). Tags reorder by drag,
+ * the workspace strip's gestures (lib/workspaceBar.ts): a mouse drags after
+ * a few px; touch and pen hold to arm (released without moving, the hold
+ * opens the tag menu). LauncherOverlay.astro owns
  * opening and closing, the search box's keys, the SDK commands and the
  * keyboard inset; this module renders and handles what is inside.
  *
@@ -16,11 +19,12 @@
 import { getCatalog, onCatalog, type CatalogApp } from './appCatalog.ts';
 import {
   BUILTIN_TAGS, addTag, builtinTag, deleteTag, existingUserTag, getUserTags, isBuiltinTag, moveTag, onUserTags,
-  renameTag, toggleTag, updateUserTags, cleanTagName,
+  placeTag, renameTag, stripOrder, toggleTag, updateUserTags, cleanTagName,
 } from './launcherTags.ts';
 import { isPinned, onDockPins, setPinned } from './dockPins.ts';
 import { fuzzyScore } from './fuzzyMatch.ts';
-import { closeContextMenus, heldRecently, isMenuKey, onLongPress, registerContextMenu } from './contextMenu.ts';
+import { closeContextMenus, heldRecently, isMenuKey, LONG_PRESS_MS, onLongPress, registerContextMenu } from './contextMenu.ts';
+import { DRAG_START_PX, edgeScrollStep, insertSlot } from './dragReorder.ts';
 import { markRunning, runningInstances, watchRunningApps } from './runningApps.ts';
 import './runDotHint.ts';
 import { processStateLabel, runProcessAction, type ProcessAction } from './processActions.ts';
@@ -66,16 +70,21 @@ export function installLauncherPanel(opts: {
   const apps = () => getCatalog().filter((a) => a.enabled);
   const userTagsOf = (id: string) => getUserTags().assigned[id] ?? [];
   const tagsOf = (a: CatalogApp) => [builtinTag(a.category), ...userTagsOf(a.id)];
-  /** Built-in tags any shown app has, in strip order, then the user's. */
-  function stripTags(): string[] {
+  /** Built-in tags any shown app has, in their default order. */
+  function shownBuiltins(): string[] {
     const cats = new Set(apps().map((a) => a.category));
     const builtins = BUILTIN_TAGS.filter(([c]) => cats.has(c)).map(([, l]) => l);
     const extra = [...cats].filter((c) => !BUILTIN_TAGS.some(([k]) => k === c)).map(builtinTag);
-    return [...builtins, ...extra, ...getUserTags().tags];
+    return [...builtins, ...extra];
   }
+  /** The strip: those built-in tags, then the user's, in the user's stored order. */
+  const stripTags = () => stripOrder(getUserTags(), shownBuiltins());
 
   // ── Tag strip ──────────────────────────────────────────────────────
   function renderTags(): void {
+    // Not under a press or a drag: the chip holds the pointer (and a touch's
+    // events). The drop renders what was held back.
+    if (tagDrag) { tagsDeferred = true; return; }
     const tags = stripTags();
     if (activeTag !== null && !tags.includes(activeTag)) activeTag = null;
     const chip = (tag: string | null, label: string) =>
@@ -133,6 +142,7 @@ export function installLauncherPanel(opts: {
   tagRow.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-tag]');
     if (!b) return;
+    if (suppressTagClick) { suppressTagClick = false; e.stopPropagation(); return; }
     const tag = b.dataset['tag'] || null;
     // The active tag again (or All apps) shows the whole catalog.
     activeTag = tag === activeTag ? null : tag;
@@ -145,7 +155,9 @@ export function installLauncherPanel(opts: {
   tagRow.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     const c = tagChip(e.target);
-    if (!c || heldRecently(c)) return; // Android also sends contextmenu after the hold
+    // A touch hold is the drag code's to decide (menu on release, drag on
+    // move); Android sends its own contextmenu during the hold.
+    if (!c || tagDrag?.touch) return;
     const kb = e.clientX === 0 && e.clientY === 0;
     openCtx('', kb ? c : null, e.clientX, e.clientY, c.dataset['tag']!);
   });
@@ -153,7 +165,140 @@ export function installLauncherPanel(opts: {
     const c = tagChip(e.target);
     if (c && isMenuKey(e)) { e.preventDefault(); openCtx('', c, 0, 0, c.dataset['tag']!); }
   });
-  onLongPress(tagRow, '.lo-tag[data-tag]:not([data-tag=""])', (c, x, y) => openCtx('', null, x, y, c.dataset['tag']!));
+
+  // ── Drag to reorder the tags (mouse, touch and pen) ────────────────
+  // As the workspace strip (lib/workspaceBar.ts): a mouse drags after
+  // DRAG_START_PX, and held still it opens the tag menu; touch and pen hold
+  // LONG_PRESS_MS to arm, then a move drags and a release opens the menu; a
+  // move before the hold is a scroll. Every tag moves, built-in ones too;
+  // "All apps" stays first. Near the strip's ends the drag scrolls it.
+  // One write, on drop; Esc or pointercancel puts the tag back.
+  interface TagDrag {
+    tag: string; chip: HTMLElement; x: number; y: number; touch: boolean; armed: boolean; started: boolean; timer: number; to: number;
+  }
+  let tagDrag: TagDrag | null = null;
+  let tagsDeferred = false;   // a render held back by a press or a drag
+  let suppressTagClick = false;   // set after a drag or a hold, eaten by the next click
+  let tagIndicator: HTMLElement | null = null;
+  let tagGhost: HTMLElement | null = null;
+  let dragX = 0;
+  let dragY = 0;
+  let tagEdgeRaf = 0;
+
+  function suppressNextTagClick(): void {
+    suppressTagClick = true;
+    setTimeout(() => { suppressTagClick = false; }, 400);
+  }
+  /** A press that ends without a drag: forget it and catch up on a render it held back. */
+  function dropTagPress(): void {
+    tagDrag = null;
+    if (tagsDeferred) { tagsDeferred = false; renderTags(); }
+  }
+  tagRow.addEventListener('pointerdown', (e) => {
+    const chip = tagChip(e.target);
+    if (!chip || e.button !== 0 || tagDrag) return;
+    const touch = e.pointerType !== 'mouse';
+    const d: TagDrag = { tag: chip.dataset['tag']!, chip, x: e.clientX, y: e.clientY, touch, armed: !touch, started: false, timer: 0, to: -1 };
+    tagDrag = d;
+    d.timer = window.setTimeout(() => {
+      if (tagDrag !== d || d.started) return;
+      if (d.touch) { d.armed = true; chip.dataset['armed'] = 'true'; navigator.vibrate?.(10); }
+      else { suppressNextTagClick(); dropTagPress(); openCtx('', null, d.x, d.y, d.tag); }
+    }, LONG_PRESS_MS);
+  });
+  // Once a hold has armed a touch drag the row stops scrolling under the
+  // finger (the drag scrolls it near its ends). Only on the row: a page-wide
+  // non-passive touchmove would hold up every touch scroll.
+  tagRow.addEventListener('touchmove', (e) => { if (tagDrag?.touch && tagDrag.armed) e.preventDefault(); }, { passive: false });
+
+  window.addEventListener('pointermove', (e) => {
+    const d = tagDrag;
+    if (!d) return;
+    if (!d.started) {
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < DRAG_START_PX) return;
+      clearTimeout(d.timer);
+      if (!d.armed) { delete d.chip.dataset['armed']; dropTagPress(); return; }   // a swipe, not a drag
+      d.started = true;
+      closeContextMenus();
+      d.chip.dataset['dragging'] = 'true';
+      document.body.dataset['loTagDrag'] = 'true';
+      tagGhost = document.createElement('div');
+      tagGhost.className = 'lo-tag-ghost';
+      tagGhost.dataset['touch'] = String(d.touch);
+      tagGhost.textContent = d.tag;
+      document.body.appendChild(tagGhost);
+      tagIndicator = document.createElement('span');
+      tagIndicator.className = 'lo-tag-insert';
+      tagEdgeRaf = requestAnimationFrame(tagEdgeScroll);
+    }
+    e.preventDefault();
+    dragX = e.clientX;
+    dragY = e.clientY;
+    if (tagGhost) {
+      const p = toLocal(dragX, dragY);
+      tagGhost.style.left = `${p.x}px`;
+      tagGhost.style.top = `${p.y}px`;
+    }
+    placeTagIndicator();
+  }, { passive: false });
+
+  /** Drop slot: before the first other tag whose middle lies past the pointer, never before "All apps". */
+  function placeTagIndicator(): void {
+    const d = tagDrag;
+    if (!d || !tagIndicator) return;
+    const chips = [...tagRow.querySelectorAll<HTMLElement>(':scope > .lo-tag:not([data-tag=""])')].filter((c) => c !== d.chip);
+    const slot = insertSlot(chips.map((c) => { const r = c.getBoundingClientRect(); return r.left + r.width / 2; }), dragX);
+    const before = chips[slot] ?? null;
+    // Only touch the DOM when the slot changes (no jitter while scrolling).
+    if (tagIndicator.parentElement !== tagRow || tagIndicator.nextElementSibling !== before) {
+      if (before) tagRow.insertBefore(tagIndicator, before);
+      else tagRow.appendChild(tagIndicator);
+    }
+    d.to = slot;   // the chips without the dragged one: the slot is its new index
+  }
+
+  /** Near an end of the row (or past it, over ‹ ›), scroll it, faster the closer the pointer gets. */
+  function tagEdgeScroll(): void {
+    if (!tagDrag?.started) return;
+    const r = tagRow.getBoundingClientRect();
+    if (edgeScrollStep(tagRow, false, dragX, r.left, r.right)) placeTagIndicator();
+    tagEdgeRaf = requestAnimationFrame(tagEdgeScroll);
+  }
+
+  function endTagDrag(cancel: boolean): void {
+    const d = tagDrag;
+    if (!d) return;
+    clearTimeout(d.timer);
+    delete d.chip.dataset['armed'];
+    if (!d.started) {
+      dropTagPress();
+      // Touch: a hold released without moving opens the tag menu.
+      if (d.touch && d.armed && !cancel) { suppressNextTagClick(); openCtx('', null, d.x, d.y, d.tag); }
+      return;
+    }
+    tagDrag = null;
+    suppressNextTagClick();
+    cancelAnimationFrame(tagEdgeRaf);
+    tagGhost?.remove();
+    tagGhost = null;
+    tagIndicator?.remove();
+    tagIndicator = null;
+    delete document.body.dataset['loTagDrag'];
+    delete d.chip.dataset['dragging'];
+    tagsDeferred = false;
+    const builtins = shownBuiltins();
+    if (!cancel && d.to >= 0 && d.to !== stripTags().indexOf(d.tag)) updateUserTags((s) => placeTag(s, builtins, d.tag, d.to));
+    renderTags();
+  }
+  window.addEventListener('pointerup', () => endTagDrag(false));
+  window.addEventListener('pointercancel', () => endTagDrag(true));
+  // Esc puts a dragged tag back; before the launcher's own Esc (it would close the panel).
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !tagDrag?.started) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    endTagDrag(true);
+  }, true);
 
   // ── Apps ───────────────────────────────────────────────────────────
   /** What the grid shows: a query searches every app (best first), else the tag filter applies. */
@@ -423,12 +568,12 @@ export function installLauncherPanel(opts: {
   const appsWith = (tag: string) => apps().filter((a) => tagsOf(a).includes(tag)).length;
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   // A tag's menu: show its apps, rename, move it in the row, delete it.
-  // Built-in tags (categories) can only be shown.
+  // Built-in tags (categories) can only be shown and moved.
   function renderTagCtx(): void {
     const tag = ctxTag;
     const builtin = isBuiltinTag(tag);
-    const user = getUserTags().tags;
-    const at = user.indexOf(tag);
+    const strip = stripTags();
+    const at = strip.indexOf(tag);
     const n = appsWith(tag);
     let head = `<div class="lo-ctx-title">${esc(tag)}<span>${builtin ? 'Built-in tag' : 'Your tag'} · ${plural(n, 'app')}</span></div>`;
     let body = '';
@@ -454,8 +599,8 @@ export function installLauncherPanel(opts: {
       body = [
         item('tag-show', 'filter', activeTag === tag ? 'Show all apps' : 'Show its apps', note(String(n))),
         item('tag-rename', 'pencil', 'Rename…', builtin ? note('built-in') : '', builtin),
-        item('tag-left', 'chevron-left', 'Move left', '', builtin || at <= 0),
-        item('tag-right', 'chevron-right', 'Move right', '', builtin || at < 0 || at >= user.length - 1),
+        item('tag-left', 'chevron-left', 'Move left', '', at <= 0),
+        item('tag-right', 'chevron-right', 'Move right', '', at < 0 || at >= strip.length - 1),
         item('tag-delete', 'trash-2', 'Delete tag…', builtin ? note('built-in') : '', builtin),
       ].join('');
     }
@@ -484,7 +629,8 @@ export function installLauncherPanel(opts: {
     else if (act === 'tag-rename') { go('tag-rename'); const i = ctx.querySelector<HTMLInputElement>('input[name="tag"]'); i?.focus(); i?.select(); }
     else if (act === 'tag-delete') go('tag-delete');
     else if (act === 'tag-left' || act === 'tag-right') {
-      updateUserTags((s) => moveTag(s, tag, act === 'tag-left' ? -1 : 1));
+      const builtins = shownBuiltins();
+      updateUserTags((s) => moveTag(s, builtins, tag, act === 'tag-left' ? -1 : 1));
       renderTags();
       renderCtx();
       (ctx.querySelector<HTMLElement>(`[data-ctx="${act}"]:not(:disabled)`) ?? null)?.focus({ preventScroll: true }) ?? focusFirst();

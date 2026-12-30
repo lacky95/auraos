@@ -30,7 +30,7 @@ interface Props {
   /** The dock's pins and recency (pages/index.astro reads them with the other prefs). */
   dock?: DockBoot;
   /** The user's launcher tags (pref `launcher-tags`), for the launcher. */
-  launcherTags?: { value: unknown; userId: string | null };
+  launcherTags?: { value: unknown; userId: string | null; updatedAt?: number | null };
 }
 const { dock, launcherTags } = Astro.props;
 

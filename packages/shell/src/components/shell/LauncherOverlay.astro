@@ -17,7 +17,7 @@ import { catalogEntry, sortCatalog, type CatalogApp } from '../../lib/catalogEnt
 
 interface Props {
   /** The user's launcher tags (pref `launcher-tags`) and the user, from pages/index.astro. */
-  tags?: { value: unknown; userId: string | null };
+  tags?: { value: unknown; userId: string | null; updatedAt?: number | null };
 }
 const tagsBoot = Astro.props.tags ?? { value: null, userId: null };
 
@@ -222,7 +222,7 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
   .lo-tags {
     display: flex; align-items: stretch; min-height: 22px; gap: 4px; flex: 1; min-width: 0;
     overflow-x: auto; overflow-y: hidden; scrollbar-width: none; overscroll-behavior-x: contain; touch-action: pan-x;
-    scroll-padding: 0 12px; -webkit-user-select: none; user-select: none;
+    scroll-padding: 0 12px; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
   .lo-tags::-webkit-scrollbar { display: none; }
   .lo-tag {
@@ -235,6 +235,28 @@ const ICONS = ['ellipsis', 'play', 'layout-grid', 'copy-plus', 'pin', 'pin-off',
   .lo-tag:not([aria-pressed="true"]):focus-visible, html:not([data-pointer="touch"]) .lo-tag:not([aria-pressed="true"]):hover { color: var(--aura-color-primary); border-color: var(--aura-color-primary); outline: none; }
   .lo-tag[aria-pressed="true"]:focus-visible { outline: 1px solid var(--aura-color-primary); outline-offset: 2px; }
   .lo-tag[aria-pressed="true"] { color: var(--aura-color-bg); background: var(--aura-color-primary); border-color: var(--aura-color-primary); border-style: solid; }
+  /* Drag to reorder (lib/launcherPanel.ts): a touch hold arms the chip, the
+     dragged chip dims, a ghost follows the pointer, a glowing bar marks the
+     drop slot (the workspace strip's look, StatusBar.astro). */
+  .lo-tag[data-armed="true"] { box-shadow: inset 0 0 0 1px var(--aura-color-primary); }
+  .lo-tag[data-dragging="true"] { opacity: 0.35; outline: 1px dashed var(--aura-color-primary); outline-offset: -1px; }
+  .lo-tag-insert {
+    flex: 0 0 auto; width: 4px; align-self: stretch; margin: 1px 0;
+    background: var(--aura-color-primary); box-shadow: var(--aura-glow-primary);
+    animation: lo-insert-pulse 0.9s ease-in-out infinite alternate;
+  }
+  @keyframes lo-insert-pulse { from { opacity: 0.65; } to { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .lo-tag-insert { animation: none; } }
+  /* Above the launcher and the keyboard, like the workspace ghost. */
+  .lo-tag-ghost {
+    position: fixed; z-index: 1880; pointer-events: none; padding: 3px 9px; transform: translate(12px, 10px) rotate(-2deg);
+    background: var(--aura-color-surface-2); border: 1px solid var(--aura-color-primary); box-shadow: var(--aura-glow-primary);
+    color: var(--aura-color-text); font-family: var(--aura-font-mono); font-size: 0.6rem; letter-spacing: 0.1em; text-transform: uppercase;
+    white-space: nowrap; -webkit-user-select: none; user-select: none;
+  }
+  /* Touch: centred just below the finger, so the finger does not cover it. */
+  .lo-tag-ghost[data-touch="true"] { transform: translate(-50%, 26px) rotate(-2deg); }
+  body[data-lo-tag-drag="true"], body[data-lo-tag-drag="true"] * { cursor: grabbing !important; }
 
   /* ── Apps: three columns in the grid, one row per app in the list ── */
   .lo-grid {
