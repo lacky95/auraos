@@ -99,6 +99,13 @@ tests ran.
   Firefox and WebKit.
 - **Release lines:** listing them, switching to one and updating in it, with test
   releases.
+- **Updating in Normal Mode:** switching versions, updating, an update that is cut
+  off, starting without a desktop, and apps that start by themselves. Login files
+  were the same after an update. 162 checks passed, none failed.
+- **When an update goes wrong, in Normal Mode:** a failed build, a full disk, a
+  version that does not start or fails after the switch, a switch that is cut off,
+  a refused step back to an older version, a changed signing key, and the limits
+  of a rollback. 344 checks passed, none failed.
 - **Updating an earlier 0.1 build:** your sign-ins to command line tools are
   kept.
 - **The migration tool:** from 0.0.70 and 0.0.72, with apps, files and
@@ -120,11 +127,17 @@ tests ran.
 - **What the everyday checks above do not show.** They ran before the version
   number, the signing key and the final texts were added, so they are not the full
   test of the published version. The skipped checks include those that need another
-  kind of installation, such as Normal Mode, a reinstall or an update, and those
-  for apps that were not installed. Some of these ran separately, others did not
-  run at all. Compared with older runs we found nothing that got weaker, but six
+  kind of installation: the ones for updates and Normal Mode ran separately, see
+  above. They also include those for apps that were not installed, and most of
+  these did not run at all. Compared with older runs we found nothing that got weaker, but six
   recorded values are not explained; all six are the same as in the last full
   test.
+- **What the update checks in Normal Mode do not show.** They too ran before the
+  version number, the signing key and the final texts were added. The test
+  releases were signed with test keys, not with the real release key; the version
+  they started from was built from the source code and not signed. The login data
+  was made up. Every update started from this same version; moving from 0.0.70 and
+  0.0.72 was tested separately with the migration tool.
 - **The last full test, on an earlier build,** ended with five failed checks.
   We found no fault in AuraOS behind them, but for two the cause is not proven.
   All five have passed on this version since, but we corrected the tests
