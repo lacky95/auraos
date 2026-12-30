@@ -158,28 +158,37 @@ from then on you sign in with them.
 
 ### The installer (`install.sh`)
 
-<!-- installer-not-usable-yet: remove when the release key and the first signed release are published -->
-> **Not usable yet:** no signed release is published, and this repository ships no
-> release key. Until both exist, `--accept-shipped-key` stops with an error and there
-> is no `release.pub` to pass. Use the quick start above. Only
-> `sh install.sh --check-only` is useful today.
-
 `install.sh` is in the folder you cloned in the quick start; the branch `main` may not have
 it yet. Run it there: it needs the other files of that folder, so one downloaded alone does
 not work. It installs a **verified** release unattended, without the Web Shell:
 
 ```bash
-sh install.sh --check-only                          # preflight only: Docker, Compose, buildx, disk, network
-sh install.sh --trusted-key release.pub             # newest signed release, Normal Mode (a locked, read-only release)
-sh install.sh --accept-shipped-key                  # the same, trusting the key this installer ships (fingerprint shown)
-sh install.sh --trusted-key release.pub --developer # Developer layout: a git checkout at /opt/auraos
-sh install.sh --config infrastructure.yaml --credentials-dir ./creds …   # corporate proxy, CA, mirrors, DNS, mTLS
+# preflight only: Docker, Compose, buildx, disk, network
+sh install.sh --check-only
+# this signed release, Normal Mode (a locked, read-only release), trusting the key this installer ships
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key
+# the same, naming the key file yourself
+sh install.sh --ref v0.1.0-alpha.rc.10 --trusted-key os/release-keys/*.pub
+# Developer layout: a git checkout at /opt/auraos
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key --developer
+# corporate proxy, CA, mirrors, DNS, mTLS
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key --config infrastructure.yaml --credentials-dir ./creds
 ```
+
+Always name the version with `--ref`: without it the installer looks for the version that
+the branch `main` recommends, and can refuse.
 
 It verifies the release's Ed25519 signature (`tools/release/README.md`) before anything
 from it runs, and applies `--config` before anything is downloaded or built. The trust
 anchor is explicit: the installer prints the key id and full fingerprint of every key it
-trusts; compare them with the ones the maintainer publishes. Unattended, it needs
+trusts. For this version they must be:
+
+```text
+key id      KEYID-HERE
+fingerprint FINGERPRINT-HERE
+```
+
+The key is in `os/release-keys/`. Unattended, the installer needs
 `--trusted-key <file|key id|fingerprint>` or `--accept-shipped-key`. Credentials are only
 referenced from the config (files in `--credentials-dir`, mode 0600) and never land in
 Git, images, layers or logs. Normal Mode (the default) builds the release with the release

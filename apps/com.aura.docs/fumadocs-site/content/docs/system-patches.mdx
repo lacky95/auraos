@@ -116,9 +116,13 @@ never changed.
 In the AuraOS folder ([where to get `install.sh`](/docs/configuration#installer-flags)):
 
 ```sh
-sh install.sh --patches ./my-series                # a directory: aura-patches.json + patches/
-sh install.sh --patches https://git.example/p.git \
-  --patches-ref <40-hex commit> --accept-patches <series digest>   # unattended
+# a directory: aura-patches.json + patches/
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key \
+  --patches ./my-series
+# unattended, from a git URL
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key \
+  --patches https://git.example/p.git \
+  --patches-ref <40-hex commit> --accept-patches <series digest>
 ```
 
 The upstream release is verified first; then the series is validated and

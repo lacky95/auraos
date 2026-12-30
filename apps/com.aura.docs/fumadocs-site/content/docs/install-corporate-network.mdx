@@ -54,8 +54,12 @@ In the AuraOS folder, cloned from your mirror or the public repository at the ve
 
 ```bash
 sh install.sh --check-only --config infrastructure.yaml --credentials-dir ~/aura-creds
-sh install.sh --config infrastructure.yaml --credentials-dir ~/aura-creds
+sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key \
+  --config infrastructure.yaml --credentials-dir ~/aura-creds
 ```
+
+`--accept-shipped-key` trusts the release key in `os/release-keys/`. An unattended install needs it or
+`--trusted-key <file|key id|fingerprint>`; without either it stops before it fetches AuraOS.
 
 `--check-only` runs the preflight and stops. It checks Docker, compose and buildx, the config's
 schema, that every credential file exists with mode 0600, DNS of each configured host, TCP and TLS

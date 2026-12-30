@@ -189,7 +189,7 @@ Each refusal names its code and the fix:
   but not the running shell. For the shell, re-run `install.sh --config` and restart.
 - **A first install without Docker Hub:** `install.sh` pulls its Node image before it reads
   `--config`, so `registries.oci.mirrors` doesn't reach that pull. Name the image on your mirror
-  (`sh install.sh --config infra.yaml --node-image <your mirror>/library/node:22.23.5-bookworm`),
+  (`sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key --config infra.yaml --node-image <your mirror>/library/node:22.23.5-bookworm`),
   or give the Docker daemon a registry mirror. Everything after it uses `registries.oci.mirrors`.
 - **Image builds** can't take DNS servers per build. They resolve through the Docker daemon,
   which AuraOS checks but never changes.

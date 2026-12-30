@@ -76,8 +76,9 @@ What changes at the first start:
 
 ## Tests still running
 
-This is a release candidate: **its full test is not finished.** Testing goes on
-after it is published, and what it finds is fixed in later versions.
+This is a release candidate: **its full test had not finished when this was
+written.** Testing goes on after it is published, and what it finds is fixed in
+later versions.
 
 ### Tested on this release candidate
 
@@ -122,8 +123,9 @@ tests ran. The numbers count single results; one check can give several.
 
 ### Not finished or not covered yet
 
-{/* COORDINATOR-FILL-IN before the pin: replace the next bullet's last sentence with the state of the full test on the final version, then remove this comment */}
-- **The full test on the final version.** State: TO BE FILLED IN BEFORE PUBLICATION.
+- **The full test on the final version.** This text is part of the version that is
+  tested, so it can't contain the result. The test had not finished when this was
+  written. The result is given in the description of the release on GitHub.
 - **What the everyday checks above do not show.** They ran before the version
   number, the signing key and the final texts were added, so they are not the full
   test of the published version. The skipped checks include those that need another
@@ -145,7 +147,9 @@ tests ran. The numbers count single results; one check can give several.
   measurement, one of them without proof of the cause. What caused the fifth is
   unknown.
 - **The published release itself:** downloading it from GitHub and checking it
-  with the real signing key. The tests used local copies and test keys.
+  with the real signing key. The tests used local copies and test keys. This
+  command, with the real key, was not tested when this was written:
+  `sh install.sh --ref v0.1.0-alpha.rc.10 --accept-shipped-key`.
 - **Other systems than NixOS.** Fedora and Ubuntu passed the host tests only: the
   other tests in the list above, and Firefox and WebKit, did not run there. Other
   Linux systems were not tested for this version.
