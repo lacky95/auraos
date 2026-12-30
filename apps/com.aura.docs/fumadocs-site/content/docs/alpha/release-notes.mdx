@@ -83,7 +83,9 @@ later versions.
 ### Tested on this release candidate
 
 These tests passed on the code of this version, before its version number and
-its signing key were added. They ran on NixOS; on Fedora and Ubuntu only the host
+its signing key were added and before one package it uses (`ws`, for live
+connections) was raised from 8.23.0 to 8.23.2, which closes two security holes.
+They ran on NixOS; on Fedora and Ubuntu only the host
 tests ran. The numbers count single results; one check can give several.
 
 - **Installing:** the steps in the README and `install.sh` with its defaults, up
@@ -127,7 +129,7 @@ tests ran. The numbers count single results; one check can give several.
   tested, so it can't contain the result. The test had not finished when this was
   written. The result is given in the description of the release on GitHub.
 - **What the everyday checks above do not show.** They ran before the version
-  number, the signing key and the final texts were added, so they are not the full
+  number, the signing key, the final texts and the update of `ws` were added, so they are not the full
   test of the published version. The skipped checks include those that need another
   kind of installation: the ones for updates and Normal Mode ran separately, see
   above. They also include those for apps that were not installed, and most of
@@ -135,7 +137,8 @@ tests ran. The numbers count single results; one check can give several.
   recorded values are not explained; all six are the same as in the last full
   test.
 - **What the update checks in Normal Mode do not show.** They too ran before the
-  version number, the signing key and the final texts were added. The test
+  version number, the signing key, the final texts and the update of `ws` were
+  added. The test
   releases were signed with test keys, not with the real release key; the version
   they started from was built from the source code and not signed. The login data
   was made up. Every update started from this same version; moving from 0.0.70 and
