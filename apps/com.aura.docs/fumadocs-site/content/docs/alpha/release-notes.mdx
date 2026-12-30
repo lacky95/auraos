@@ -207,6 +207,10 @@ tests ran. The numbers count single results; one check can give several.
   `aura release rollback` alone keeps the data. `release-ctl.sh rollback` on the
   host also keeps the data. In Developer Mode going back
   resets only the code. Check your apps' permissions afterwards.
+- **Turning Developer Mode off when it is already off can turn it on.** If you
+  run `aura mode normal` again on a source checkout and an app can't restart,
+  AuraOS records Developer Mode as on, without asking for your password. Check
+  with `aura mode`, fix the app the error names, then turn it off again.
 - **Failed switches leave files behind in Developer Mode.** A release that was
   built but never started stays on disk. The first update after a successful
   switch removes it; if no switch ever succeeds, you have to remove it by hand.
