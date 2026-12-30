@@ -33,14 +33,24 @@ printf 200
   };
 }
 
-function install(args, { fake = fakeBin(), env = {} } = {}) {
+function install(args, { fake = fakeBin(), env = {}, root = ROOT } = {}) {
   const state = env.STATE ?? join(tmp('aura-inst-'), 'state');
-  const r = spawnSync('sh', [join(ROOT, 'install.sh'), '--state-dir', state, ...args], {
+  const r = spawnSync('sh', [join(root, 'install.sh'), '--state-dir', state, ...args], {
     encoding: 'utf8', input: '',
     env: { ...process.env, ...fake.env, HOME: tmp(), GIT_CONFIG_NOSYSTEM: '1', AURA_INSTALL_MIN_DISK_GB: '0', AURA_INSTALL_READY_TIMEOUT: '30', ...env },
   });
   const logs = existsSync(join(state, 'logs')) ? readdirSync(join(state, 'logs')).map((f) => readFileSync(join(state, 'logs', f), 'utf8')).join('') : '';
   return { ...r, out: r.stdout + r.stderr, state, calls: fake.calls(), log: logs };
+}
+
+/** A copy of this installer that ships exactly the given release key, or none. */
+function installerCopy(key = null) {
+  const root = tmp('aura-inst-copy-');
+  mkdirSync(join(root, 'os/release-keys'), { recursive: true });
+  spawnSync('cp', ['-a', join(ROOT, 'install.sh'), root]);
+  for (const d of ['install', 'infra', 'release-verify.mjs', 'main-module.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
+  if (key) writeFileSync(join(root, 'os/release-keys/maintainer.pub'), key.pem);
+  return root;
 }
 
 /** A source repo with a signed release; returns { url, key, keyFile }. */
@@ -335,10 +345,17 @@ test('with a config: endpoints probed through the proxy and CA; no credential in
 
 test('the signed channel without a trust anchor is refused when unattended', () => {
   const src = signedSource();
+  // This installer ships the owner's key: it lists it, and shipping it is no confirmation.
   const r = install(['--source', src.url]);
   assert.equal(r.status, 3, r.out);
-  assert.match(r.out, /ships no release key yet: pass --trusted-key/);
+  assert.match(r.out, /Release keys shipped with this installer .*:\n +key id +[0-9a-f]{16}\n +fingerprint +[0-9a-f]{64}/);
+  assert.match(r.out, /unattended install: confirm the trust anchor explicitly with --accept-shipped-key/);
   assert.doesNotMatch(r.calls, /docker (compose .* up|run )/);
+  // One that ships none has nothing to accept.
+  const none = install(['--source', src.url], { root: installerCopy() });
+  assert.equal(none.status, 3, none.out);
+  assert.match(none.out, /ships no release key yet: pass --trusted-key/);
+  assert.doesNotMatch(none.calls, /docker (compose .* up|run )/);
 });
 
 test('a tampered release is refused before anything from it runs', () => {
@@ -469,13 +486,8 @@ test('a newer installation on the daemon: an install refuses and names how that 
 });
 
 test('the trust anchor: the shipped keys are listed with their fingerprints and need an explicit --accept-shipped-key unattended', () => {
-  // A copy of this installer that ships one key (the repository ships none yet).
   const key = throwawayKey();
-  const root = tmp('aura-inst-copy-');
-  mkdirSync(join(root, 'os/release-keys'), { recursive: true });
-  spawnSync('cp', ['-a', join(ROOT, 'install.sh'), root]);
-  for (const d of ['install', 'infra', 'release-verify.mjs', 'main-module.mjs', 'release', 'rename-exchange']) spawnSync('cp', ['-a', join(ROOT, 'os', d), join(root, 'os')]);
-  writeFileSync(join(root, 'os/release-keys/maintainer.pub'), key.pem);
+  const root = installerCopy(key);
   const src = signedSource();
   const run = (args) => {
     const state = join(tmp('aura-inst-'), 'state');
