@@ -82,12 +82,16 @@ after it is published, and what it finds is fixed in later versions.
 ### Tested on this release candidate
 
 These tests passed on the code of this version, before its version number and
-its signing key were added. They ran on NixOS.
+its signing key were added. They ran on NixOS; on Fedora and Ubuntu only the host
+tests ran.
 
 - **Installing:** the steps in the README and `install.sh` with its defaults, up
   to the first sign-in. By default AuraOS answers only on the machine itself.
 - **Security:** the complete set of security checks in Normal Mode, once on an
   unsigned installation and once on one signed with a test key.
+- **Fedora 45 (SELinux enforcing) and Ubuntu 24.04 (AppArmor):** the host tests,
+  which include the complete set of security checks. This was not the full test,
+  and the only browser was Chromium.
 - **Approvals:** the approval dialog with keyboard, mouse and touch in Chromium,
   Firefox and WebKit (the engine of Safari).
 - **Release lines:** listing them, switching to one and updating in it, with test
@@ -110,16 +114,16 @@ its signing key were added. They ran on NixOS.
 
 {/* COORDINATOR-FILL-IN before the pin: replace the next bullet's last sentence with the state of the full test on the final version, then remove this comment */}
 - **The full test on the final version.** State: TO BE FILLED IN BEFORE PUBLICATION.
-{/* COORDINATOR-FILL-IN: update after rh-rc84/85/86, then remove this comment */}
+{/* COORDINATOR-FILL-IN: update after rh-rc84, then remove this comment */}
 - **The last full test, on an earlier build,** ended with five failed checks.
   We found no fault in AuraOS behind them, but for two the cause is not proven.
   Many everyday checks (windows, app setup, patches) last ran there and have not
   been repeated on this version.
 - **The published release itself:** downloading it from GitHub and checking it
   with the real signing key. The tests used local copies and test keys.
-{/* COORDINATOR-FILL-IN: update after rh-rc84/85/86, then remove this comment */}
-- **Other systems than NixOS.** Fedora and Ubuntu passed on an earlier build and
-  have not been repeated. Other Linux systems were not tested for this version.
+- **Other systems than NixOS.** Fedora and Ubuntu passed the host tests only: the
+  other tests in the list above, and Firefox and WebKit, did not run there. Other
+  Linux systems were not tested for this version.
 - **Real devices:** a second device on your network, and Safari on a real iPad,
   iPhone or Mac.
 - **Installing as a user other than root.**
