@@ -184,8 +184,8 @@ anchor is explicit: the installer prints the key id and full fingerprint of ever
 trusts. For this version they must be:
 
 ```text
-key id      KEYID-HERE
-fingerprint FINGERPRINT-HERE
+key id      dccde4a021e79816
+fingerprint dccde4a021e798164f14746a14d659ed5da0e4a0f15b6070bedb32e33ad23cb0
 ```
 
 The key is in `os/release-keys/`. Unattended, the installer needs
