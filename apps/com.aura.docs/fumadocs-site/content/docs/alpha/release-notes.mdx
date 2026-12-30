@@ -76,11 +76,63 @@ What changes at the first start:
 
 ## Tests still running
 
-This is a release candidate. The complete test run on exactly this version
-continues after it is published.
+This is a release candidate: **its full test is not finished.** Testing goes on
+after it is published, and what it finds is fixed in later versions.
 
-{/* COORDINATOR-FILL-IN before the pin: replace the next line with the open runs, then remove this comment */}
-Still open: TO BE FILLED IN BEFORE PUBLICATION.
+### Tested on this release candidate
+
+These tests passed on the code of this version, before its version number and
+its signing key were added. They ran on NixOS.
+
+- **Installing:** the steps in the README and `install.sh` with its defaults, up
+  to the first sign-in. By default AuraOS answers only on the machine itself.
+- **Security:** the complete set of security checks in Normal Mode, once on an
+  unsigned installation and once on one signed with a test key.
+- **Approvals:** the approval dialog with keyboard, mouse and touch in Chromium,
+  Firefox and WebKit (the engine of Safari).
+- **Release lines:** listing them, switching to one and updating in it, with test
+  releases.
+- **Updating an earlier 0.1 build:** your sign-ins to command line tools are
+  kept.
+- **The migration tool:** from 0.0.70 and 0.0.72, with apps, files and
+  permissions kept, after an interruption too, and the way back. It refuses
+  0.0.69.
+- **Nexus:** installing and uninstalling an app in its window. Nothing is
+  installed before you approve.
+- **Stored keys:** running apps without your grant could not read them.
+- **Company networks:** installing and building with a proxy, an internal
+  certificate authority, internal mirrors and internal DNS, without falling back
+  to public servers.
+- **Network address:** opening AuraOS by the machine's IP address, up to the
+  sign-in.
+
+### Not finished or not covered yet
+
+{/* COORDINATOR-FILL-IN before the pin: replace the next bullet's last sentence with the state of the full test on the final version, then remove this comment */}
+- **The full test on the final version.** State: TO BE FILLED IN BEFORE PUBLICATION.
+- **The last full test, on an earlier build,** ended with five failed checks.
+  We found no fault in AuraOS behind them, but for two the cause is not proven.
+  Many everyday checks (windows, app setup, patches) last ran there and have not
+  been repeated on this version.
+- **The published release itself:** downloading it from GitHub and checking it
+  with the real signing key. The tests used local copies and test keys.
+- **Other systems than NixOS.** Fedora and Ubuntu passed on an earlier build and
+  have not been repeated. Other Linux systems were not tested for this version.
+- **Real devices:** a second device on your network, and Safari on a real iPad,
+  iPhone or Mac.
+- **Installing as a user other than root.**
+- **Some setups of the migration tool:** a 0.0.x folder with your own uncommitted
+  changes, and apps that start their own Docker containers.
+- **Parts of company networks:** that a server with client certificates turns
+  away an installation without one, and that a running AuraOS takes over a
+  changed certificate authority without a restart.
+- **Registry sign-ins:** that none is left behind after use. The check ran, but
+  without a real sign-in before it.
+- **Separate setup secrets for each app:** covered by code tests only, not on a
+  full installation.
+- **Seen in tests of earlier builds, cause unknown:** text typed on the on-screen
+  keyboard did not arrive in a Terminal shown inside another app; a PRoot app
+  stopped at its start after an update (once); `aura jump` found no tools (once).
 
 ## Known limitations
 
