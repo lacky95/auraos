@@ -1,0 +1,75 @@
+---
+/**
+ * Rename shell (D163), from the user menu's Shell section. A native modal
+ * `<dialog>` in the browser's top layer, drawn like the shell's other
+ * dialogs (nativeDialog.tsx: a titled head with ✕, the body, a foot with
+ * CANCEL and SAVE). The behaviour, keyboard and save are
+ * lib/shellRenameDialog.ts; it is a generic shell dialog
+ * (lib/presentation/shellDialog.ts), which also centres it.
+ */
+import Icon from '../ui/Icon.astro';
+import { MAX_SHELL_NAME } from '../../lib/shellMenu';
+---
+<dialog id="aura-shell-rename" aria-labelledby="aura-shell-rename-title">
+  <form id="aura-shell-rename-form" class="sr-panel">
+    <div class="sr-head">
+      <h2 id="aura-shell-rename-title" class="sr-title"><Icon name="pencil" /> RENAME SHELL</h2>
+      <span class="sr-spacer"></span>
+      <button type="button" id="aura-shell-rename-x" class="sr-x" aria-label="Close" title="Close (Esc)">✕</button>
+    </div>
+    <div class="sr-body">
+      <label class="sr-label" for="aura-shell-rename-input">Name</label>
+      <input id="aura-shell-rename-input" class="sr-input" type="text" maxlength={MAX_SHELL_NAME} autocomplete="off" spellcheck="false" />
+      <p id="aura-shell-rename-hint" class="sr-hint"></p>
+      <p id="aura-shell-rename-error" class="sr-error" role="alert" hidden></p>
+    </div>
+    <div class="sr-foot">
+      <button type="button" id="aura-shell-rename-cancel" class="sr-btn sr-btn-outline">CANCEL</button>
+      <button type="submit" id="aura-shell-rename-save" class="sr-btn sr-btn-exec">SAVE</button>
+    </div>
+  </form>
+</dialog>
+
+<style is:global>
+  #aura-shell-rename {
+    width: min(28rem, calc(100vw - 32px));
+    box-sizing: border-box;
+    padding: 0;
+    background: var(--aura-color-surface-2);
+    color: var(--aura-color-text);
+    border: 1px solid var(--aura-color-border);
+    box-shadow: var(--aura-glow-primary);
+    clip-path: var(--clip-corner-md);
+    font-family: var(--aura-font-mono);
+  }
+  #aura-shell-rename::backdrop { background: rgba(7, 5, 15, 0.88); }
+  #aura-shell-rename:focus { outline: none; }
+  #aura-shell-rename .sr-head { display: flex; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--aura-color-border); }
+  #aura-shell-rename .sr-title { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--aura-color-primary); font-size: 0.875rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+  #aura-shell-rename .sr-spacer { flex: 1; }
+  #aura-shell-rename .sr-x { min-width: 44px; min-height: 44px; margin: -12px -12px -12px 0; cursor: pointer; background: transparent; border: none; font: inherit; font-size: 0.8rem; line-height: 1; color: var(--aura-color-text-dim); }
+  #aura-shell-rename .sr-x:hover { color: var(--aura-color-danger); }
+  #aura-shell-rename .sr-body { display: flex; flex-direction: column; gap: 8px; padding: 16px; }
+  #aura-shell-rename .sr-label { font-size: 0.7rem; letter-spacing: 0.05em; color: var(--aura-color-text-dim); }
+  #aura-shell-rename .sr-input {
+    height: 44px; padding: 0 8px; background: transparent; border: 1px solid var(--aura-color-border); color: var(--aura-color-text);
+    font-family: inherit; font-size: 0.8rem; letter-spacing: 0.05em; outline: none;
+  }
+  #aura-shell-rename .sr-input:focus { border-color: var(--aura-color-primary); }
+  #aura-shell-rename .sr-hint { margin: 0; font-size: 0.6rem; line-height: 1.4; color: var(--aura-color-text-dim); }
+  #aura-shell-rename .sr-error { margin: 0; font-size: 0.66rem; line-height: 1.4; color: var(--aura-color-danger); }
+  #aura-shell-rename .sr-error[hidden] { display: none; }
+  #aura-shell-rename .sr-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--aura-color-border); }
+  /* The dialogs' buttons (nativeDialog.tsx Btn, OUTLINE and EXEC), 44px high for touch. */
+  #aura-shell-rename .sr-btn {
+    display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 14px; cursor: pointer;
+    border: 1px solid; font-family: inherit; font-weight: 500; text-transform: uppercase; font-size: 0.65rem; letter-spacing: 0.1em;
+    transition: all 0.15s; outline: none;
+  }
+  #aura-shell-rename .sr-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  #aura-shell-rename .sr-btn-outline { background: var(--aura-color-surface); border-color: var(--aura-color-border); color: var(--aura-color-text-dim); }
+  #aura-shell-rename .sr-btn-outline:is(:hover, :focus-visible) { border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  #aura-shell-rename .sr-btn-exec { background: transparent; border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  #aura-shell-rename .sr-btn-exec:not(:disabled):hover { background: var(--aura-color-primary); color: var(--aura-color-bg); }
+  #aura-shell-rename .sr-btn-exec:focus-visible { box-shadow: var(--aura-glow-primary); }
+</style>

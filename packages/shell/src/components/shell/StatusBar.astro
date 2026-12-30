@@ -1,6 +1,7 @@
 ---
 import ViewportSettingsDialog from './ViewportSettingsDialog.tsx';
 import AboutDialog from './AboutDialog.tsx';
+import ShellRenameDialog from './ShellRenameDialog.astro';
 import { sharedKv } from '../../lib/sharedKv';
 import { readUserPrefValue } from '@aura/core';
 import { localOwnerId, requestUserId } from '../../lib/userContext';
@@ -137,6 +138,10 @@ let initialTimeZone: string = '';
         <div class="um-toggle"><span id="um-autohide-label">Auto-hide bars</span><button type="button" class="um-switch" id="um-autohide" data-view="autohide" role="menuitemcheckbox" aria-checked="false" aria-labelledby="um-autohide-label"></button></div>
         <div class="um-toggle"><span id="um-seconds-label">Show seconds</span><button type="button" class="um-switch" id="um-seconds" data-view="seconds" role="menuitemcheckbox" aria-checked="true" aria-labelledby="um-seconds-label"></button></div>
       </div>
+      <!-- Shell sessions (D163): this tab's shell, then one row per mode.
+           A mode row expands its choices; the mode changes only when a shell
+           is picked or created. Rendered by lib/userMenuShell.ts. -->
+      <div class="um-sec um-shell" data-um-shell></div>
     </div>
     <div class="um-actions">
       <button type="button" class="tb-btn tb-square um-actions-start" id="um-viewport" data-view="viewport" title="Viewport settings" aria-label="Viewport settings"><Icon name="settings" /></button>
@@ -176,6 +181,8 @@ let initialTimeZone: string = '';
   <span data-icon="x"><Icon name="x" /></span>
   <span data-icon="maximize"><Icon name="maximize" /></span>
   <span data-icon="minimize"><Icon name="minimize" /></span>
+  <span data-icon="trash-2"><Icon name="trash-2" /></span>
+  <span data-icon="plus"><Icon name="plus" /></span>
 </template>
 
 <!-- Drag ghost for workspace reordering (follows the pointer, body-local px). -->
@@ -246,6 +253,7 @@ let initialTimeZone: string = '';
      click before that is kept (lib/openRequest.ts) and opens on mount. -->
 <ViewportSettingsDialog client:idle={{ timeout: 3000 }} />
 <AboutDialog client:idle={{ timeout: 3000 }} />
+<ShellRenameDialog />
 
 <script>
   import { registerAnchorById } from '../../lib/presentation/anchors.ts';
@@ -266,6 +274,8 @@ let initialTimeZone: string = '';
   import { createTopBarMenus } from '../../lib/topBarMenus.ts';
   import { installWorkspaceBar } from '../../lib/workspaceBar.ts';
   import { loadUserMenuInfo, type UserMenuInfo } from '../../lib/userMenu.ts';
+  import { installShellMenuSection } from '../../lib/userMenuShell.ts';
+  import { iconSet } from '../../lib/iconTemplate.ts';
 
   const keyDispatcher = getKeyDispatcher();
 
@@ -1098,9 +1108,21 @@ let initialTimeZone: string = '';
     userBtn.title = name ? `${name}: user and system` : 'User and system';
     menus.placeOpen();
   }
+  // The Shell section (D163): lib/userMenuShell.ts renders and wires it.
+  const shellSection = installShellMenuSection({
+    root: userMenu.querySelector<HTMLElement>('[data-um-shell]')!,
+    button: userBtn,
+    icon: iconSet('tb-icons'),
+    isOpen: () => menus.isOpen(userMenu),
+    openMenu: () => menus.open(userMenu),
+    closeMenus: () => menus.closeAll(),
+    placeMenu: () => menus.placeOpen(),
+    subscribe: (pattern, handler) => osEvents.subscribe(pattern, handler),
+  });
   menus.add(userMenu, userBtn, {
     alignRight: true,
-    onOpen: () => { void loadUserMenuInfo().then(fillUserMenu); },
+    onOpen: () => { shellSection.onOpen(); void loadUserMenuInfo().then(fillUserMenu); },
+    onClose: () => shellSection.onClose(),
   });
   document.getElementById('um-lock')?.addEventListener('click', () => {
     menus.closeAll();
@@ -1924,4 +1946,71 @@ let initialTimeZone: string = '';
   .um-switch[aria-checked="true"]::after { left: 14px; background: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
   .um-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 8px; border-top: var(--aura-border); }
   .um-actions-start { margin-right: auto; }
+
+  /* User menu: Shell section (D163, lib/userMenuShell.ts builds its rows). Every control is a 44px touch target. */
+  .um-shell { gap: 0; }
+  .sh-current { display: flex; align-items: center; gap: 8px; min-height: 44px; margin: 0 2px 4px; padding: 0 0 0 8px; border: var(--aura-border); border-left: 2px solid var(--aura-color-primary); background: color-mix(in srgb, var(--aura-color-primary) 6%, transparent); }
+  .sh-current-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 4px 0; }
+  .sh-current-text b { font-size: 0.82rem; color: var(--aura-color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sh-current-meta { color: var(--um-label); font-size: 0.64rem; letter-spacing: 0.06em; text-transform: uppercase; }
+  #user-menu .sh-icon-btn { width: 44px; height: 44px; font-size: 0.95rem; border-color: transparent; }
+  :root:not([data-pointer="touch"]) #user-menu .sh-icon-btn:not(.tb-ok, [aria-expanded="true"]):hover { border-color: var(--aura-color-primary); }
+  .sh-icon-spacer { width: 44px; flex-shrink: 0; }
+  .sh-mode {
+    display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 8px;
+    background: transparent; border: 1px solid transparent; color: var(--aura-color-text); font: inherit; text-align: left; cursor: pointer;
+  }
+  :root:not([data-pointer="touch"]) .sh-mode:hover:not(:disabled), .sh-mode:focus-visible, .sh-mode[aria-expanded="true"] { background: color-mix(in srgb, var(--aura-color-primary) 10%, transparent); outline: none; }
+  :root:not([data-pointer="touch"]) .sh-mode:hover:not(:disabled) .sh-mode-label, .sh-mode[aria-expanded="true"] .sh-mode-label { color: var(--aura-color-primary); }
+  .sh-mode:disabled { cursor: default; opacity: 0.55; }
+  .sh-mode[aria-expanded="true"] .tb-menu-chev { transform: rotate(90deg); }
+  /* The dot marks the tab's current mode (a radio look, without radio behaviour). */
+  .sh-dot { width: 10px; height: 10px; flex-shrink: 0; border: 1px solid var(--um-label); border-radius: 50%; }
+  .sh-mode[data-current="true"] .sh-dot { border-color: var(--aura-color-primary); background: var(--aura-color-primary); box-shadow: var(--aura-glow-subtle); }
+  .sh-mode-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .sh-mode-label { font-size: 0.74rem; letter-spacing: 0.04em; }
+  .sh-mode-desc { color: var(--um-label); font-size: 0.64rem; line-height: 1.35; white-space: normal; }
+  .sh-panel { display: flex; flex-direction: column; margin: 0 2px 4px 14px; padding-left: 6px; border-left: 1px solid color-mix(in srgb, var(--aura-color-primary) 45%, var(--aura-color-border)); }
+  .sh-sub { padding: 6px 6px 2px; color: var(--um-head); font-size: 0.58rem; letter-spacing: 0.12em; text-transform: uppercase; }
+  .sh-row { display: flex; align-items: center; }
+  .sh-pick, .sh-new {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 6px;
+    background: transparent; border: 1px solid transparent; color: var(--aura-color-text); font: inherit; font-size: 0.74rem; text-align: left; cursor: pointer;
+  }
+  :root:not([data-pointer="touch"]) :is(.sh-pick, .sh-new):hover:not(:disabled), :is(.sh-pick, .sh-new):focus-visible { background: color-mix(in srgb, var(--aura-color-primary) 14%, transparent); color: var(--aura-color-primary); outline: none; }
+  .sh-pick:disabled { cursor: default; }
+  .sh-pick[aria-current="true"] { color: var(--aura-color-primary); }
+  .sh-new:disabled { cursor: default; opacity: 0.45; }
+  .sh-new > svg { color: var(--aura-color-primary); font-size: 0.9rem; flex-shrink: 0; }
+  .sh-new > span:first-of-type { flex: 1; }
+  .sh-check { display: inline-flex; justify-content: center; width: 14px; flex-shrink: 0; color: var(--aura-color-primary); font-size: 0.8rem; }
+  .sh-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sh-meta { color: var(--um-label); font-size: 0.64rem; white-space: nowrap; }
+  #user-menu .sh-del:is(:hover, [aria-expanded="true"]) { color: var(--aura-color-danger); border-color: var(--aura-color-danger); background: color-mix(in srgb, var(--aura-color-danger) 12%, transparent); box-shadow: none; }
+  .sh-confirm { margin: 2px 0 6px; padding: 8px; border: 1px solid color-mix(in srgb, var(--aura-color-danger) 55%, var(--aura-color-border)); background: color-mix(in srgb, var(--aura-color-danger) 7%, transparent); }
+  .sh-confirm p { margin: 0 0 8px; font-size: 0.68rem; line-height: 1.4; color: var(--um-label); }
+  .sh-confirm b { color: var(--aura-color-text); font-weight: 600; }
+  .sh-confirm-actions { display: flex; justify-content: flex-end; gap: 6px; }
+  /* The dialogs' OUTLINE and ABORT buttons (nativeDialog.tsx Btn), 44px high. */
+  .sh-btn {
+    display: inline-flex; align-items: center; justify-content: center; height: 44px; padding: 0 14px; cursor: pointer;
+    border: 1px solid; font-family: var(--aura-font-mono); font-weight: 500; text-transform: uppercase; font-size: 0.65rem; letter-spacing: 0.1em;
+    transition: all 0.15s; outline: none;
+  }
+  .sh-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .sh-btn-outline { background: var(--aura-color-surface); border-color: var(--aura-color-border); color: var(--aura-color-text-dim); }
+  .sh-btn-outline:is(:hover, :focus-visible) { border-color: var(--aura-color-primary); color: var(--aura-color-primary); }
+  .sh-btn-abort { background: transparent; border-color: var(--aura-color-danger); color: var(--aura-color-danger); }
+  .sh-btn-abort:not(:disabled):is(:hover, :focus-visible) { background: var(--aura-color-danger); color: var(--aura-color-bg); }
+  .sh-create { display: flex; align-items: center; gap: 4px; padding: 4px 0; }
+  #statusbar .sh-input { flex: 1; height: 44px; font-size: 0.74rem; text-transform: none; }
+  .sh-empty { padding: 8px 6px; color: var(--um-label); font-size: 0.68rem; }
+  /* A refusal of the API, and the boot notice (the tab fell back to Main). */
+  .sh-error, .sh-notice { display: flex; align-items: center; gap: 4px; margin: 0 2px 4px; padding-left: 8px; font-size: 0.68rem; line-height: 1.4; }
+  .sh-error > span, .sh-notice > span { flex: 1; min-width: 0; padding: 4px 0; }
+  .sh-error { color: var(--aura-color-danger); border: 1px solid color-mix(in srgb, var(--aura-color-danger) 55%, var(--aura-color-border)); background: color-mix(in srgb, var(--aura-color-danger) 7%, transparent); }
+  .sh-notice { color: var(--aura-color-text); border: 1px solid color-mix(in srgb, var(--aura-color-warning) 55%, var(--aura-color-border)); background: color-mix(in srgb, var(--aura-color-warning) 8%, transparent); }
+  /* The notice waits on the user button as a dot until the menu was opened. */
+  #user-btn { position: relative; }
+  #user-btn[data-shell-notice]::after { content: ''; position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--aura-color-warning); }
 </style>

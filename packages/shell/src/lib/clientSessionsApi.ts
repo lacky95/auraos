@@ -132,8 +132,8 @@ export async function clientAction(
     case 'end':
       return jsonResponse({ ended: await store.end(sid) });
     default:
-      return errorResponse(`unknown action '${action}' — use lock | unlock | heartbeat | end`, 404);
+      return errorResponse(`unknown action '${action}': use lock | unlock | heartbeat | end`, 404);
   }
-  if (!s) return jsonResponse({ error: 'unknown-client-session', message: 'unknown or expired client session — register a new one (POST /api/os/clients)' }, 404);
+  if (!s) return jsonResponse({ error: 'unknown-client-session', message: 'unknown or expired client session; register a new one (POST /api/os/clients)' }, 404);
   return jsonResponse({ ...s, ...(refused ? { shellRefused: refused } : {}) });
 }

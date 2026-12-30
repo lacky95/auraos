@@ -23,7 +23,7 @@
  * `aura:shell-notice` on `window`; the user menu shows it.
  *
  * The functions on `/api/os/shells` and `switchTo` / `createIndependent`
- * are what the user menu calls (`shellSessionsClient` in the D163 menu port).
+ * are what the user menu calls (lib/userMenuShell.ts).
  */
 
 export const DEFAULT_SHELL_SESSION_ID = 'default';
