@@ -117,15 +117,19 @@ tests ran.
 
 {/* COORDINATOR-FILL-IN before the pin: replace the next bullet's last sentence with the state of the full test on the final version, then remove this comment */}
 - **The full test on the final version.** State: TO BE FILLED IN BEFORE PUBLICATION.
+{/* COORDINATOR-FILL-IN: remove or replace the last sentence of the next bullet when the comparison is reviewed, then remove this comment */}
 - **What the everyday checks above do not show.** They ran before the version
   number, the signing key and the final texts were added, so they are not the full
   test of the published version. The skipped checks include those that need another
   kind of installation, such as Normal Mode, a reinstall or an update, and those
   for apps that were not installed. Some of these ran separately, others did not
-  run at all.
+  run at all. We are still comparing the details with older runs.
 - **The last full test, on an earlier build,** ended with five failed checks.
   We found no fault in AuraOS behind them, but for two the cause is not proven.
-  All five have passed on this version since.
+  All five have passed on this version since, but we corrected the tests
+  themselves in between. We judged four of the five as faults of the test or its
+  measurement, one of them without proof of the cause. What caused the fifth is
+  unknown.
 - **The published release itself:** downloading it from GitHub and checking it
   with the real signing key. The tests used local copies and test keys.
 - **Other systems than NixOS.** Fedora and Ubuntu passed the host tests only: the
