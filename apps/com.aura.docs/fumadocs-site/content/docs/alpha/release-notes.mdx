@@ -87,13 +87,16 @@ tests ran.
 
 - **Installing:** the steps in the README and `install.sh` with its defaults, up
   to the first sign-in. By default AuraOS answers only on the machine itself.
+- **Everyday use:** windows, apps, app setup, patches and the Terminal in
+  Chromium, Firefox and WebKit (the engine of Safari), on an installation in
+  Developer Mode: 3964 checks passed, none failed, 140 were skipped.
 - **Security:** the complete set of security checks in Normal Mode, once on an
   unsigned installation and once on one signed with a test key.
 - **Fedora 45 (SELinux enforcing) and Ubuntu 24.04 (AppArmor):** the host tests,
   which include the complete set of security checks. This was not the full test,
   and the only browser was Chromium.
 - **Approvals:** the approval dialog with keyboard, mouse and touch in Chromium,
-  Firefox and WebKit (the engine of Safari).
+  Firefox and WebKit.
 - **Release lines:** listing them, switching to one and updating in it, with test
   releases.
 - **Updating an earlier 0.1 build:** your sign-ins to command line tools are
@@ -114,11 +117,15 @@ tests ran.
 
 {/* COORDINATOR-FILL-IN before the pin: replace the next bullet's last sentence with the state of the full test on the final version, then remove this comment */}
 - **The full test on the final version.** State: TO BE FILLED IN BEFORE PUBLICATION.
-{/* COORDINATOR-FILL-IN: update after rh-rc84, then remove this comment */}
+- **What the everyday checks above do not show.** They ran before the version
+  number, the signing key and the final texts were added, so they are not the full
+  test of the published version. The skipped checks include those that need another
+  kind of installation, such as Normal Mode, a reinstall or an update, and those
+  for apps that were not installed. Some of these ran separately, others did not
+  run at all.
 - **The last full test, on an earlier build,** ended with five failed checks.
   We found no fault in AuraOS behind them, but for two the cause is not proven.
-  Many everyday checks (windows, app setup, patches) last ran there and have not
-  been repeated on this version.
+  All five have passed on this version since.
 - **The published release itself:** downloading it from GitHub and checking it
   with the real signing key. The tests used local copies and test keys.
 - **Other systems than NixOS.** Fedora and Ubuntu passed the host tests only: the
