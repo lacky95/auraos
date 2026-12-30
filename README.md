@@ -135,15 +135,16 @@ Both go into the checkout's `.env`; without them `docker compose up` stops with 
 message that names what is missing. To change the address later, edit `AURA_BIND` in
 `.env` and run `docker compose up -d`.
 
-Docker is the only dependency, with the Compose plugin 2.24.4 or newer. Leave about **10 GB** of free disk for the
+Docker is the only dependency, with the Compose plugin 2.24.4 or newer. Leave about **15 GB** of free disk for the
 first build; once it is up, AuraOS uses about 5.5 GB and `docker builder prune`
 frees the rest (the build cache).
 
-Open `http://localhost:3000` right away — you don't have to wait. An
-*AuraOS is starting* page shows the progress and switches to the desktop by
-itself. The first build takes a few minutes (compose builds the shell and
-`aura-base`, the image container apps run from); after that the desktop comes
-up in seconds.
+The first time, the terminal shows a build: compose builds the shell and
+`aura-base`, the image container apps run from. Until it is done, nothing
+answers in the browser. Then the page *AuraOS is starting* appears by itself at
+`http://localhost:3000` (reload if you opened it too early), shows the progress
+and switches to the desktop. After the first build the desktop comes up in
+seconds.
 
 The first visit asks for a **one-time code** to create the owner account. Create it in
 a second terminal, in the `auraos` folder:
