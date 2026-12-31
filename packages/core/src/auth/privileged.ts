@@ -63,7 +63,7 @@ export const CONTEXT_READ_PERMISSION_RE = /^context\.read:[A-Z_][A-Z0-9_]{0,127}
 /** `home.inherit.sidecar:<template>` (B12b): GrantStore.ts `homeInheritSidecarPermission`. */
 export const HOME_INHERIT_SIDECAR_PERMISSION_RE = /^home\.inherit\.sidecar:[a-z][a-z0-9-]{0,47}$/;
 /** `context.key:<selector>` (D120): GrantStore.ts `contextKeyGrantPermission`. */
-export const CONTEXT_KEY_GRANT_PERMISSION_RE = /^context\.key:(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+export const CONTEXT_KEY_GRANT_PERMISSION_RE = /^context\.key:(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*|\*)$/;
 /** `interface.use:<provider>/<interface>` (D112): GrantStore.ts `interfaceUsePermission`. */
 export const INTERFACE_USE_PERMISSION_RE = /^interface\.use:([a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+)\/([a-z][a-z0-9-]{0,127})$/;
 

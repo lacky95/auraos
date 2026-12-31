@@ -166,7 +166,7 @@ export const PERMISSION_NOTES = {
 
 /** The grant families of core auth/GrantStore.ts (every `export const *_PERMISSION_RE`), by their names as people write them. */
 export const GRANT_FAMILIES = {
-  CONTEXT_KEY_GRANT_PERMISSION_RE: 'context.key:<KEY>, context.key:<PREFIX>_*',
+  CONTEXT_KEY_GRANT_PERMISSION_RE: 'context.key:<KEY>, context.key:<PREFIX>_*, context.key:*',
   CONTEXT_READ_PERMISSION_RE: 'context.read:<KEY>',
   CREDENTIAL_READ_PERMISSION_RE: 'credential.read:<NAME>',
   HOME_PRIVATE_PERMISSION_RE: 'home.private, home.private.sidecar:<name>',

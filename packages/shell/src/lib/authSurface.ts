@@ -79,6 +79,8 @@ export interface AuthSurfaceServices {
   securityPolicy?: Pick<core.SecurityPolicyStore, 'initialize'>;
   /** D117.5: owner setup seals the Runtime Settings too (AppManager; never throws, audits itself). */
   initializeRuntimeSettings?: () => Promise<void>;
+  /** Owner 2026-12-31: the owner's System Terminal gets its default Context grant (AppCatalog; never throws, audits itself). */
+  grantTerminalContext?: () => Promise<void>;
 }
 
 export interface AuthSurfaceDeps {
@@ -106,6 +108,7 @@ export function coreAuthServices(): AuthSurfaceServices | null {
     users: svc.users, loginSessions: svc.loginSessions, setupTickets: svc.setupTickets, audit: svc.audit,
     ...(svc.securityPolicy ? { securityPolicy: svc.securityPolicy } : {}),
     initializeRuntimeSettings: async () => { await core.getAppManager().lifecycle.initializeRuntimeSettingsOnce('setup'); },
+    grantTerminalContext: async () => { await core.getAppManager().catalog.grantTerminalContextOnce(); },
     notify: (notice) => core.getNotificationService().create(
       { type: 'simple', ...authNotice(notice) } as Parameters<ReturnType<typeof core.getNotificationService>['create']>[0],
       core.SYSTEM_CALLER,
@@ -480,6 +483,8 @@ async function createOwner(svc: AuthSurfaceServices, body: Body): Promise<Respon
   } catch (err) { console.warn(`[auth] security policy initialization at setup failed (the boot migration retries): ${(err as Error).message}`); }
   try { await svc.initializeRuntimeSettings?.(); }
   catch (err) { console.warn(`[auth] Runtime Settings initialization at setup failed (the next start retries): ${(err as Error).message}`); }
+  try { await svc.grantTerminalContext?.(); }
+  catch (err) { console.warn(`[auth] the Terminal's default Context grant at setup failed (the next start retries): ${(err as Error).message}`); }
   raiseNotice(svc, 'setup');
   return json({ ok: true });
 }

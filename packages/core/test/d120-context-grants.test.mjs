@@ -16,8 +16,9 @@ import { kvServer, createRedis } from '@aura/kv-store';
 import {
   GrantStore, GrantError, userScope, contextKeyGrantPermission, CONTEXT_KEY_GRANT_PERMISSION_RE, selectorMatches,
   contextKeyGrantCovers, isPrivilegedPermission, isProtectedContextKey, CONTEXT_PROTECTED_KEYS, CONTEXT_PROTECTED_KEYS_INVARIANT,
-  securityOption, resolveSecurityOptions, grantedContextEnv, grantedContextValue, liveGrantedContextDeps,
+  securityOption, resolveSecurityOptions, grantedContextEnv, grantedContextValue, liveGrantedContextDeps, ownerUserId,
 } from '../dist/index.js';
+import { AppCatalogService } from '../dist/catalog/AppCatalog.js';
 
 const DATA_DIR = mkdtempSync(join(tmpdir(), 'aura-d120-'));
 let redis;
@@ -72,18 +73,79 @@ const grantKeys = (selector, opts = {}) => grants.grant({ kind: 'app', id: opts.
   ...(opts.context ? { context: opts.context } : {}),
 });
 
-test('selector grammar: an exact key or PREFIX_*, no bare *, privileged', () => {
-  for (const ok of ['context.key:TEAM_TOKEN', 'context.key:LAKNERIO_*', 'context.key:PROXMOX_AGENT_POOL_*', 'context.key:_X']) {
+test('selector grammar: an exact key, PREFIX_* or a bare *, privileged', () => {
+  for (const ok of ['context.key:TEAM_TOKEN', 'context.key:LAKNERIO_*', 'context.key:PROXMOX_AGENT_POOL_*', 'context.key:_X', 'context.key:*']) {
     assert.ok(CONTEXT_KEY_GRANT_PERMISSION_RE.test(ok), ok);
     assert.ok(isPrivilegedPermission(ok), ok);
   }
-  for (const bad of ['context.key:*', 'context.key:A_*', 'context.key:TEAM*', 'context.key:TEAM_**', 'context.key:team_*', 'context.key:TE-AM_*', 'context.key:TEAM_*X', 'context.key:']) {
+  for (const bad of ['context.key:**', 'context.key:A_*', 'context.key:TEAM*', 'context.key:TEAM_**', 'context.key:team_*', 'context.key:TE-AM_*', 'context.key:TEAM_*X', 'context.key:']) {
     assert.ok(!CONTEXT_KEY_GRANT_PERMISSION_RE.test(bad), bad);
   }
   assert.ok(selectorMatches('TEAM_*', 'TEAM_A'));
   assert.ok(!selectorMatches('TEAM_*', 'TEAM_'), 'the prefix alone is not a key of it');
   assert.ok(!selectorMatches('TEAM_*', 'TEAMX_A'));
   assert.ok(!selectorMatches('TEAM_A', 'TEAM_AB'));
+});
+
+test('a bare *: vault keys and env-injected system keys, future ones too; never protected, uninjected or file-only keys', async () => {
+  const system = {
+    ROULAB_PW: { value: 'r', inject: ['env'] }, INFRA_PROXY: { value: 'i', inject: [] }, SHELL_FILE: { value: 'f', inject: ['file'] },
+    AURA_ROULAB_PW: { value: 'a', inject: ['env'] }, NODE_OPTIONS: { value: 'n', inject: ['env'] },
+  };
+  const { d } = deps({ system, vault: { default: { MY_TOKEN: 'v', AURA_SETUP_ABC: 's' }, bob: { BOB_TOKEN: 'b' } } });
+  const at = { appId: APP, declared: [], userId: 'default', instanceId: `${APP}-1` };
+  await assert.rejects(grantKeys('*'), /explicit mode/);
+  await grantKeys('*', { context: { mode: 'future' } });
+  assert.deepEqual((await grantedContextEnv(at, d)).env, { MY_TOKEN: 'v', ROULAB_PW: 'r' });
+  system.LATER = { value: 'l', inject: ['env'] };
+  assert.deepEqual(Object.keys((await grantedContextEnv(at, d)).env).sort(), ['LATER', 'MY_TOKEN', 'ROULAB_PW'], 'a key created later');
+  assert.deepEqual((await grantedContextEnv({ ...at, userId: 'bob' }, d)).env, {}, 'another user holds nothing');
+  assert.deepEqual((await grantedContextEnv({ ...at, keyGrants: false }, d)).env, {}, 'never a sidecar');
+  for (const key of ['INFRA_PROXY', 'SHELL_FILE', 'AURA_ROULAB_PW', 'AURA_SETUP_ABC', 'NODE_OPTIONS']) {
+    assert.deepEqual(await grantedContextValue({ ...at, key }, d), { refused: 'undeclared' }, key);
+  }
+  assert.deepEqual(await grantedContextValue({ ...at, key: 'ROULAB_PW' }, d), { value: 'r', source: 'system' });
+  // A grant that names the key keeps its own rule beside the bare *.
+  await grantKeys('SHELL_*', { context: { mode: 'future' } });
+  assert.deepEqual(await grantedContextValue({ ...at, key: 'SHELL_FILE' }, d), { value: 'f', source: 'system' });
+});
+
+test('grantOnce with a user scope and a context mode: once, and the owner\'s revoke stays', async () => {
+  const app = { appId: APP, appScope: 'user', installationId: 'inst-1' };
+  const opts = { scope: userScope('default'), context: { mode: 'future' } };
+  await grants.revoke({ kind: 'app', id: APP }, perm('*'), userScope('default'));
+  assert.deepEqual((await grants.grantOnce('test-all-keys', perm('*'), [app], opts)).granted, [app]);
+  assert.deepEqual((await grants.get({ kind: 'app', id: APP }, perm('*'), userScope('default'))).context, { mode: 'future' });
+  await grants.revoke({ kind: 'app', id: APP }, perm('*'), userScope('default'));
+  assert.deepEqual(await grants.grantOnce('test-all-keys', perm('*'), [app], opts), { ran: false, granted: [] });
+  assert.equal(await grants.get({ kind: 'app', id: APP }, perm('*'), userScope('default')), null);
+});
+
+test('the owner\'s System Terminal gets * once an owner exists: built-in only, audited, never throws', async () => {
+  const run = async ({ owner = true, scope = 'system', installationId = 'inst-t', ready = true, fail = false } = {}) => {
+    const calls = []; const audit = [];
+    await AppCatalogService.prototype.grantTerminalContextOnce.call({
+      appHostsReady: ready,
+      registry: { getById: () => ({ id: 'com.aura.terminal' }), getScopeId: () => scope },
+      installationIdOf: async () => installationId,
+      opts: { auth: () => ({
+        users: { hasOwner: async () => { if (fail) throw new Error('valkey down'); return owner; } },
+        grants: { grantOnce: async (...a) => { calls.push(a); return { ran: true, granted: a[2] }; } },
+        audit: { record: async (e) => { audit.push(e); } },
+      }) },
+    });
+    return { calls, audit };
+  };
+  const { calls, audit } = await run();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(1), [
+    'context.key:*', [{ appId: 'com.aura.terminal', appScope: 'system', installationId: 'inst-t' }],
+    { scope: userScope(ownerUserId()), context: { mode: 'future' } },
+  ]);
+  assert.deepEqual(audit.map((e) => [e.action, e.target]), [['grant.default', 'app:com.aura.terminal']]);
+  for (const o of [{ owner: false }, { scope: 'user' }, { installationId: null }, { ready: false }, { fail: true }]) {
+    assert.equal((await run(o)).calls.length, 0, JSON.stringify(o));
+  }
 });
 
 test('protected set: a registry invariant, never matched by a wildcard, never named', async () => {

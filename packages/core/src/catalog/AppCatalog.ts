@@ -17,7 +17,8 @@ import { OsEventBus } from '../ipc/OsEventBus.js';
 import type { AppManifest } from '../types/manifest.js';
 import type { AppGrantBinding } from '../auth/types.js';
 import type { AuthServices } from '../auth/services.js';
-import { FLIGHT_PERMISSION } from '../auth/index.js';
+import { ALL_CONTEXT_KEYS_SELECTOR, contextKeyGrantPermission, FLIGHT_PERMISSION, ownerUserId, userScope } from '../auth/index.js';
+import { TERMINAL_APP_ID } from '../system/systemApps.js';
 import type { ExecutionMigrationRow } from '../security/installationSeal.js';
 import type { AppInstallation, AppSourceFingerprint } from '../app-hosts/contracts.js';
 import type { AppHostServices } from '../app-hosts/services.js';
@@ -367,6 +368,42 @@ export class AppCatalogService implements AppCatalog, InstallationBinding {
       }
     } catch (err) {
       console.warn(`[AppManager] ${FLIGHT_PERMISSION} migration failed: ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Owner 2026-12-31: the owner's System Terminal gets every Context key by
+   * default (`context.key:*`, also future keys), once (GrantStore `grantOnce`):
+   * in kernel init before any start, or at the owner's setup on a new system.
+   * It is an ordinary Context key grant: listed by `aura get ctx`, revocable,
+   * and a revoke stays. Only for the owner: a member's Terminal gets nothing
+   * by default, since `*` includes the System Context. Protected keys never
+   * match. Audited `grant.default`; never throws. Without an owner or a
+   * Terminal installation the marker stays unset, so it is retried.
+   */
+  async grantTerminalContextOnce(): Promise<void> {
+    if (!this.appHostsReady || !this.registry.getById(TERMINAL_APP_ID)) return;
+    const permission = contextKeyGrantPermission(ALL_CONTEXT_KEYS_SELECTOR);
+    try {
+      const auth = this.opts.auth();
+      // The built-in Terminal only: an app that shadows its id asks the owner.
+      if (this.registry.getScopeId(TERMINAL_APP_ID) !== 'system' || !(await auth.users.hasOwner())) return;
+      const installationId = await this.installationIdOf(TERMINAL_APP_ID, 'system');
+      if (!installationId) return;
+      const user = ownerUserId();
+      const r = await auth.grants.grantOnce('terminal-context-all-2026-12-31', permission, [{ appId: TERMINAL_APP_ID, appScope: 'system', installationId }], {
+        scope: userScope(user), context: { mode: 'future' },
+      });
+      for (const g of r.granted) {
+        const message = `granted ${permission} to ${g.appId} for the owner (the Terminal's default), pinned to installation ${g.installationId}`;
+        console.log(`[AppManager] ${message}`);
+        await auth.audit.record({
+          by: { kind: 'system' }, action: 'grant.default', target: `app:${g.appId}`,
+          detail: { subject: `app:${g.appId}`, permission, appScope: g.appScope, installationId: g.installationId, user, mode: 'future', message },
+        }).catch(() => undefined);
+      }
+    } catch (err) {
+      console.warn(`[AppManager] the Terminal's default Context grant failed, retried at the next start: ${(err as Error).message}`);
     }
   }
 

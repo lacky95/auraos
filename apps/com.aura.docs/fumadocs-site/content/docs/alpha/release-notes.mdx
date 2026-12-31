@@ -299,6 +299,11 @@ tests ran. The numbers count single results; one check can give several.
 
 ### General
 
+- **Your Terminal can read all your Context keys.** By default the owner's
+  Terminal gets every key saved in Context, so programs and agents in it can
+  read them. This also applies after an update. To turn it off:
+  `aura revoke ctx com.aura.terminal '*'` ([Context](/docs/context)). Names
+  such as `AURA_…` are reserved and can't be saved as an env var.
 - **Docs loses its window after a reload.** If you follow a link in Docs and then
   reload its page, the page no longer knows which window it is in, and its
   history of visited pages is gone. Close the window and open Docs again. Other

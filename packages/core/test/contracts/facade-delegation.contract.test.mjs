@@ -136,6 +136,7 @@ test(`${label} init: the boot order as module calls (the boot-order golden, run)
     'catalog.migrateAppHosts',
     'catalog.migrateGrantInstallations',
     'catalog.migrateFlightGrants',
+    'catalog.grantTerminalContextOnce',
     // D117 R4: the execution seal migration, before any start.
     'catalog.migrateExecutionSeals',
     'lifecycle.initializeRuntimeSettingsOnce',

@@ -277,6 +277,9 @@ try {
     const kindEl = document.getElementById('ctx-kind');
     const valueEl = document.getElementById('ctx-value');
     const KEY_RE = /^[A-Z_][A-Z0-9_]*$/;
+    // Reserved names (GET /api/os/context `protected`; an entry ending in _ is a prefix). The API refuses them too.
+    let reservedNames = [];
+    const isReserved = (key) => reservedNames.some((p) => (p.endsWith('_') ? key.startsWith(p) : key === p));
     const VOL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
     // How long a write may go unanswered before the page stops waiting on it
     // and re-reads the list instead (see writeJson).
@@ -485,6 +488,7 @@ try {
     async function fetchEntries() {
       const res = await writeJson('/api/os/context', { method: 'GET' });
       if (!res.ok) throw new Error(`GET /api/os/context → ${res.status}`);
+      reservedNames = (res.body && res.body.protected) || [];
       return (res.body && res.body.entries) || [];
     }
 
@@ -509,6 +513,10 @@ try {
       if (!KEY_RE.test(key)) { setStatus(`Invalid key — must be an env-var name (A–Z, 0–9, _), e.g. GITHUB_TOKEN`, true); return; }
       if (!value) { setStatus('Value must not be empty', true); return; }
       if (inject.length === 0) { setStatus('Select at least one inject target (Env var / File)', true); return; }
+      if (inject.includes('env')) {
+        if (!reservedNames.length) await fetchEntries().catch(() => {});
+        if (isReserved(key)) { setStatus(`<b>${esc(key)}</b> is a reserved name: AuraOS sets it itself, so apps would not get it. Choose another name.`, true); return; }
+      }
       if (existingKeys().has(key)) {
         const ok = await confirmDialog(`<b>${esc(key)}</b> already exists. Override its value and settings?`, 'OVERRIDE');
         if (!ok) { setStatus(`Cancelled — existing <b>${esc(key)}</b> kept`); return; }

@@ -181,7 +181,7 @@ test('grant: the approval binds the snapshot: a key created meanwhile means a ne
   assert.equal((await grants.listAll()).length, 0);
 });
 
-test('grant: future mode is said in the dialog; a wildcard without a mode, a bare *, a protected selector are refused before asking', async () => {
+test('grant: future mode is said in the dialog; a wildcard without a mode, a protected selector are refused before asking', async () => {
   const ask = await post({ permission: 'context.key:TEAM_*', mode: 'future' });
   assert.match((ask.body.display.details as string[]).join('\n'), /ALSO FUTURE keys/);
   approvals.records.clear();
@@ -194,6 +194,15 @@ test('grant: future mode is said in the dialog; a wildcard without a mode, a bar
   assert.equal((await post({ permission: 'context.key:NOPE_*', mode: 'existing' })).status, 409, 'nothing matches now');
   assert.equal((await post({ permission: 'context.key:TEAM_X', userId: 'mallory' })).status, 404);
   assert.equal(approvals.records.size, 0, 'no approval for an invalid request');
+});
+
+test('grant: a bare * says ALL, lists vault and env-injected system keys only, and needs a mode', async () => {
+  assert.equal((await post({ permission: 'context.key:*' })).body.error, 'mode-required');
+  const { ask, done } = await approvedPost({ permission: 'context.key:*', mode: 'future' });
+  assert.equal(ask.body.level, 'fresh');
+  assert.match(ask.body.display.title, /ALL Context keys \(\*\) for default/);
+  assert.deepEqual(done.body.matching.map((k: any) => k.key), ['OTHER_X', 'TEAM_A', 'TEAM_B', 'TEAM_SYS'], 'not file-only, not protected, not bob\'s');
+  assert.deepEqual(done.body.record.context, { mode: 'future' });
 });
 
 test('grant: protected keys never appear in a wildcard\'s listing or snapshot', async () => {

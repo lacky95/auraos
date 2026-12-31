@@ -94,12 +94,13 @@ export async function matchingKeys(deps: ContextGrantsDeps, selector: string, us
   const prefix = core.isWildcardSelector(selector) ? selector.slice(0, -1) : null;
   const consider = (key: string, m: MatchingKey) => {
     if (out.has(key)) return;
-    if (prefix ? !key.startsWith(prefix) || key === prefix : key !== selector) return;
+    if (prefix !== null ? !key.startsWith(prefix) || key === prefix : key !== selector) return;
     if (!core.selectorMatches(selector, key)) { protectedSkipped++; return; }
     out.set(key, m);
   };
   for (const key of await deps.vaultNames(userId).catch(() => [] as string[])) consider(key, { key, source: 'vault', injected: true });
-  for (const e of await deps.systemKeys()) consider(e.key, { key: e.key, source: 'system', injected: e.inject.includes('env') });
+  // A bare `*` covers a system key only with its `env` target (core `isAllKeysSelector`).
+  for (const e of await deps.systemKeys()) if (!core.isAllKeysSelector(selector) || e.inject.includes('env')) consider(e.key, { key: e.key, source: 'system', injected: e.inject.includes('env') });
   return { keys: [...out.values()].sort((a, b) => a.key.localeCompare(b.key)), protectedSkipped };
 }
 
@@ -150,7 +151,7 @@ export async function postContextKeyGrant(
   const actor = await deps.ownerAction(ctx, {
     action: 'admin.grant', level: 'fresh',
     payload: { subjectKind: 'app', subjectId: a.id, permission: a.permission, installationId: inst.installationId, userId, context },
-    title: `Grant ${a.id} the Context key${wildcard ? 's' : ''} ${selector} for ${userId}`,
+    title: core.isAllKeysSelector(selector) ? `Grant ${a.id} ALL Context keys (*) for ${userId}` : `Grant ${a.id} the Context key${wildcard ? 's' : ''} ${selector} for ${userId}`,
     details: [
       `App: ${a.id}${app.scope ? ` (${app.scope} scope)` : ''}. This installation only (${inst.installationId}): an app installed later under the same id must be granted again.`,
       `User: ${userId}. Only this installation's instances acting for ${userId}; never a sidecar, another user or another installation.`,

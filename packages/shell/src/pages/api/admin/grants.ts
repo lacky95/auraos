@@ -266,7 +266,7 @@ export const POST: APIRoute = async (ctx) => {
   if (a.permission.startsWith(core.CONTEXT_KEY_GRANT_PREFIX)) {
     // D120: refused before any approval is asked: a bare *, a malformed selector, another subject.
     if (!core.CONTEXT_KEY_GRANT_PERMISSION_RE.test(a.permission)) {
-      return errorResponse(400, { error: 'invalid-selector', message: 'context.key:<KEY|PREFIX_*>: an exact key, or a prefix of 2+ characters ending in _ plus * (no bare *)' });
+      return errorResponse(400, { error: 'invalid-selector', message: 'context.key:<KEY|PREFIX_*|*>: an exact key, a prefix of 2+ characters ending in _ plus *, or * for all' });
     }
     if (a.kind !== 'app') return errorResponse(400, { error: 'invalid-subject', message: 'A Context key grant is an app installation\'s.' });
     return postContextKeyGrant(ctx, a);

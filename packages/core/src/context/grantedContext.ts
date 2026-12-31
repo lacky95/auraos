@@ -14,8 +14,8 @@
  * shells only (ContextStore). A vault key has no inject set: its raw-read
  * grant is the owner's audited answer, and every read of it is audited.
  *
- * Context key grants (D120, `context.key:<KEY|PREFIX_*>`): the owner can
- * authorize a key, or the keys of a prefix, for one installation acting for
+ * Context key grants (D120, `context.key:<KEY|PREFIX_*|*>`): the owner can
+ * authorize a key, the keys of a prefix or all, for one installation acting for
  * one user, without a manifest declaration. Such a key resolves from that
  * user's vault, else from the System Context (its `env` target, as above);
  * protected keys (`inv.context-protected-keys`) never match. It reaches the
@@ -30,7 +30,7 @@
  */
 import type { ContextKeyUse, GrantRecord, GrantStore } from '../auth/index.js';
 import {
-  CONTEXT_KEY_GRANT_PERMISSION_RE, CONTEXT_KEY_GRANT_PREFIX, appGrantCounts, contextKeyGrantCovers, contextReadPermission,
+  CONTEXT_KEY_GRANT_PERMISSION_RE, CONTEXT_KEY_GRANT_PREFIX, appGrantCounts, contextKeyGrantCovers, contextReadPermission, isAllKeysSelector,
   credentialReadPermission, userScope,
 } from '../auth/index.js';
 import { OS_SCOPE, type AppGrantBinding, type GrantScope } from '../auth/types.js';
@@ -75,10 +75,12 @@ export interface GrantedContextDeps {
   keyGrantUse?(use: Omit<ContextKeyUse, 'installationId' | 'at'> & { via: string }): Promise<void>;
 }
 
-/** The first grant (by permission) that covers `key`, as its selector; null when none. */
+/** The first grant (by permission, a bare `*` last) that covers `key`, as its selector; null when none. */
 function coveringSelector(grants: ReadonlyArray<Pick<GrantRecord, 'permission' | 'context'>>, key: string): string | null {
-  const g = [...grants].sort((a, b) => a.permission.localeCompare(b.permission)).find((x) => contextKeyGrantCovers(x, key));
-  return g ? g.permission.slice(CONTEXT_KEY_GRANT_PREFIX.length) : null;
+  const selectorOf = (g: Pick<GrantRecord, 'permission'>) => g.permission.slice(CONTEXT_KEY_GRANT_PREFIX.length);
+  const all = (g: Pick<GrantRecord, 'permission'>) => Number(isAllKeysSelector(selectorOf(g)));
+  const g = [...grants].sort((a, b) => all(a) - all(b) || a.permission.localeCompare(b.permission)).find((x) => contextKeyGrantCovers(x, key));
+  return g ? selectorOf(g) : null;
 }
 
 /** Why `context.get` gets no value. */
@@ -155,12 +157,15 @@ export async function grantedContextValue(
   if ('value' in declared) return declared;
   // D120: a key the owner granted this installation for this user, declared or not.
   const grants = req.userId && req.keyGrants !== false && deps.keyGrants && KEY_RE.test(req.key) ? await deps.keyGrants(req.appId, req.userId) : [];
-  if (!coveringSelector(grants, req.key)) return declared;
+  const selector = coveringSelector(grants, req.key);
+  if (!selector) return declared;
   const inVault = deps.keyNames ? (await deps.keyNames(req.userId!)).vault.includes(req.key) : true;
   const fromVault = !inVault ? null : await deps.vaultValue(req.userId!, req.key, { appId: req.appId, ...(req.instanceId ? { instanceId: req.instanceId } : {}), via: 'context.get' });
   if (fromVault !== null) return { value: fromVault, source: 'vault' };
-  const value = await deps.systemValue(req.key);
-  return value === null ? { refused: 'not-set' } : { value, source: 'system' };
+  // A bare `*` covers what is handed out as env, never a system key injected nowhere or only as a file.
+  const value = isAllKeysSelector(selector) ? (await deps.systemEnv([req.key]))[req.key] ?? null : await deps.systemValue(req.key);
+  if (value === null) return isAllKeysSelector(selector) ? declared : { refused: 'not-set' };
+  return { value, source: 'system' };
 }
 
 /** The manifest-declared rule (Q7) for one key. */

@@ -58,6 +58,7 @@ this installation only.
 aura grant ctx com.example.app TEAM_API_KEY          # one key
 aura grant ctx com.example.app TEAM_*                # the TEAM_* keys that exist now
 aura grant ctx com.example.app TEAM_* --future       # also TEAM_* keys created later
+aura grant ctx com.example.app '*' --future          # every key, now and later (quote the *)
 aura grant ctx com.example.app TEAM_* --user alice   # for alice's instances (default: you)
 aura get ctx                                         # grants, restart-required instances, suggestions
 aura revoke ctx com.example.app TEAM_*               # [--restart]
@@ -73,11 +74,19 @@ aura revoke ctx com.example.app TEAM_*               # [--restart]
   that installation acting for that user, at their next start, and
   `osClient.context.get`. Never a sidecar, another user's instance or another
   installation (a reinstall under the same id starts with none).
-- A wildcard is `PREFIX_*` only (at least two characters before the `_`); a
-  bare `*` does not exist. **Protected keys** never match and can't be named:
+- A wildcard is `PREFIX_*` (at least two characters before the `_`) or `*` for
+  every key. `*` covers the keys of that user's vault and the System Context
+  keys with the `env` inject target; a key injected nowhere or only as a file
+  is not included.
+- **The Terminal has `*` by default**, for the owner only: every key you save
+  is in the env of the next Terminal you start, so every program and agent in
+  it can read them. To change that: `aura revoke ctx com.aura.terminal '*'`.
+  AuraOS does not grant it again. A member's Terminal has no such default.
+- **Protected keys** never match and can't be named:
   `AURA_*`, `APP_*`, `LD_*`, `DOCKER_*`, `OS_API_BASE`, `PATH`, `HOME` and the
   other names of the security invariant `inv.context-protected-keys`
-  ([Security options](/docs/security-options)).
+  ([Security options](/docs/security-options)). Settings refuses to save such a
+  name as an env var.
 - **Revoking** stops the key at every next start and for `context.get` at
   once. A running instance that already has the value is listed as
   "credentials revoked — restart required" (`aura get ctx`, and in the revoke's

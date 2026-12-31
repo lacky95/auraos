@@ -163,7 +163,7 @@ async function grantAppAccess(verb: 'grant' | 'revoke', appId: string, permissio
  * later). The owner approves each grant with the password; nothing here
  * prints or reads a value.
  */
-export const CONTEXT_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+export const CONTEXT_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*|\*)$/;
 
 export interface ContextGrantOpts { user?: string; future?: boolean; restart?: boolean }
 
@@ -178,10 +178,10 @@ export async function fetchContextGrants(): Promise<ContextGrantsView> {
 }
 
 export async function grantContextKeys(appId: string, selectors: string[], opts: ContextGrantOpts = {}): Promise<void> {
-  if (!appId || selectors.length === 0) fail('aura grant ctx <app> <KEY|PREFIX_*>... [--future] [--user <id>]');
+  if (!appId || selectors.length === 0) fail('aura grant ctx <app> <KEY|PREFIX_*|"*">... [--future] [--user <id>]');
   for (const sel of selectors) {
-    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key or a PREFIX_* wildcard (uppercase, digits, _; no bare *)`);
-    const wildcard = sel.endsWith('_*');
+    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key, a PREFIX_* wildcard or * (uppercase, digits, _)`);
+    const wildcard = sel === '*' || sel.endsWith('_*');
     if (!wildcard && opts.future) warn(`--future only applies to a wildcard (ignored for ${sel})`);
     const r = await api.post<{ changed: boolean; record: { installationId?: string; context?: { mode: string; keys?: string[] } }; matching: Array<{ key: string; source: string; injected: boolean }> }>(
       '/api/admin/grants', {
@@ -198,10 +198,10 @@ export async function grantContextKeys(appId: string, selectors: string[], opts:
 }
 
 export async function revokeContextKeys(appId: string, selectors: string[], opts: ContextGrantOpts = {}, restart?: (instanceId: string) => Promise<void>): Promise<void> {
-  if (!appId || selectors.length === 0) fail('aura revoke ctx <app> <KEY|PREFIX_*>... [--user <id>] [--restart]');
+  if (!appId || selectors.length === 0) fail('aura revoke ctx <app> <KEY|PREFIX_*|"*">... [--user <id>] [--restart]');
   const stale = new Map<string, string[]>();
   for (const sel of selectors) {
-    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key or a PREFIX_* wildcard`);
+    if (!CONTEXT_SELECTOR_RE.test(sel)) fail(`'${sel}' is not a Context key, a PREFIX_* wildcard or *`);
     const q = `subjectKind=app&subjectId=${encodeURIComponent(appId)}&permission=${encodeURIComponent(`context.key:${sel}`)}${opts.user ? `&userId=${encodeURIComponent(opts.user)}` : ''}`;
     const r = await api.del<{ changed: boolean; restartRequired?: Array<{ instanceId: string; revoked: string[] }> }>(`/api/admin/grants?${q}`);
     if (r.changed) ok(`revoked ${color.bold(sel)} from ${color.bold(appId)}`); else info(`${appId} had no Context key grant ${sel}`);

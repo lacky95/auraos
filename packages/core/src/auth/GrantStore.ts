@@ -159,7 +159,7 @@ export const homeInheritSidecarPermission = (template: string): string => `home.
 
 /**
  * A Context key grant for one app installation and one user (D120): the
- * owner authorizes a key, or every key of a prefix (`PREFIX_*`), for that
+ * owner authorizes a key, every key of a prefix (`PREFIX_*`) or all (`*`), for that
  * installation acting for that user (scope `{kind: 'user', id}`), with no
  * manifest declaration. The key is taken from that user's vault, else from
  * the System Context (its `env` inject target). A wildcard grant says which
@@ -170,8 +170,10 @@ export const homeInheritSidecarPermission = (template: string): string => `home.
  * revocable; never inherited by another installation, user or sidecar.
  */
 export const CONTEXT_KEY_GRANT_PREFIX = 'context.key:';
-/** An exact key, or a prefix ending in `_` plus `*` (2+ characters before the `_`): no bare `*`. */
-export const CONTEXT_KEY_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*)$/;
+/** The bare wildcard (owner, 2026-12-31): every key handed out as env, see `isAllKeysSelector`. */
+export const ALL_CONTEXT_KEYS_SELECTOR = '*';
+/** An exact key, a prefix ending in `_` plus `*` (2+ characters before the `_`), or a bare `*`. */
+export const CONTEXT_KEY_SELECTOR_RE = /^(?:[A-Z_][A-Z0-9_]{0,127}|[A-Z][A-Z0-9_]{1,62}_\*|\*)$/;
 export const contextKeyGrantPermission = (selector: string): string => `${CONTEXT_KEY_GRANT_PREFIX}${selector}`;
 export type ContextKeyGrantMode = 'exact' | 'existing' | 'future';
 export interface ContextKeyGrant {
@@ -179,7 +181,13 @@ export interface ContextKeyGrant {
   /** `existing` only: the keys that matched at the approval (sorted). */
   keys?: string[];
 }
-export const isWildcardSelector = (selector: string): boolean => selector.endsWith('_*');
+/**
+ * `*`: the user's vault keys and the System Context keys with the `env` inject
+ * target. A system key injected nowhere (an `INFRA_*` credential) or only as a
+ * file is not covered; a grant that names it (exact or by prefix) still is.
+ */
+export const isAllKeysSelector = (selector: string): boolean => selector === ALL_CONTEXT_KEYS_SELECTOR;
+export const isWildcardSelector = (selector: string): boolean => isAllKeysSelector(selector) || selector.endsWith('_*');
 /** Whether `key` matches `selector` (exact, or the wildcard's prefix). Protected keys never match. */
 export function selectorMatches(selector: string, key: string): boolean {
   if (isProtectedContextKey(key)) return false;
@@ -456,7 +464,7 @@ export class GrantStore {
         throw new GrantError(400, `'${selector}' names protected Context keys (inv.context-protected-keys): never granted`);
       }
       if (subject.kind !== 'app' || scope.kind !== 'user' || typeof scope.id !== 'string' || !USER_ID.test(scope.id)) {
-        throw new GrantError(400, 'a context.key:<KEY|PREFIX_*> grant is an app installation\'s, for one user');
+        throw new GrantError(400, 'a context.key:<KEY|PREFIX_*|*> grant is an app installation\'s, for one user');
       }
       return;
     }
@@ -864,14 +872,15 @@ export class GrantStore {
   async grantOnce(
     marker: string, permission: string,
     apps: ReadonlyArray<{ appId: string; appScope: string; installationId: string }>,
+    opts: { scope?: GrantScope; context?: ContextKeyGrant } = {},
   ): Promise<{ ran: boolean; granted: Array<{ appId: string; appScope: string; installationId: string }> }> {
     const r = this.redis();
     if (await r.hexists(GRANT_MIGRATIONS_KEY, marker)) return { ran: false, granted: [] };
     const granted: Array<{ appId: string; appScope: string; installationId: string }> = [];
     for (const a of apps) {
-      if (await this.get({ kind: 'app', id: a.appId }, permission)) continue;
+      if (await this.get({ kind: 'app', id: a.appId }, permission, opts.scope)) continue;
       await this.grant({ kind: 'app', id: a.appId }, permission, {
-        by: { kind: 'system' }, appScope: a.appScope, installationId: a.installationId,
+        by: { kind: 'system' }, appScope: a.appScope, installationId: a.installationId, ...opts,
       });
       granted.push({ ...a });
     }

@@ -281,6 +281,8 @@ export class AppManager {
     await this.catalog.migrateGrantInstallations();
     // Owner 2026-12-23: shell.flight becomes a grant; apps that declared it keep it. Before any restore or start.
     await this.catalog.migrateFlightGrants();
+    // Owner 2026-12-31: the owner's System Terminal holds every Context key by default. Before any start.
+    await this.catalog.grantTerminalContextOnce();
     // D117 R4: before any start, the explicit execution identities are sealed (the rest refuses until the owner's run-as).
     await this.catalog.migrateExecutionSeals();
     // D75: before any pool fill or service start, so every start resolves on the recorded runtimes.

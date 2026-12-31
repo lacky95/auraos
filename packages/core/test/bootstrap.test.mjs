@@ -61,6 +61,7 @@ test('golden: AppManager.init, the boot reconciliation order (enable state, adop
     'await this.catalog.migrateAppHosts()',
     'await this.catalog.migrateGrantInstallations()',
     'await this.catalog.migrateFlightGrants()',
+    'await this.catalog.grantTerminalContextOnce()',
     // D117 R4: the execution seal migration, before any start reads an installation.
     'await this.catalog.migrateExecutionSeals()',
     // D117.5 (R3): the one-time Runtime Settings sealing, before the D75 migration reads them.

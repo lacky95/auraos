@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { ContextStore } from '@aura/core';
+import { CONTEXT_PROTECTED_KEYS, ContextStore, isProtectedContextKey } from '@aura/core';
 import { jsonResponse, errorResponse, failureResponse } from '../../../lib/appResponse.js';
 import { contextGate } from '../../../lib/approvals/context.ts';
 import { contextWrite } from '../../../lib/approvals/display.ts';
@@ -7,7 +7,7 @@ import { contextWrite } from '../../../lib/approvals/display.ts';
 /**
  * Aura Context API — OS-wide env vars / secrets ("Context Manager").
  *
- *   GET  /api/os/context           → { entries: [{ key, updatedAt }] }  (NO values)
+ *   GET  /api/os/context           → { entries: [{ key, updatedAt }], protected: [name | PREFIX_] }  (NO values)
  *   POST /api/os/context           → body { key, value } upserts; returns { key, updatedAt }
  *
  * Values are sealed at rest in the KV; `file` entries are materialised to
@@ -29,7 +29,7 @@ const KEY_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
 export const GET: APIRoute = async ({ request, locals }) => {
   try {
     const entries = await new ContextStore().list();
-    return jsonResponse({ entries });
+    return jsonResponse({ entries, protected: CONTEXT_PROTECTED_KEYS });
   } catch (err) {
     return failureResponse({ request, locals }, err);
   }
@@ -57,6 +57,10 @@ export const POST: APIRoute = async ({ request, locals }) => {
   // still defaults to both, so existing entries are unaffected.
   const write = contextWrite({ op: 'set', key: body.key, kind, inject: body.inject });
   if (write?.op !== 'set') return errorResponse('invalid request', 400);
+  // A reserved name never reaches an app through a Context key grant: say so instead of storing a key that never arrives.
+  if (write.inject.includes('env') && isProtectedContextKey(write.key)) {
+    return errorResponse(`'${write.key}' is a reserved name (${CONTEXT_PROTECTED_KEYS.join(', ')}): AuraOS sets these itself, so apps would not get it as an env var. Choose another name.`, 422);
+  }
   const refused = await contextGate(request, write);
   if (refused) return refused;
   try {
