@@ -7,6 +7,7 @@ verified: "0.1.0-alpha.1 @ dba574f3"
 
 A short tour of the words the rest of the docs use. For the developer's and
 architect's view of the same ideas, see [Core concepts](/docs/core-concepts).
+The exact definition of every term is in [Domain language](/docs/domain-language).
 
 ## The shell and the desktop
 
@@ -20,8 +21,8 @@ See [Introduction](/docs/introduction).
 - An **app** is an installed package with a manifest (`app.manifest.json`) and
   a reverse-domain id such as `com.example.notes`.
 - An **instance** is a running copy of an app: its server process.
-- A **window** (an *activity*) shows an instance. Several windows can share
-  one instance.
+- An **activity** is one screen of an app that you work in. The shell shows it
+  in a **window**. Several activities can share one instance.
 
 Each app opens on its own web origin, its [App Host](/docs/app-hosts), so apps
 cannot read each other's pages or cookies.

@@ -6,7 +6,8 @@ verified: "0.1.0-alpha.1 @ dba574f3"
 ---
 
 The shapes that recur across the codebase. Once these click, every
-manifest field and every CLI command has an obvious place.
+manifest field and every CLI command has an obvious place. What each word
+means exactly is defined in [Domain language](/docs/domain-language).
 
 ## Architecture
 
@@ -362,6 +363,9 @@ Details: [Sidecars → Permissions & tokens](/docs/sidecars/permissions),
 internals: [Sandbox runners → Instance tokens](/docs/deep-dive/sandbox-runners#instance-tokens).
 
 ## Workspaces and layouts
+
+The term for this grouping is **Board** (the interface and the code still say
+Workspace); see [Domain language](/docs/domain-language#board).
 
 Each user has N workspaces (status-bar pills 1..N). Each workspace
 remembers:

@@ -1,6 +1,6 @@
 # AuraOS: repository AGENTS.md
 
-This is the root of the instruction hierarchy for every coding agent and human working on the AuraOS repository. `AGENTS.md` is canonical; each sits next to a `CLAUDE.md` that contains only `@AGENTS.md`. (The file `os/home-seed/AGENTS.md` is different: it is the primer seeded into a *user's* home inside a running AuraOS, not guidance for this repository.)
+The root of the instruction hierarchy for every coding agent and human working on AuraOS. `AGENTS.md` is canonical; each sits next to a `CLAUDE.md` that contains only `@AGENTS.md`. (`os/home-seed/AGENTS.md` differs: it is the primer seeded into a *user's* home inside a running AuraOS, not guidance for this repository.)
 
 | Level | File | Says |
 |---|---|---|
@@ -9,7 +9,9 @@ This is the root of the instruction hierarchy for every coding agent and human w
 | Layers outside the kernel | `packages/shell/AGENTS.md`, `packages/app-sdk/AGENTS.md`, `packages/aura-cli/AGENTS.md` | server layer and Web Shell, the app contract, the CLI client |
 | Modules | e.g. `packages/core/src/app-manager/AGENTS.md`, `packages/shell/src/lib/access/AGENTS.md` | specifics, only where useful |
 
-Higher levels state principles; lower levels the specifics. Don't repeat a rule at two levels: link to it.
+Higher levels state principles, lower levels specifics. Don't repeat a rule: link to it.
+
+**Words:** one glossary, `apps/com.aura.docs/fumadocs-site/content/docs/domain-language.mdx`.
 
 **Discovery:** start sessions at the worktree root. Claude Code loads a nested `CLAUDE.md` (and its `@AGENTS.md`) when it reads a file there; Codex joins `AGENTS.md` from the git root down and stops at 32 KiB (`pnpm arch`: chains under 28 KiB; record: `tools/arch/agents-discovery.md`).
 
@@ -60,16 +62,9 @@ Simple by default. Modular by design. Replaceable by contract. Language-independ
 
 ## Rules for implementation agents
 
-**Before you change a module, know:**
-- its sector;
-- its responsibilities;
-- its public contracts;
-- its allowed dependencies;
-- the state it owns;
-- its security invariants;
-- the tests to run.
+**Before you change a module, know** its sector, responsibilities, public contracts, allowed dependencies, the state it owns, its security invariants and the tests to run.
 
-Read the `AGENTS.md` files from here down to the directory you work in.
+Read the `AGENTS.md` files from here down to your directory.
 
 - **Never bypass a boundary silently.** If the task conflicts with a boundary, a dependency rule or an ownership rule, stop and name the conflict, then propose a fix (a contract method, an event, a moved responsibility). Don't import around it, and don't add a baseline entry to make the check pass.
 - **Changes need coordinated review** when they touch shared contracts (core exports, ARI, the manifest schema, the HTTP API, events), cross-sector dependencies or these principles.

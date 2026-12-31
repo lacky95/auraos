@@ -1,0 +1,526 @@
+---
+title: Domain language
+description: "The canonical AuraOS glossary: what each term means, what it is responsible for, what it is not, and how to spell it. The one place where a term is defined."
+status: alpha
+verified: "0.1.0-alpha.rc.10 @ 6570f4aa"
+---
+
+This page defines the words of AuraOS for everyone who writes about it or
+builds on it: people, agents, documentation, interface texts and code. If
+another page uses a word differently, this page wins.
+
+New to AuraOS? Read [Concepts](/docs/concepts) first. How the mechanisms work
+is in [Core concepts](/docs/core-concepts). This page only says what the words
+mean.
+
+## The main terms on one screen
+
+```
+System                        one AuraOS, with its users and settings
+  └─ Installation             one installed copy of an app
+       └─ Instance            one running copy of that installation
+            └─ Activity       one screen of the app that a person works in
+
+Board                         a personal view: which activities you see together
+Workspace                     a place for files: a project or working directory
+```
+
+The upper part is what exists and runs. A Board only arranges activities. It
+owns nothing and protects nothing. A Workspace holds files and has nothing to
+do with either.
+
+<Callout type="info" title="Beta: planned (not available)">
+A **Space** groups apps and their resources inside one system. In the picture
+it stands between System and Installation. See [Space](#space).
+</Callout>
+
+### The pairs people mix up
+
+| Do not confuse | The difference |
+|---|---|
+| **Board** and **Workspace** | A Board arranges activities on the screen. A Workspace is a directory with files. The interface still says "Workspace" where this page says Board. |
+| **Board** and **Space** | A Board is one person's view. A Space is a group of installed apps. |
+| **Activity** and **window** | The activity is the app's screen and its state. The window is only the frame that shows it. |
+| **Instance** and **activity** | The instance is the running server process. One instance can have several activities, or none. |
+| **App** and **installation** | The app is the software. The installation is one copy of it on one system, with its own identity and rights. |
+| **Permission**, **grant** and **approval** | A permission names what may be allowed. A grant allows it to someone. An approval is the owner's one decision about one request. |
+| **Capability** and **permission** | In the CLI and Settings a capability is a shared command-line tool. A permission is a named right. |
+| **Runtime** and **sandbox** | The runtime is the mechanism. The sandbox is the closed environment it creates for one instance. |
+| **Kernel** and **shell** | The kernel decides and keeps state. The Web Shell shows it. Both are in the container called `aura-shell`. |
+
+### Status words
+
+- **Available**: works in this release.
+- **Decided, not built**: the word and its meaning are fixed; the software does
+  not do it.
+- **Under discussion**: the word is used, but its details can change.
+
+Every term is **Available** unless its entry says something else.
+
+## System and people
+
+### System
+
+**Plural:** systems. **Also:** AuraOS system. **Technical:** `systemId`.
+
+One AuraOS with its own identity, users, apps and data.
+
+- **Responsible for:** the boundary of everything local. User ids, installation
+  ids and grants are valid only inside their system.
+- **Not:** the host machine, a cluster, or the installation scope `system`.
+- **Lifecycle:** gets a permanent `systemId` on first boot. The id never
+  changes across updates.
+- **Name:** the readable **system name** (for example `lunar-rover`) is a label
+  for people. It never identifies, authorizes or addresses.
+- **Avoid:** "an installation" for a whole AuraOS where an app's installation
+  could be meant. Say "AuraOS system".
+
+### User
+
+**Plural:** users.
+
+A person's account on one system.
+
+- **Relations:** has one Private Home, one vault, and their own Boards and
+  preferences.
+- **Not:** a Linux user. AuraOS assigns a Linux identity to each user, but the
+  user id is what counts.
+- **Roles:** exactly one **owner**, who decides approvals, and **members**.
+
+### Principal
+
+**Plural:** principals.
+
+Whoever makes a request, as AuraOS verified it: a user, an app instance, an API
+key, the host operator, the system itself, or nobody (anonymous).
+
+- **Responsible for:** answering "who is asking?". What it may do is a separate
+  question, answered by permissions and grants.
+- **Not:** a synonym for user. An app instance is a principal too.
+- **Agents:** an AI agent is not a principal of its own. It acts as the session
+  or app it runs in. A name it gives itself is shown, never trusted.
+
+### Smaller terms
+
+| Term | Meaning | Not |
+|---|---|---|
+| **Owner** | The account that set the system up and decides approvals | the user an instance runs for, or the owner of a file |
+| **Member** | Any other user | an administrator |
+| **Host operator** | Whoever controls the host machine; stands above the owner | a user account |
+| **Linux identity** | The uid and gid a process runs with | an AuraOS right: root gives no AuraOS permission |
+
+## Grouping apps
+
+### Space
+
+**Plural:** Spaces. **Technical:** namespace.
+
+<Callout type="info" title="Beta: planned (not available)">
+**Decided, not built:** *Space* is the name in the interface for a namespace: a
+landscape of apps and their resources that belong together.
+
+**Not:** a Board, a Workspace, an installation scope, a user, or a Linux or
+Kubernetes namespace. Grouping alone is not isolation.
+
+**Under discussion:** everything else, including how Spaces relate to users and
+to the installation scopes. Do not build on it.
+</Callout>
+
+### Installation scope
+
+**Plural:** installation scopes. **Values:** `system`, `global`, `user`.
+
+Where an app is installed, and which copy wins if the same app id exists more
+than once: `user` before `global` before `system`.
+
+- **Not:** a permission. `global` does not mean that everyone may use the app.
+- **Spelling:** write "installation scope", because "scope" alone has several
+  meanings (see [Words with several meanings](#words-with-several-meanings)).
+- **More:** [Scopes](/docs/scopes).
+
+### Environment scope
+
+**Values:** `global` (default), `user`. **Technical:** `environmentScope`.
+
+Whether an installation has one App Home for everyone or one for each user.
+Independent of the installation scope.
+
+## Apps and what runs
+
+### App
+
+**Plural:** apps. **Precise form:** app definition.
+
+The software: code and a manifest (`app.manifest.json`) with an **app id** such
+as `com.example.notes`, a version and an origin.
+
+- **Responsible for:** declaring what it needs and offers. Declaring is asking,
+  never receiving.
+- **Not:** a running program. In everyday text "app" is fine. Where it matters,
+  say app definition, installation or instance.
+- **Kinds:** an app with activities, or a **service app** (`componentType:
+  service`), which has none.
+
+### Installation
+
+**Plural:** installations. **Technical:** `installationId`.
+
+One installed copy of an app on one system.
+
+- **Responsible for:** being the anchor for the App Home, the Linux identity,
+  setup and grants.
+- **Lifecycle:** from install to removal. A new install of the same app is a new
+  installation and inherits no grants.
+- **Today:** one installation of an app per installation scope, and only the
+  winning one is loaded.
+- **Not:** the app id. Two installations of one app are two different things.
+
+### Instance
+
+**Plural:** instances. **CLI:** `inst`. **Technical:** `instanceId`.
+
+One running copy of an installation: its server process in its sandbox.
+
+- **Responsible for:** doing the app's work and answering requests.
+- **Lifecycle:** started and stopped by AuraOS. It ends; the installation stays.
+- **Runs for:** an instance can run for one user. That user is not the
+  installation's owner.
+- **Modes:** `single` (one for all launches) or `multi`.
+- **Not:** a window, and not a container: the container is how the default
+  runtime realises it. Never derive the app from an instance id.
+
+### Activity
+
+**Plural:** activities. **CLI:** `act`.
+
+One screen or interaction of an app that a person works in, with its own
+address, title and state.
+
+- **Belongs to:** exactly one instance. An instance can have many. For an app
+  with `activityMode: none` the instance is its own single activity and has no
+  separate activity id.
+- **Lifecycle:** opened and closed by the user, an app or an agent. AuraOS
+  brings it back after a restart. Closing the last one stops the instance,
+  unless the app runs in the background.
+- **Not:** the window, tab, frame or panel that shows it. The same activity can
+  move from a window to a flight and back and stays the same activity.
+- **Avoid:** "window" when you mean the activity.
+
+### Smaller terms
+
+| Term | Meaning | Not |
+|---|---|---|
+| **Manifest** | The file in which an app describes itself | a grant |
+| **App contract** | The versioned rules between AuraOS and every app | the manifest |
+| **Sidecar** | An extra container that runs beside one instance, such as a database. Declared in the manifest's `services[]` | an app or a system service |
+| **Service** | A long-running program of AuraOS itself (`aura get svc`) | a service app, or a sidecar |
+| **System app** | An app that ships with AuraOS (installation scope `system`) | any app that uses system functions |
+| **Preview** | A separate instance that runs changed source on a copy of the app's data | an installation |
+| **Warm pool** | Instances started in advance and not given to anyone | running apps of a user |
+| **Intent** | A request such as "view this PDF" that AuraOS routes to a suitable app | an event |
+| **Content provider** | Structured data an app offers to other apps under an authority | an interface in the Interface Registry |
+| **App Host** | The web origin an app's pages are served from | a machine |
+| **Dev server** | The framework's server for editing an app | the normal way an app runs |
+
+## What you see
+
+### Shell
+
+**Plural:** shells. **Precise forms:** Web Shell, shell server.
+
+The part that shows AuraOS to a person and lets them control it. The **Web
+Shell** is the one AuraOS ships.
+
+- **Responsible for:** activities on the screen, layouts, Boards, dock, launcher,
+  dialogs.
+- **Not responsible for:** deciding rights or running apps. That is the kernel.
+- **Replaceable:** other shells are possible and need not have Boards, windows
+  or a dock.
+- **Not:** a command-line shell such as bash. The container `aura-shell` runs
+  the kernel, the server and the Web Shell; call it "the shell server".
+
+### Board
+
+**Plural:** Boards. **In the interface and in code today:** Workspace,
+`workspace`.
+
+A personal, lightweight visual grouping of activities in the shell. You switch
+Boards to see another set of activities.
+
+- **Status:** the function is available under the name Workspace. The name
+  Board is decided and the interface does not show it.
+- **Belongs to:** one user. Holds a name, a layout and its activities. An
+  activity is on one Board at a time. Flights are on none.
+- **Not:** a group of resources, a project, or a protection. Moving an activity
+  to another Board changes no owner, right, data or isolation, and switching
+  Boards stops nothing.
+- **Optional:** Boards belong to the Web Shell. Another shell can do without.
+- **For now:** in user instructions write "Board (the interface still says
+  Workspace)". In code, commands and calls use the existing names.
+- **Avoid:** virtual desktop, desktop, Space.
+
+### Smaller terms
+
+| Term | Meaning | Not |
+|---|---|---|
+| **Window** | The frame in which the Web Shell shows an activity | the activity |
+| **Flight** | A small activity shown above all Boards, which can fold into a tab at the screen edge | a Board member |
+| **Layout** | The rule that arranges windows on a Board: tiling, columns, rows, fullscreen, Free Window | a Board |
+| **View** | The shell's record of one visible tile (`AppView`) | the permission `apps.view` |
+| **Dock**, **launcher**, **status bar** | Bar of open and pinned apps; overview of all apps; bar with Boards, layout and user menu | parts of the kernel |
+| **Process Manager** | The list of what runs, and how to stop it | the dock |
+| **Overlay** | Something an app asks the shell to draw over the screen | a settings or profile overlay |
+| **Anchor** | A named place in the shell that an overlay can point at | an address |
+| **Notification** | A message to the user | an approval: it can only lead to one |
+| **aurashelld** | The app that lets agents control the shell through MCP | the shell |
+
+### Desktop and window as technical words
+
+"Desktop" and "window" are not the preferred words for AuraOS's core ideas. Not
+every shell has them. They stay where they are exact:
+
+- **window** for the visible frame, the browser's `window` object, window
+  managers, and existing names such as `aura.window.close`;
+- **desktop** for a desktop computer or its session, the desktop composition of
+  AuraOS (with the Web Shell, as opposed to a server without it), and existing
+  names such as "desktop host" in App Host addresses.
+
+## Files and data
+
+### Workspace
+
+**Plural:** workspaces.
+
+A project or working directory with files, for a person, an app or an agent.
+
+- **Examples:** a **patch workspace** (the writable copy that `aura dev patch
+  start` makes), a project directory in a development app.
+- **Not:** a Board, a Space or a security boundary. What protects a workspace is
+  the identity and the mounts of the process that opens it.
+- **Technical names that stay:** the directory `/workspace` (the AuraOS source
+  checkout), `aura mount workspace`, the pnpm workspace of the repository and
+  words of other products.
+- **Spelling:** say which one you mean: patch workspace, source checkout,
+  project workspace.
+
+### Home
+
+**Plural:** homes.
+
+The directory a process sees as `~`.
+
+| Term | Belongs to | Seen by |
+|---|---|---|
+| **Private Home** | one user | only that user's own sessions |
+| **App Home** | one installation, or one installation and user | the app |
+| **Ephemeral home** | one session | that session; deleted at its end |
+
+### Smaller terms
+
+| Term | Meaning | Not |
+|---|---|---|
+| **App storage** | Small values an app keeps through the SDK, per user or shared | files |
+| **Mount** | A directory made visible inside a running instance or session | a copy |
+| **Volume** | Storage that outlives the container using it | a home |
+| **ADI** (Aura Data Interface) | The name of the data domain, next to ARI and ASI. See below | the host's storage |
+
+<Callout type="info" title="Beta: planned (not available)">
+**ADI, decided, not built:** a contract for data resources and their lifecycle,
+independent of where the data physically lies. No ADI contract exists in this
+release.
+</Callout>
+
+## Access and secrets
+
+### Permission
+
+**Plural:** permissions. **CLI:** `perm`.
+
+A named right, such as `apps.mount`.
+
+- An app **declares** the permissions it needs. Some are effective by
+  declaration, others only after a grant.
+- **Four steps to keep apart:** defined, requested, granted, effective. A stored
+  grant can be without effect, for example after it expired.
+- **More:** [Permissions reference](/docs/reference/permissions).
+
+### Grant
+
+**Plural:** grants.
+
+The stored fact that someone may do something: who (an app, a user or an API
+key), which permission, and for what.
+
+- An **interface grant** lets one app use another app's protected interface,
+  limited to named tools.
+- A **Context key grant** gives an installation a key.
+- **Ends:** by revoking, by expiry, or with the installation.
+- **Not:** the approval that led to it.
+
+### Approval
+
+**Plural:** approvals.
+
+The owner's decision about one concrete request, made in AuraOS's own dialog and
+used once. See [Approvals](/docs/approvals).
+
+### Capability
+
+**Plural:** capabilities. **CLI:** `cap`.
+
+In the CLI and in Settings: a shared command-line tool, such as `git`, that an
+app gets only if it is granted.
+
+- **Other meanings, always with a qualifier:** **runtime capability** (what a
+  runtime can do), **Linux capability** (a kernel privilege of a process), **ASI
+  capability** and **ANDI capability** (one function of these contracts).
+- A capability of a runtime says that something is possible. It never says that
+  someone may do it.
+
+### Secrets and Context
+
+| Term | Meaning | Not |
+|---|---|---|
+| **Context** | AuraOS's store of environment values and secrets | an execution context |
+| **Context key** | One named value, such as `LOG_LEVEL` | a keyboard key |
+| **Secret** | A value that is stored encrypted and never shown in lists | every Context key |
+| **Vault** | One user's personal secrets | the System Context |
+| **Handle** | A reference to a secret in a vault. Having it is not having the value | the secret |
+| **Instance token** | What an instance proves its identity with | a right to use other apps |
+
+## Sessions
+
+"Session" alone is unclear. Use the full term.
+
+| Term | Meaning |
+|---|---|
+| **Login session** | A user is signed in, from sign-in to sign-out or expiry |
+| **Terminal session** | One command line in the System Terminal, running as its user |
+| **Jump session** | A session inside an app's real environment (`aura jump`), by default as yourself with your Private Home. It gets no credentials of the app |
+| **Root session** | A session with Linux root, after a fresh approval. Root gives no AuraOS permission |
+| **Desktop session** | What the Web Shell saves so that Boards and activities come back after a restart |
+
+**Execution context** is the general word for what a process runs with: target,
+identity, home and network. Each is chosen separately, and none implies another.
+
+## Kernel, runtimes and contracts
+
+### Kernel
+
+**Full name:** Application Kernel. **Code:** `packages/core`.
+
+The part of AuraOS that decides: identity, access, app lifecycle, resources and
+communication.
+
+- **Not:** the Linux kernel, and not ASI. ASI is one contract that the kernel
+  uses towards the host.
+- **Works without** a shell.
+
+### Runtime
+
+**Plural:** runtimes. **Values today:** `container` (default), `proot`.
+
+The mechanism that starts and isolates instances.
+
+- **Not** the manifest field `runtime` (`astro` or `raw`). That one says how the
+  app's web server is started. The manifest field that selects a runtime is
+  called `sandbox`.
+- **Sandbox:** the closed environment a runtime makes for one instance.
+
+### The interfaces between the parts
+
+Three letters name a fundamental domain, four letters a specialised interface.
+This is a naming habit, not a hierarchy.
+
+| Name | Full name | Between | Status |
+|---|---|---|---|
+| **ARI** | Aura Runtime Interface | the kernel and a runtime | Available |
+| **ANI** | Aura Network Interface | the kernel and a runtime, for the network of instances | Available as a contract of types; it changes no behaviour |
+| **ASI** | Aura System Interface | the kernel and the host's own functions | Contract only; every capability reads unavailable |
+| **ANDI** | Aura Native Desktop Interface | the Web Shell and a native desktop | Contract only; every capability reads unavailable |
+| **ADI** | Aura Data Interface | the kernel and data storage | Decided, not built |
+
+More: [ASI and ANDI](/docs/deep-dive/native-interfaces),
+[ANI](/docs/deep-dive/networking-ani), [Runtimes](/docs/runtimes).
+
+A **provider** implements such a contract. Other "providers": a content provider,
+and an app that provides an interface.
+
+### Interface Registry
+
+The directory of what apps offer each other and what they use: MCP servers,
+HTTP and WebSocket endpoints, event topics.
+
+- **Entry:** an **interface**, named `<appId>/<name>`. **Plural:** interfaces.
+- **Not:** a message bus, and not a permission. Finding an interface does not
+  allow its use.
+- **Not to be confused with** ARI, ASI and the others: those connect parts of
+  AuraOS, these connect apps.
+
+## Changing and shipping AuraOS
+
+| Term | Meaning | Not |
+|---|---|---|
+| **App patch** | An ordered, versioned change to one installed app, kept across updates | an edit of the installed source |
+| **System patch** | The same for AuraOS itself | an update |
+| **Patch series** | All patches of one target, in order | a release |
+| **Release** | One built, verified version of AuraOS | a branch |
+| **Release line** | A sequence of releases that an installation follows | a channel |
+| **Channel** | How far a source is trusted: `signed` or `main` | a line |
+| **Maturity** | `alpha`, `beta` or `stable` | a channel |
+| **Rollback** | Switching back to the previous version | undoing one patch |
+| **Normal mode**, **Developer Mode** | AuraOS runs a read-only release, or its source checkout | an app being closed or open |
+| **Closed app**, **open app** | An installed app's source is read-only, or writable | a running app |
+| **Nexus** | The app store: finds, installs, updates and publishes apps | the Interface Registry |
+
+### Profile
+
+**Plural:** profiles. Always with its first word:
+
+- **Operating profile**: a named way to run one app, declared by the app and
+  chosen at setup.
+- **Deployment profile**: how AuraOS itself is installed and composed.
+
+**Setup** is the process that turns the owner's choices for an app into its
+configuration.
+
+### Connected systems
+
+<Callout type="info" title="Beta: planned (not available)">
+**Connected systems** (also **federation**) means that separate AuraOS systems
+work together. In this release a system works alone.
+</Callout>
+
+## Words with several meanings
+
+Use the qualified form on the right.
+
+| Word | Meanings in use | Write |
+|---|---|---|
+| **scope** | where an app is installed; whose App Home; where a grant applies; which user an instance serves | installation scope, environment scope, grant scope, instance scope |
+| **session** | login, terminal, jump, root, desktop | the full term |
+| **owner** | the owner's account; the user an instance runs for; the instance or sidecar something belongs to | owner; "runs for"; "belongs to" |
+| **namespace** | the technical word for Space; a part of the key-value store; a Linux kernel feature; a prefix in names | Space; storage area; Linux namespace; prefix |
+| **system** | one AuraOS; the installation scope; AuraOS itself as a principal | AuraOS system; `system` scope; system principal |
+| **shell** | Web Shell; the container; a command line | Web Shell; shell server; command line |
+| **host** | the machine; an App Host | host machine; App Host |
+| **installation** | one copy of an app; one AuraOS | installation; AuraOS system |
+| **service** | a program of AuraOS; an app without activities; the manifest's sidecar list | service; service app; sidecar |
+| **overlay** | drawn over the screen; the owner's changes to a manifest; a profile's changes | overlay; manifest edits; profile |
+| **provider** | of a contract; of content; of an interface | contract provider; content provider; providing app |
+
+## Using and changing this language
+
+- **One word for one thing.** Use the terms here in new interface texts,
+  documentation, commands and code. Do not introduce a second word.
+- **Existing technical names stay valid.** A command, field, event or path keeps
+  its name even if this page prefers another word. A definition here renames
+  nothing.
+- **Changes happen here.** A definition is changed only on this page, together
+  with the pages that contradict it. The maintainers decide about names.
+- **A new term** needs a definition in one or two sentences, what it is not, its
+  plural, and a check that no existing term already covers it. A new acronym
+  needs a decision of its own.
+- **Avoid in new interface texts:** virtual desktop, window (when you mean the
+  activity), Workspace (when you mean a Board), namespace, scope without a
+  qualifier, session without a qualifier.

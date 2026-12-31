@@ -29,7 +29,7 @@ AuraOS is an open, composable system platform for humans, applications and AI ag
 |---|---|
 | **App** | A directory with an `app.manifest.json`. Its id is reverse-domain, e.g. `com.example.notes`. Each app is an Astro web app plus lifecycle endpoints. |
 | **Instance** | A running copy of an app. `instanceMode` is `single` or `multi`. |
-| **Activity** | A window that shows an instance. |
+| **Activity** | One screen of an app that you work in. The desktop shows it in a window. |
 | **Sidecar** | An extra container next to an instance, such as a database, an agent or a foreign image. Sidecars are declared in the manifest's `services[]`. |
 | **Scope** | Where an app is installed. `system` holds the built-in apps and can't be changed. `global` is `/data/scopes/global`. `user` is `/data/scopes/users/default`. Your apps go in `user`, and a `user` app with the same id shadows the `global` one. |
 | **Capability (cap)** | A shared CLI tool (`git`, `claude`, `ripgrep` …) from the capability registry. Apps only see the caps they were granted, at `/aura/my-tools`. |

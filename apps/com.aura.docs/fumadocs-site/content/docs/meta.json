@@ -56,6 +56,7 @@
     "cli-reference",
     "---Architecture---",
     "core-concepts",
+    "domain-language",
     "deep-dive",
     "---Releases---",
     "alpha"
