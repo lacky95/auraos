@@ -75,7 +75,7 @@ export interface CatalogOptions {
    */
   executionSealMigration?: (input: { appIds: string[]; registry: AppHostServices['registry']; audit: Pick<AuthServices, 'audit'>['audit']; dryRun?: boolean }) => Promise<ExecutionMigrationRow[]>;
   /** The grants and audit of the grant installation migration (S1). */
-  auth: () => Pick<AuthServices, 'grants' | 'audit'>;
+  auth: () => Pick<AuthServices, 'grants' | 'audit' | 'users'>;
   /** After the App Host migration: the lifecycle's adopted-instance slots (AppManager `settleAdoptedSlots`). */
   settleAdoptedSlots: () => Promise<void>;
   /** An install/update replaced the app's directory: re-bind every mount of it (MountManager `rebindTarget`). */

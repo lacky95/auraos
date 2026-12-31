@@ -1026,7 +1026,7 @@ export function composeAppManager(opts: AppManagerOptions, make: (modules: AppMa
  */
 export function contextMigrationStep(deps: {
   dataDir: string;
-  auth: () => Pick<AuthServices, 'grants' | 'audit'>;
+  auth: () => Pick<AuthServices, 'grants' | 'audit' | 'users'>;
   contractScan: AppManagerOptions['contractScan'] | null;
   apps: () => Pick<AppRegistry, 'getAll' | 'getById' | 'getScopeId'>;
   installationIdOf: (appId: string) => Promise<string | null>;
