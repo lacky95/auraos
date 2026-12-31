@@ -30,9 +30,15 @@ try {
        elements don't carry Astro's scoped data-astro-cid attribute. Scoped
        styles would stop matching them. -->
   <style is:global>
-    .ctx-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--aura-color-border, #333); margin-bottom: 16px; }
+    /* Dim text lifted towards the text colour, as in the shell's dialogs
+       (packages/shell/src/styles/global.css): labels 60%, hints 40%. */
+    :root {
+      --ctx-label: color-mix(in srgb, var(--aura-color-text) 60%, var(--aura-color-text-dim));
+      --ctx-hint: color-mix(in srgb, var(--aura-color-text) 40%, var(--aura-color-text-dim));
+    }
+    .ctx-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--aura-color-border); margin-bottom: 16px; }
     .ctx-tab {
-      background: none; border: none; border-bottom: 2px solid transparent; color: var(--aura-color-text-dim);
+      background: none; border: none; border-bottom: 2px solid transparent; color: var(--ctx-label);
       font-size: 0.68rem; letter-spacing: 0.1em; padding: 8px 14px; cursor: pointer; text-transform: uppercase;
     }
     .ctx-tab.active { color: var(--aura-color-primary); border-bottom-color: var(--aura-color-primary); }
@@ -41,38 +47,39 @@ try {
     .ctx-table { width: 100%; border-collapse: collapse; margin-bottom: 18px; }
     .ctx-table th, .ctx-table td {
       text-align: left; padding: 8px 10px; font-size: 0.72rem; letter-spacing: 0.04em;
-      border-bottom: 1px solid var(--aura-color-border, #333); vertical-align: middle;
+      border-bottom: 1px solid var(--aura-color-border); vertical-align: middle;
     }
-    .ctx-table th { color: var(--aura-color-text-dim); font-weight: 600; }
+    .ctx-table th { color: var(--ctx-label); font-weight: 600; }
     .ctx-key { font-family: monospace; }
     .ctx-val { font-family: monospace; word-break: break-all; }
-    .ctx-val.secret { color: var(--aura-color-text-dim); letter-spacing: 0.2em; }
+    .ctx-val.secret { color: var(--ctx-label); letter-spacing: 0.2em; }
     .ctx-badge {
       display: inline-block; font-size: 0.56rem; letter-spacing: 0.1em; padding: 2px 6px;
-      border: 1px solid var(--aura-color-border, #444); border-radius: 2px;
+      border: 1px solid var(--aura-color-border); border-radius: 2px;
     }
-    .ctx-badge.secret   { color: var(--aura-color-danger, #e55); }
+    .ctx-badge.secret   { color: var(--aura-color-danger); }
     .ctx-badge.variable { color: var(--aura-color-success); }
     .ctx-badge.rw       { color: var(--aura-color-success); }
-    .ctx-badge.ro       { color: var(--aura-color-text-dim); }
-    .ctx-inject { color: var(--aura-color-text-dim); font-size: 0.6rem; letter-spacing: 0.08em; }
+    .ctx-badge.ro       { color: var(--ctx-label); }
+    .ctx-inject { color: var(--ctx-label); font-size: 0.6rem; letter-spacing: 0.08em; }
     .ctx-checks { display: flex; gap: 12px; align-items: center; }
     .ctx-checks label { display: inline-flex; align-items: center; gap: 4px; margin: 0; cursor: pointer; }
     .ctx-checks input { width: auto; }
-    .ctx-empty { color: var(--aura-color-text-dim); font-size: 0.72rem; padding: 10px; }
+    .ctx-empty { color: var(--ctx-hint); font-size: 0.72rem; padding: 10px; }
     /* One styled class for BOTH delete buttons. Which table a button belongs to
        is expressed by its data-* hook (data-key / data-vol), never by a second
        class — a JS-only class silently has no rule and falls back to the UA's
        default button chrome. Style by class, select by data attribute. */
     .ctx-del {
-      background: none; border: 1px solid var(--aura-color-border, #444);
-      color: var(--aura-color-danger, #e55); cursor: pointer; font-size: 0.62rem;
+      background: none; border: 1px solid var(--aura-color-text-dim);
+      color: var(--aura-color-danger); cursor: pointer; font-size: 0.62rem;
       padding: 3px 8px; letter-spacing: 0.08em;
     }
     /* A row whose write is still in flight (data-pending set by markPending).
-       Attribute selector on purpose: the flag is JS state, not a style class. */
-    .ctx-table tr[data-pending] { opacity: 0.55; }
-    .ctx-del:disabled { cursor: default; opacity: 0.6; }
+       Attribute selector on purpose: the flag is JS state, not a style class.
+       Muted by colour, not opacity: opacity took the text below 4.5:1. */
+    .ctx-table tr[data-pending] td, .ctx-table tr[data-pending] .ctx-badge { color: var(--ctx-hint); }
+    .ctx-del:disabled { cursor: default; color: var(--ctx-hint); }
     /* Inline confirm: DELETE swaps itself for SURE? YES / NO inside the same
        cell, so the answer is given where the question was asked and the row
        under discussion stays visible. The cell keeps the row's data hook
@@ -80,7 +87,7 @@ try {
     .ctx-actions { white-space: nowrap; }
     .ctx-confirm { display: inline-flex; gap: 6px; align-items: center; }
     .ctx-confirm-q {
-      color: var(--aura-color-text-dim); font-size: 0.6rem; letter-spacing: 0.08em;
+      color: var(--ctx-label); font-size: 0.6rem; letter-spacing: 0.08em;
     }
     .ctx-confirm-yes, .ctx-confirm-no {
       cursor: pointer; font-size: 0.62rem; padding: 3px 8px; letter-spacing: 0.08em;
@@ -91,27 +98,31 @@ try {
       background: var(--aura-color-danger); color: var(--aura-color-bg); border: none;
     }
     .ctx-confirm-no {
-      background: none; border: 1px solid var(--aura-color-border); color: var(--aura-color-text);
+      background: none; border: 1px solid var(--aura-color-text-dim); color: var(--aura-color-text);
     }
-    .ctx-form button:disabled { cursor: progress; opacity: 0.6; }
+    .ctx-form button:disabled {
+      cursor: progress; background: none; color: var(--ctx-hint);
+      box-shadow: inset 0 0 0 1px var(--aura-color-text-dim);
+    }
     .ctx-form { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
-    .ctx-form label { display: block; font-size: 0.62rem; color: var(--aura-color-text-dim); margin-bottom: 4px; }
+    .ctx-form label { display: block; font-size: 0.62rem; color: var(--ctx-label); margin-bottom: 4px; }
     /* Theme tokens only, no literal fallbacks: every one of these is defined by
        /api/os/theme.css, and a literal is what hid the bug this page had — a
        misspelt token (--aura-color-bg-elev, which never existed) silently used
        its dark fallback and stayed black under light themes. */
     .ctx-form input, .ctx-form select {
       background: var(--aura-color-surface); color: var(--aura-color-text);
-      border: 1px solid var(--aura-color-border); padding: 6px 8px; font-size: 0.72rem;
+      border: 1px solid var(--aura-color-text-dim); padding: 6px 8px; font-size: 0.72rem;
       font-family: monospace;
     }
+    .ctx-form input::placeholder { color: var(--ctx-hint); opacity: 1; }
     /* Filled with the theme's primary; the label takes the page background so
        it stays legible whether primary is dark (light mode) or bright (dark). */
     .ctx-form button {
       background: var(--aura-color-primary); color: var(--aura-color-bg); border: none;
       padding: 7px 14px; font-size: 0.7rem; letter-spacing: 0.08em; cursor: pointer;
     }
-    .ctx-hint { color: var(--aura-color-text-dim); font-size: 0.62rem; margin-top: 6px; }
+    .ctx-hint { color: var(--ctx-hint); font-size: 0.62rem; margin-top: 6px; }
     .ctx-dialog-backdrop {
       position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6);
       display: none; align-items: center; justify-content: center; z-index: 50;
@@ -125,7 +136,7 @@ try {
     .ctx-dialog-actions { display: flex; gap: 10px; justify-content: flex-end; }
     .ctx-dialog-actions button { padding: 6px 14px; font-size: 0.68rem; letter-spacing: 0.08em; cursor: pointer; }
     #ctx-dialog-cancel {
-      background: none; border: 1px solid var(--aura-color-border); color: var(--aura-color-text);
+      background: none; border: 1px solid var(--aura-color-text-dim); color: var(--aura-color-text);
     }
     #ctx-dialog-ok { background: var(--aura-color-primary); color: var(--aura-color-bg); border: none; }
   </style>
