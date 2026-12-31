@@ -421,18 +421,22 @@ footer.settings-foot {
   justify-content: center;
   flex: 0 0 auto;
   width: 14px; height: 14px;
-  border: 1px solid var(--aura-color-border, #333);
+  /* Not --aura-color-border: an empty box is only its outline, and that token
+   * is about 1.5:1 on the page background. */
+  border: 1px solid var(--aura-color-text-dim);
   background: transparent;
-  color: var(--aura-color-text-dim, #557755);
+  font-size: 10px; /* Icon draws at 1em */
   transition: border-color 120ms, color 120ms, box-shadow 120ms;
 }
-.aura-check-box > svg { width: 10px; height: 10px; display: none; }
+/* visibility, not display: Icon.astro sets display inline, which beats any
+ * rule here and left the check visible in both states. */
+.aura-check-box > svg { visibility: hidden; }
 .aura-check > input[type="checkbox"]:checked ~ .aura-check-box {
   border-color: var(--aura-color-primary);
   color: var(--aura-color-primary);
   box-shadow: var(--aura-glow-primary);
 }
-.aura-check > input[type="checkbox"]:checked ~ .aura-check-box > svg { display: block; }
+.aura-check > input[type="checkbox"]:checked ~ .aura-check-box > svg { visibility: visible; }
 .aura-check > input[type="checkbox"]:focus-visible ~ .aura-check-box {
   outline: 1px dashed var(--aura-color-primary);
   outline-offset: 2px;
