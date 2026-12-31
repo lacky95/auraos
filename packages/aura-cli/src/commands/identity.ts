@@ -151,21 +151,20 @@ export function registerIdentity(program: Command): void {
   const system = program.command('system').description('This Aura\'s identity: its readable name, and host commands.');
   registerSystemPatch(system);
   type SystemName = { name: string | null; systemId: string };
-  const shown = (r: SystemName) => console.log(`${r.name ?? '(no name)'}\n${color.dim(r.systemId)}`);
+  // `--json` belongs to `aura system name`; its subcommands read it from there.
+  const shown = (r: SystemName, cmd: Command) => console.log(cmd.optsWithGlobals()['json'] ? JSON.stringify(r) : `${r.name ?? '(no name)'}\n${color.dim(r.systemId)}`);
+  const NAME_ROUTE = '/api/os/system-name';
   const name = system
     .command('name')
     .description('The readable name of this Aura and its permanent systemId. The name is a label (two systems may share one); the systemId identifies the system.')
     .option('--json', 'print JSON')
-    .action(async (opts: { json?: boolean }) => {
-      const r = await api.get<SystemName>('/api/os/system-name');
-      if (opts.json) console.log(JSON.stringify(r)); else shown(r);
-    });
+    .action(async (_opts: unknown, cmd: Command) => shown(await api.get<SystemName>(NAME_ROUTE), cmd));
   name.command('new').description('Pick a new random name.')
-    .action(async () => shown(await api.post<SystemName>('/api/os/system-name')));
+    .action(async (_opts: unknown, cmd: Command) => shown(await api.post<SystemName>(NAME_ROUTE), cmd));
   name.command('set <name>').description('Set a name: one adjective and one noun from the Aura word lists, like lunar-rover.')
-    .action(async (value: string) => shown(await api.put<SystemName>('/api/os/system-name', { name: value.trim().toLowerCase() })));
+    .action(async (value: string, _opts: unknown, cmd: Command) => shown(await api.put<SystemName>(NAME_ROUTE, { name: value.trim().toLowerCase() }), cmd));
   name.command('release').description('Give the name up: this Aura has none until you pick or set one.')
-    .action(async () => shown(await api.del<SystemName>('/api/os/system-name')));
+    .action(async (_opts: unknown, cmd: Command) => shown(await api.del<SystemName>(NAME_ROUTE), cmd));
   system
     .command('reidentify')
     .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped. Refused while the owner\'s user-id migration is armed or not finalized: run `aura admin user-id finalize` or `rollback` first.')

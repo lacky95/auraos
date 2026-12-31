@@ -297,8 +297,7 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
       console.warn(`[boot] system identity unavailable: ${(err as Error).message}`);
     }
     // D164: the readable name beside it, picked on the first boot. A label only: it never blocks a boot either.
-    try { console.log(`[boot] system name ${systemName(dataDir) ?? '(none)'}`); }
-    catch (err) { console.warn(`[boot] system name unavailable: ${(err as Error).message}`); }
+    console.log(`[boot] system name ${systemName(dataDir) ?? '(none)'}`);
     save(state);
     try { state.opts.early?.(dataDir); }
     catch (err) { console.warn(`[boot] early step failed: ${(err as Error).message}`); }
@@ -677,9 +676,10 @@ export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DI
   const tickets = removeSetupTickets(dataDir);
   const { previous, current } = reidentifySystem(dataDir);
   rotated.push('system.json', 'system.key');
-  // D164: a copy is another system: it gets a readable name of its own.
-  pickSystemName(dataDir);
-  rotated.push('system-name.json');
+  // D164: a copy is another system: it gets a readable name of its own. The identity is already
+  // replaced here, so a name that cannot be saved is a note, never a failed reidentify.
+  try { pickSystemName(dataDir); rotated.push('system-name.json'); }
+  catch (err) { notes.push(`the readable system name could not be replaced (${(err as Error).message}): run \`aura system name new\` once AuraOS runs`); }
   return {
     systemId: { previous, current: current.systemId },
     identityKeyBefore, rotated, remac, context,

@@ -63,3 +63,10 @@ test('a broken file reads as no name and is not replaced by reading', () => {
 test('a new name is never the one it replaces', () => {
   for (let i = 0; i < 200; i++) assert.notEqual(randomSystemName('lunar-rover'), 'lunar-rover');
 });
+
+test('a first name that cannot be saved is no name, not an error', () => {
+  const dir = fresh();
+  writeFileSync(join(dir, 'aura'), 'a file where the state directory should be');
+  assert.equal(systemName(dir), null);
+  assert.throws(() => pickSystemName(dir));
+});

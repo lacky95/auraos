@@ -46,3 +46,11 @@ test('a change by an agent in the Terminal is not recorded as the owner', async 
   assert.equal(audits[0]!.by.kind, 'system');
   assert.equal(audits[0]!.detail!['through'], 'com.aura.terminal');
 });
+
+test('HEAD and any other method only read: no new name, no audit entry', async () => {
+  const { d, audits } = deps(owner);
+  assert.equal((await systemNameRequest(req('HEAD'), d)).status, 200);
+  assert.equal((await systemNameRequest(req('PATCH', '{}'), d)).status, 405);
+  assert.equal(d.get(), 'lunar-rover');
+  assert.equal(audits.length, 0);
+});

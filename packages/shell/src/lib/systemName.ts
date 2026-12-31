@@ -26,7 +26,9 @@ const reply = (body: unknown, status = 200): Response => new Response(JSON.strin
 });
 
 export async function systemNameRequest(request: Request, deps: SystemNameDeps): Promise<Response> {
-  if (request.method === 'GET') return reply({ name: deps.get(), systemId: deps.systemId() });
+  // Astro answers HEAD with the GET handler: only an explicit POST, PUT or DELETE changes anything.
+  if (request.method === 'GET' || request.method === 'HEAD') return reply({ name: deps.get(), systemId: deps.systemId() });
+  if (!['POST', 'PUT', 'DELETE'].includes(request.method)) return reply({ error: 'method-not-allowed' }, 405);
   const { principal: p } = await deps.resolve(request);
   const previous = deps.get();
   if (request.method === 'PUT') {

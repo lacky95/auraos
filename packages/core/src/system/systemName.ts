@@ -43,9 +43,12 @@ function write(dataDir: string, name: string | null): void {
   renameSync(tmp, file);
 }
 
-/** This system's readable name, picked on first use; null when it was released or its file is broken. */
+/** This system's readable name, picked on first use; null when it was released, its file is broken, or a first pick cannot be saved. */
 export function systemName(dataDir: string = defaultDataDir()): string | null {
-  if (!existsSync(systemNameFile(dataDir))) return pickSystemName(dataDir);
+  if (!existsSync(systemNameFile(dataDir))) {
+    // A full or read-only disk: no name yet, never a failed boot or request.
+    try { return pickSystemName(dataDir); } catch { return null; }
+  }
   try {
     const o = JSON.parse(readFileSync(systemNameFile(dataDir), 'utf-8')) as { v?: unknown; name?: unknown };
     return o.v === 1 && isSystemName(o.name) ? o.name : null;
