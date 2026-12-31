@@ -88,7 +88,7 @@ test('missing or invalid AuraOS credentials: anonymous without one, 401 with a b
 
 test('duplicate or conflicting AuraOS credentials are refused, never guessed', async () => {
   // Both slots naming an AuraOS credential, the same one included.
-  for (const other of [`Bearer ${TOKEN}`, 'Bearer aura_k1_x', 'bearer aura-sess1.a.b', 'Bearer aura-admin1.a.b', `Token ${TOKEN}`, `Basic x, Bearer ${TOKEN}`]) {
+  for (const other of [`Bearer ${TOKEN}`, 'Bearer aura_k1_x', 'bearer aura-sess1.a.b', 'Bearer aura-admin1.a.b', `Token ${TOKEN}`, `Basic x, Bearer ${TOKEN}`, `Token token=${TOKEN}`, `Bearer "${TOKEN}"`]) {
     const r = await resolvePrincipal(req({ [AURA_AUTHORIZATION_HEADER]: `Bearer ${TOKEN}`, authorization: other }), { ...deps, mgr: resolverMgr as never, login: null });
     assert.equal(r.rejected?.reason, 'credential-ambiguous', other);
     assert.equal(r.principal.kind, 'anonymous', other);
@@ -159,9 +159,9 @@ test('the stripper: a legacy Authorization never reaches an app from a caller su
   }
 });
 
-test('the stripper: an AuraOS credential never reaches an app, in any slot or scheme', () => {
+test('the stripper: a readable AuraOS credential in either header never reaches an app, in any scheme', () => {
   for (const surface of [...CALLER_SURFACES, ...APP_HOST_SURFACES]) {
-    for (const value of [`Bearer ${TOKEN}`, `Token ${TOKEN}`, `${TOKEN}`, 'Bearer aura_k1_x', 'Basic a, Bearer aura-sess1.x', 'bearer AURA-ADMIN1.x']) {
+    for (const value of [`Bearer ${TOKEN}`, `Token ${TOKEN}`, `${TOKEN}`, `Token token=${TOKEN}`, `Bearer "${TOKEN}"`, 'Bearer aura_k1_x', 'Basic a, Bearer aura-sess1.x', 'bearer AURA-ADMIN1.x']) {
       for (const form of cleaned({ 'X-Aura-Authorization': `Bearer ${TOKEN}`, Authorization: value }, surface)) {
         assert.equal(form['authorization'], undefined, `${surface} ${value}`);
         assert.ok(!JSON.stringify(form).includes(TOKEN), `${surface} ${value}: the token is gone`);

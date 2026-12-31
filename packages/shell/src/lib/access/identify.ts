@@ -232,8 +232,8 @@ const unverified = (): ResolvedPrincipal => seen(ANONYMOUS, 'unverified');
  */
 export const AURA_AUTHORIZATION_HEADER = 'x-aura-authorization';
 
-/** An AuraOS credential anywhere in a header value, in any scheme (server/shell-credentials.mjs strips the same). */
-const AURA_CREDENTIAL = /(?:^|[\s,])(?:aura1\.|aura_k1_|aura-sess1\.|aura-admin1\.)/i;
+/** An AuraOS credential readable in a header value, in any scheme; not one encoded in it, such as Basic (server/shell-credentials.mjs strips the same). */
+const AURA_CREDENTIAL = /(?:^|[\s,="'])(?:aura1\.|aura_k1_|aura-sess1\.|aura-admin1\.)/i;
 const bearerOf = (header: string): string => /^Bearer\s+(\S+)\s*$/i.exec(header)?.[1] ?? '';
 
 /**

@@ -16,7 +16,8 @@
  *   - instance tokens (`aura1.`) and API keys (`aura_k1_`): the shell has
  *     already judged the caller by them, and an app holding one could act as
  *     that caller (the System Terminal's is an owner agent's). D89 / B2.
- *     In any scheme, not only `Bearer`: an AuraOS credential never reaches an app.
+ *     In any scheme, not only `Bearer`, but only readable ones in `Authorization`:
+ *     one encoded in it (Basic) or put in another header is not recognised.
  *   - `X-Aura-Authorization`, the caller's AuraOS credential in its canonical
  *     header (lib/access/identify.ts AURA_AUTHORIZATION_HEADER)
  *   - the identity headers the shell owns (`X-Aura-App-Id`, `-Instance-Id`,
@@ -45,9 +46,9 @@ const SHELL_ONLY_HEADERS = new Set([
 ]);
 /** The surfaces whose `Authorization` the shell reads as the caller's credential (lib/access/identify.ts `bearerToken`). */
 const CALLER_AUTH_SURFACES = new Set(['proxy-http', 'data', 'ws-proxy']);
-const SHELL_BEARER = /(?:^|[\s,])aura-(sess1|admin1)\./i;
-const INSTANCE_BEARER = /(?:^|[\s,])aura1\./i;
-const API_KEY_BEARER = /(?:^|[\s,])aura_k1_/i;
+const SHELL_BEARER = /(?:^|[\s,="'])aura-(sess1|admin1)\./i;
+const INSTANCE_BEARER = /(?:^|[\s,="'])aura1\./i;
+const API_KEY_BEARER = /(?:^|[\s,="'])aura_k1_/i;
 
 /** The Cookie value without the cookies in `names`; null when nothing is left. */
 export function stripCookies(value, names) {

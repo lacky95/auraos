@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { read, REPO } from './source-scan.mjs';
 import { stripLabels } from './public-hygiene.mjs';
+import { CLI_NOTES } from './reference-data.mjs';
 
 export const CLI_TREE = fileURLToPath(new URL('./cli-tree.json', import.meta.url));
 export const cliTree = () => JSON.parse(readFileSync(CLI_TREE, 'utf8'));
@@ -135,6 +136,7 @@ export function cliPage() {
     for (const s of subs) {
       if (s.hidden) continue;
       L.push(`#### ${code(usage(s))}`, '', mdx(s.description));
+      if (CLI_NOTES[s.path]) L.push('', CLI_NOTES[s.path]);
       if (s.aliases.length) L.push('', `Also: ${s.aliases.map((a) => code(`${s.path.split(' ').slice(0, -1).join(' ')} ${a}`)).join(', ')}.`);
       L.push(...optionLines(s.options), '');
     }

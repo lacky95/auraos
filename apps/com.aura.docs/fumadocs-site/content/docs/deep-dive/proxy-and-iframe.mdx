@@ -84,8 +84,10 @@ In order:
 and WebSocket upgrades).** The caller names its AuraOS credential in
 `X-Aura-Authorization` (canonical) or, legacy, in `Authorization` alone. The app
 never receives either: `X-Aura-Authorization` is always removed, a legacy
-`Authorization` too, and an AuraOS token is removed from any header slot in any
-scheme. Only beside `X-Aura-Authorization` is `Authorization` the app's own
+`Authorization` too. An AuraOS token readable in `Authorization` is refused or
+removed in any scheme; one encoded inside another value (`Basic`) isn't
+recognised. Other headers, such as `X-Api-Key`, are the app's own and pass
+unchanged: never put an AuraOS token there. Only beside `X-Aura-Authorization` is `Authorization` the app's own
 credential, forwarded unchanged. Both slots naming an AuraOS credential is *401*;
 either header sent twice is *400* at the shell's edge. The identity headers
 (`X-Aura-App-Id`, `-Instance-Id`, `-Activity-Id`, `-Source-App-Id`,

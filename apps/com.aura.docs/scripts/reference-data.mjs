@@ -136,6 +136,11 @@ export const OTHER_CODES = [
   { code: 'cli-error', source: 'packages/aura-cli/src/lib/client.ts', status: null, why: 'CLI: a failure that is not an AuraOS answer (the shell is not reachable, a local error); `message` says what.', fix: 'Read `message`; `aura status` checks the shell.', who: 'developer' },
 ];
 
+/** More about a command than its one-line help says: command path (without `aura`) → a paragraph under it in reference/cli.mdx. */
+export const CLI_NOTES = {
+  'admin apps privileges': 'It warns about each running instance that doesn\'t run as it should now. An app that runs with your Private Home, by a `home.private` grant that still counts, is expected to run as you; every other `app` installation as its app identity. If that can\'t be determined (a revoked grant, a setup that isn\'t ready), the instance is listed too. It advises a restart only where that would help, and otherwise says what is missing. An instance that is still being created, or whose start failed before it got a uid, is shown as not judged, with its state. With `-o json`, `mismatched` and `notJudged` list the instances, and each entry of `instances` has its `state`, `expectedUid` (null when no uid is right) and `expectedReason`; a mismatched one also has `restartHelps` and, where known, `missing`.',
+};
+
 /** Every CLI exit code (aura-cli: lib/client.ts `EXIT`, lib/invocation.ts, lib/approval.ts, commands/app-setup.ts). */
 export const EXIT_TEXT = {
   'EXIT.error': 'Any other failure (also commander\'s own argument errors).',
