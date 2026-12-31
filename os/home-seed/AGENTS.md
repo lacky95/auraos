@@ -50,7 +50,7 @@ The grammar is kubectl-style: `aura <verb> <resource> [name]`. Short resource na
 **Create an app.** Run `aura dev new` to start the wizard. To script it instead:
 `aura dev new com.example.hello --name Hello --shape activity --sandbox container --tools git,claude --non-interactive`
 
-- **Shapes:** `activity` (a window), `activity-bg` (a window that keeps running), `service` (headless).
+- **Shapes:** `activity` (has a screen), `activity-bg` (keeps running after its last activity closes), `service` (headless).
 - **Runtime:** omit `--sandbox` to follow the default runtime (`container`; `aura runtime ls`), or name one (`container`, `proot`).
 - **Scope:** `user` (default) or `global`.
 - **Every new app gets its own `AGENTS.md`** (and a one-line `CLAUDE.md` that loads it). Read it before changing that app.

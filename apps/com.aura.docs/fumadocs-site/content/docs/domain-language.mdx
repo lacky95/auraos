@@ -11,7 +11,8 @@ another page uses a word differently, this page wins.
 
 New to AuraOS? Read [Concepts](/docs/concepts) first. How the mechanisms work
 is in [Core concepts](/docs/core-concepts). This page only says what the words
-mean.
+mean. The sections follow the layers: system and people, grouping, apps, shell,
+files, access, sessions, kernel and contracts, releases.
 
 ## The main terms on one screen
 
@@ -30,8 +31,8 @@ owns nothing and protects nothing. A Workspace holds files and has nothing to
 do with either.
 
 <Callout type="info" title="Beta: planned (not available)">
-A **Space** groups apps and their resources inside one system. In the picture
-it stands between System and Installation. See [Space](#space).
+A **Space** will group apps and their resources inside one system. How it
+relates to the other terms is still under discussion. See [Space](#space).
 </Callout>
 
 ### The pairs people mix up
@@ -39,13 +40,13 @@ it stands between System and Installation. See [Space](#space).
 | Do not confuse | The difference |
 |---|---|
 | **Board** and **Workspace** | A Board arranges activities on the screen. A Workspace is a directory with files. The interface still says "Workspace" where this page says Board. |
-| **Board** and **Space** | A Board is one person's view. A Space is a group of installed apps. |
+| **Board** and **Space** | A Board is one person's view. A Space (decided, not built) is a landscape of apps and their resources. |
 | **Activity** and **window** | The activity is the app's screen and its state. The window is only the frame that shows it. |
 | **Instance** and **activity** | The instance is the running server process. One instance can have several activities, or none. |
 | **App** and **installation** | The app is the software. The installation is one copy of it on one system, with its own identity and rights. |
-| **Permission**, **grant** and **approval** | A permission names what may be allowed. A grant allows it to someone. An approval is the owner's one decision about one request. |
+| **Permission**, **grant** and **approval** | A permission names what may be allowed. A grant allows it to someone. An approval is one decision about one request. |
 | **Capability** and **permission** | In the CLI and Settings a capability is a shared command-line tool. A permission is a named right. |
-| **Runtime** and **sandbox** | The runtime is the mechanism. The sandbox is the closed environment it creates for one instance. |
+| **Runtime** and **sandbox** | The runtime is the mechanism. The sandbox is the environment it creates for one instance. |
 | **Kernel** and **shell** | The kernel decides and keeps state. The Web Shell shows it. Both are in the container called `aura-shell`. |
 
 ### Status words
@@ -85,7 +86,9 @@ A person's account on one system.
   preferences.
 - **Not:** a Linux user. AuraOS assigns a Linux identity to each user, but the
   user id is what counts.
-- **Roles:** exactly one **owner**, who decides approvals, and **members**.
+- **Roles:** exactly one **owner**, who decides approvals. **Members** are
+  further users; support for them is a beta topic and not provided in this
+  release.
 
 ### Principal
 
@@ -105,7 +108,7 @@ key, the host operator, the system itself, or nobody (anonymous).
 | Term | Meaning | Not |
 |---|---|---|
 | **Owner** | The account that set the system up and decides approvals | the user an instance runs for, or the owner of a file |
-| **Member** | Any other user | an administrator |
+| **Member** | Any other user (a beta topic, not provided in this release) | an administrator |
 | **Host operator** | Whoever controls the host machine; stands above the owner | a user account |
 | **Linux identity** | The uid and gid a process runs with | an AuraOS right: root gives no AuraOS permission |
 
@@ -226,7 +229,7 @@ address, title and state.
 
 ### Shell
 
-**Plural:** shells. **Precise forms:** Web Shell, shell server.
+**Plural:** shells. **Precise form:** Web Shell.
 
 The part that shows AuraOS to a person and lets them control it. The **Web
 Shell** is the one AuraOS ships.
@@ -237,7 +240,8 @@ Shell** is the one AuraOS ships.
 - **Replaceable:** other shells are possible and need not have Boards, windows
   or a dock.
 - **Not:** a command-line shell such as bash. The container `aura-shell` runs
-  the kernel, the server and the Web Shell; call it "the shell server".
+  the kernel, the server and the Web Shell; call it "the
+  master container".
 
 ### Board
 
@@ -361,8 +365,9 @@ key), which permission, and for what.
 
 **Plural:** approvals.
 
-The owner's decision about one concrete request, made in AuraOS's own dialog and
-used once. See [Approvals](/docs/approvals).
+The decision of the owner, or of the host operator, about one concrete request.
+It is made in AuraOS's own dialog or with `aura approve` on the host, and used
+once. See [Approvals](/docs/approvals).
 
 ### Capability
 
@@ -425,7 +430,14 @@ The mechanism that starts and isolates instances.
 - **Not** the manifest field `runtime` (`astro` or `raw`). That one says how the
   app's web server is started. The manifest field that selects a runtime is
   called `sandbox`.
-- **Sandbox:** the closed environment a runtime makes for one instance.
+- **Sandbox:** the environment a runtime makes for one instance. How strongly it
+  isolates depends on the runtime.
+
+### Smaller terms
+
+| Term | Meaning | Not |
+|---|---|---|
+| **Master container**, **master** | The container `aura-shell`, in which the kernel, the server and the Web Shell run. Target of `aura jump master` | the host machine, or the Web Shell |
 
 ### The interfaces between the parts
 
@@ -462,10 +474,10 @@ HTTP and WebSocket endpoints, event topics.
 | Term | Meaning | Not |
 |---|---|---|
 | **App patch** | An ordered, versioned change to one installed app, kept across updates | an edit of the installed source |
-| **System patch** | The same for AuraOS itself | an update |
+| **System patch** | The same for AuraOS itself, applied on top of a release | an update |
 | **Patch series** | All patches of one target, in order | a release |
 | **Release** | One built, verified version of AuraOS | a branch |
-| **Release line** | A sequence of releases that an installation follows | a channel |
+| **Release line** | A sequence of releases that an AuraOS system follows | a channel |
 | **Channel** | How far a source is trusted: `signed` or `main` | a line |
 | **Maturity** | `alpha`, `beta` or `stable` | a channel |
 | **Rollback** | Switching back to the previous version | undoing one patch |
@@ -502,7 +514,7 @@ Use the qualified form on the right.
 | **owner** | the owner's account; the user an instance runs for; the instance or sidecar something belongs to | owner; "runs for"; "belongs to" |
 | **namespace** | the technical word for Space; a part of the key-value store; a Linux kernel feature; a prefix in names | Space; storage area; Linux namespace; prefix |
 | **system** | one AuraOS; the installation scope; AuraOS itself as a principal | AuraOS system; `system` scope; system principal |
-| **shell** | Web Shell; the container; a command line | Web Shell; shell server; command line |
+| **shell** | Web Shell; the container; a command line | Web Shell; master container; command line |
 | **host** | the machine; an App Host | host machine; App Host |
 | **installation** | one copy of an app; one AuraOS | installation; AuraOS system |
 | **service** | a program of AuraOS; an app without activities; the manifest's sidecar list | service; service app; sidecar |
