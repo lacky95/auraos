@@ -5,7 +5,7 @@
  *   user     GET /api/user/me (D46): display name, username, role, verified
  *   session  this tab's shell client session (ClientSession.astro) and the browser
  *   system   GET /api/os/about (owner only): version, branch, host name;
- *            the system id from /api/user/me
+ *            the readable system name (D164) and the system id from /api/user/me
  */
 
 export interface UserMenuInfo {
@@ -13,13 +13,14 @@ export interface UserMenuInfo {
   role: string | null;
   device: string | null;
   systemName: string | null;
+  systemId: string | null;
   version: string | null;
   host: string | null;
 }
 
 interface UserMe {
   userId?: string; username?: string; role?: string; isOwner?: boolean; verified?: boolean;
-  systemId?: string; profile?: { displayName?: string };
+  systemId?: string; systemName?: string | null; profile?: { displayName?: string };
 }
 interface About { version?: string; git?: { branch?: string | null }; host?: { hostname?: string } }
 
@@ -62,7 +63,9 @@ export async function loadUserMenuInfo(): Promise<UserMenuInfo> {
     name: me?.profile?.displayName ?? me?.username ?? null,
     role: role ? `${role} · ${me?.verified ? 'signed in' : 'not signed in'}` : null,
     device: deviceLabel(),
-    systemName: me?.systemId ?? null,
+    // A released name still leaves the row, for the id behind it.
+    systemName: me?.systemId ? me.systemName ?? 'No name' : null,
+    systemId: me?.systemId ?? null,
     version,
     host: about?.host?.hostname ?? null,
   };

@@ -120,7 +120,10 @@ let initialTimeZone: string = '';
       </div>
       <div class="um-sec" data-um-sec hidden>
         <div class="um-sec-head">System</div>
-        <div class="um-row" data-um-row="systemName" hidden><span>Name</span><span data-um-value></span></div>
+        <div class="um-row" data-um-row="systemName" hidden><span>Name</span>
+          <span class="um-sysname"><span data-um-value></span><button type="button" class="tb-btn um-showid" id="um-show-id" aria-expanded="false" aria-controls="um-system-id">Show ID</button></span>
+        </div>
+        <div class="um-sysid" id="um-system-id" hidden></div>
         <div class="um-row" data-um-row="version" hidden><span>AuraOS</span><span data-um-value></span></div>
         <div class="um-row" data-um-row="host" hidden><span>Host</span><span data-um-value></span></div>
       </div>
@@ -1078,6 +1081,15 @@ let initialTimeZone: string = '';
   // lib/userMenu.ts; a row without a real value stays hidden.
   const userBtn = document.getElementById('user-btn') as HTMLButtonElement;
   const userMenu = document.getElementById('user-menu') as HTMLElement;
+  // D164: the readable name is shown, the technical id on its own line when asked for.
+  const systemIdLine = document.getElementById('um-system-id') as HTMLElement;
+  const showIdBtn = document.getElementById('um-show-id') as HTMLButtonElement;
+  function showSystemId(on: boolean) {
+    systemIdLine.hidden = !on;
+    showIdBtn.setAttribute('aria-expanded', String(on));
+    showIdBtn.textContent = on ? 'Hide ID' : 'Show ID';
+  }
+  showIdBtn.addEventListener('click', () => { showSystemId(systemIdLine.hidden); menus.placeOpen(); });
   function fillUserMenu(info: UserMenuInfo) {
     const name = info.name ?? '';
     document.getElementById('um-name')!.textContent = name || 'User';
@@ -1095,12 +1107,13 @@ let initialTimeZone: string = '';
     for (const sec of userMenu.querySelectorAll<HTMLElement>('[data-um-sec]')) {
       sec.hidden = !sec.querySelector('[data-um-row]:not([hidden])');
     }
+    systemIdLine.textContent = info.systemId ?? '';
     userBtn.title = name ? `${name}: user and system` : 'User and system';
     menus.placeOpen();
   }
   menus.add(userMenu, userBtn, {
     alignRight: true,
-    onOpen: () => { void loadUserMenuInfo().then(fillUserMenu); },
+    onOpen: () => { showSystemId(false); void loadUserMenuInfo().then(fillUserMenu); },
   });
   document.getElementById('um-lock')?.addEventListener('click', () => {
     menus.closeAll();
@@ -1914,6 +1927,12 @@ let initialTimeZone: string = '';
   .um-row[hidden] { display: none; }
   .um-row > span:first-child { color: var(--um-label); flex-shrink: 0; }
   .um-row > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .um-row > .um-sysname { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; overflow: visible; }
+  .um-sysname > [data-um-value] { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #user-menu .um-showid { position: relative; flex-shrink: 0; width: auto; height: 20px; min-height: 0; padding: 0 6px; font-size: 0.6rem; letter-spacing: 0.06em; text-transform: none; white-space: nowrap; }
+  #user-menu .um-showid::before { content: ''; position: absolute; inset: -8px -6px; }
+  .um-sysid { padding: 0 6px 6px; font-size: 0.68rem; line-height: 1.4; text-align: right; overflow-wrap: anywhere; color: var(--um-label); -webkit-user-select: text; user-select: text; }
+  .um-sysid[hidden] { display: none; }
   .um-toggle { display: flex; align-items: center; justify-content: space-between; min-height: 28px; padding: 0 6px; color: var(--aura-color-text); font-size: 0.74rem; cursor: default; }
   /* The switch is the only control; ::before widens its hit area for fingers. */
   .um-switch { position: relative; width: 26px; height: 14px; padding: 0; border: 1px solid var(--aura-color-border); background: var(--aura-color-bg); flex-shrink: 0; cursor: pointer; }

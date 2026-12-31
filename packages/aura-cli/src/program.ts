@@ -139,6 +139,7 @@ export const HELP_SECTIONS: Array<{ title: string; lines: Array<[string, string]
     ['aura setup-code', 'Host: one-time owner setup code'],
     ['aura user reset-password <username>', 'Host: one-time password reset code'],
     ['aura admin user ...', 'Host: member accounts (D82): add · ls · disable|enable · reset-password · grant|revoke use|jump'],
+    ['aura system name [new|set|release]', 'The readable name of this Aura and its systemId; pick, set or give up the name'],
     ['aura system reidentify', 'Host: new systemId, keys and credentials for a copied /data'],
     ['aura system patch start|save|activate', 'Normal Mode: patch AuraOS itself (status, diff, disable, enable)'],
     ['aura approve <id>', 'Host: approve (--deny) a pending owner approval as the operator'],

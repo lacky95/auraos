@@ -311,6 +311,9 @@ interfaces by references that stay true, not by runtime handles:
   `<id>@<systemId>` is what leaves it. `systemId` is the Aura's permanent
   identity: it survives updates and restores, and a copied system is given
   a new one.
+- A system also has a readable name, like `lunar-rover`. It is a label its
+  owner can change, and two systems may share it: show it, never store it
+  as a reference.
 - Interface ids are unique on **one** system only; across systems the key is
   `(systemId, id)` ([Interfaces](/docs/interfaces#ids-and-open-values)).
 - Instance ids are for the current conversation with AuraOS (`aura exec`,

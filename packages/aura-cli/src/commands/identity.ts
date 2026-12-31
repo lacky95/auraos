@@ -148,8 +148,24 @@ export function registerIdentity(program: Command): void {
       console.log(r.changed ? `Your username is now ${r.username}. New sessions use it; this one keeps its environment.` : `Your username is already ${r.username}.`);
     });
 
-  const system = program.command('system').description('This Aura\'s identity (host commands).');
+  const system = program.command('system').description('This Aura\'s identity: its readable name, and host commands.');
   registerSystemPatch(system);
+  type SystemName = { name: string | null; systemId: string };
+  const shown = (r: SystemName) => console.log(`${r.name ?? '(no name)'}\n${color.dim(r.systemId)}`);
+  const name = system
+    .command('name')
+    .description('The readable name of this Aura and its permanent systemId. The name is a label (two systems may share one); the systemId identifies the system.')
+    .option('--json', 'print JSON')
+    .action(async (opts: { json?: boolean }) => {
+      const r = await api.get<SystemName>('/api/os/system-name');
+      if (opts.json) console.log(JSON.stringify(r)); else shown(r);
+    });
+  name.command('new').description('Pick a new random name.')
+    .action(async () => shown(await api.post<SystemName>('/api/os/system-name')));
+  name.command('set <name>').description('Set a name: one adjective and one noun from the Aura word lists, like lunar-rover.')
+    .action(async (value: string) => shown(await api.put<SystemName>('/api/os/system-name', { name: value.trim().toLowerCase() })));
+  name.command('release').description('Give the name up: this Aura has none until you pick or set one.')
+    .action(async () => shown(await api.del<SystemName>('/api/os/system-name')));
   system
     .command('reidentify')
     .description('Host command: give a copied /data its own identity (D47): new systemId and system key; identity.key, instance-token.key and the Context master key rotated; records re-sealed; inherited sessions, API keys and tokens invalidated. Run it with the shell stopped. Refused while the owner\'s user-id migration is armed or not finalized: run `aura admin user-id finalize` or `rollback` first.')

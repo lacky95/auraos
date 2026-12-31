@@ -90,6 +90,7 @@ export {
 } from './security/SecurityPolicyStore.js';
 export * from './capabilities/index.js';
 export * from './system/systemIdentity.js';
+export { isSystemName, pickSystemName, releaseSystemName, setSystemName, systemName, systemNameFile } from './system/systemName.js';
 export * from './system/systemApps.js';
 export {
   type ProfileFieldName, type UserProfile, profileGrantPermission, type ProfileAudience, filterProfile, parseProfilePatch,

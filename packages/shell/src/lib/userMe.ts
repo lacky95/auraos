@@ -2,7 +2,8 @@
  * `GET /api/user/me` and `PATCH /api/user/me/profile` (D46, D47).
  *
  * `/api/user/me` answers who the caller acts for, and nothing else:
- *   { userId, username?, role?, isOwner, verified, systemId, ref, profile }
+ *   { userId, username?, role?, isOwner, verified, systemId, systemName?, ref, profile }
+ * `systemName` (D164) is the readable label of the system, for the user themselves only.
  * `profile` is filtered by the profile field registry for the reader: the
  * user themselves (their login, or a trusted system UI acting for them, D45)
  * sees every field; an app sees `basic` fields, `granted` ones it holds a
@@ -38,6 +39,7 @@ export interface UserMeDeps {
   granted(appId: string, field: ProfileFieldName): Promise<boolean>;
   mgr: Pick<AppManager, 'getInstance'> | null;
   systemId(): string;
+  systemName(): string | null;
   changed(userId: string): void;
   audit?(entry: { userId: string; sessionId?: string; fields: string[] }): Promise<unknown>;
 }
@@ -78,6 +80,7 @@ export async function getUserMe(request: Request, deps: UserMeDeps): Promise<Res
     isOwner: account?.role === 'owner',
     verified: isVerified(r) && !!account,
     systemId,
+    ...(audience.kind === 'user' ? { systemName: deps.systemName() } : {}),
     ref: core.qualifiedRef(userId, systemId),
     profile,
   });
@@ -121,6 +124,7 @@ export async function liveUserMeDeps(): Promise<UserMeDeps> {
     },
     mgr,
     systemId: () => core.localSystemId(),
+    systemName: () => core.systemName(),
     changed: (userId) => core.OsEventBus.emit('user:changed', { userId, systemId: core.localSystemId() }),
     audit: (e) => svc.audit.record({
       by: core.userAttribution(e), action: 'user.profile-changed', target: `user:${e.userId}`, detail: { fields: e.fields },

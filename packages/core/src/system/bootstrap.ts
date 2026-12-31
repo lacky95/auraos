@@ -29,6 +29,7 @@ import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { kvServer, defaultKv, defaultRedis, closeSharedRedis, createRedis, KvServer, kvServerHolding } from '@aura/kv-store';
 import { ensureSystemIdentity, reidentifySystem } from './systemIdentity.js';
+import { pickSystemName, systemName } from './systemName.js';
 import { repairStateDirMode } from './privateDir.js';
 import { bootstrapKv } from './kvBootstrap.js';
 import { BOOTSTRAP_VERSION, readBootStatus, writeBootStatus } from './status.js';
@@ -295,6 +296,9 @@ async function bootKernel(state: SystemState, { first }: { first: boolean }): Pr
       st.identity = { ok: false, error: (err as Error).message };
       console.warn(`[boot] system identity unavailable: ${(err as Error).message}`);
     }
+    // D164: the readable name beside it, picked on the first boot. A label only: it never blocks a boot either.
+    try { console.log(`[boot] system name ${systemName(dataDir) ?? '(none)'}`); }
+    catch (err) { console.warn(`[boot] system name unavailable: ${(err as Error).message}`); }
     save(state);
     try { state.opts.early?.(dataDir); }
     catch (err) { console.warn(`[boot] early step failed: ${(err as Error).message}`); }
@@ -673,6 +677,9 @@ export async function reidentifyData(dataDir: string = process.env['AURA_DATA_DI
   const tickets = removeSetupTickets(dataDir);
   const { previous, current } = reidentifySystem(dataDir);
   rotated.push('system.json', 'system.key');
+  // D164: a copy is another system: it gets a readable name of its own.
+  pickSystemName(dataDir);
+  rotated.push('system-name.json');
   return {
     systemId: { previous, current: current.systemId },
     identityKeyBefore, rotated, remac, context,

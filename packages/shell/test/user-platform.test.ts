@@ -36,6 +36,7 @@ function deps(resolved: ResolvedPrincipal, over: Partial<UserMeDeps> = {}) {
     granted: async () => true,
     mgr: { getInstance: (id: string) => (id === 'com.ex.notes-1' ? { appId: 'com.ex.notes', instanceId: id, owner: OWNER.id } : undefined) } as never,
     systemId: () => SYS,
+    systemName: () => 'lunar-rover',
     changed: (u) => events.push(u),
     audit: async (e) => audits.push(e),
     ...over,
@@ -74,7 +75,7 @@ test('GET /api/user/me: the user themselves sees identity, system, ref and every
   assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.deepEqual(await res.json(), {
     userId: OWNER.id, username: 'lu', role: 'owner', isOwner: true, verified: true,
-    systemId: SYS, ref: `${OWNER.id}@${SYS}`,
+    systemId: SYS, systemName: 'lunar-rover', ref: `${OWNER.id}@${SYS}`,
     profile: { displayName: 'Lu', locale: 'de-AT' },
   });
 });
@@ -83,6 +84,7 @@ test('GET /api/user/me: an app page gets the basic fields, verified by its App H
   const body = await (await getUserMe(req(), deps(appPage).d)).json();
   assert.equal(body.verified, true);
   assert.equal(body.ref, `${OWNER.id}@${SYS}`);
+  assert.equal('systemName' in body, false, 'the readable label is for the user, not for apps (D164)');
   assert.deepEqual(body.profile, { displayName: 'Lu', locale: 'de-AT' });
 });
 

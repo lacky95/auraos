@@ -551,6 +551,8 @@ const routes: RouteAccessManifest['routes'] = {
   '/api/os/themes': { methods: { GET: rule(INSTANCE, 'system') } },
   '/api/os/layouts': { methods: { GET: rule(OWNER, 'system', { ...SYSTEM_APP_CALLER, ...DELEGABLE }) } },
   '/api/os/keymap': { methods: { GET: rule(OWNER, 'system', SYSTEM_APP_CALLER) } },
+  // D164: the readable system name, a label that grants and addresses nothing.
+  '/api/os/system-name': { methods: on(['GET', 'POST', 'PUT', 'DELETE'], rule(OWNER, 'system', SYSTEM_APP_CALLER)) },
   '/api/os/ui/command': {
     methods: { POST: rule(OWNER, 'system', { ...DELEGABLE, ...why('Drives the browser UI: the owner, and agents through a trusted owner agent (the Terminal, the shell MCP, D29). Other apps none. D112: a provider acting for an app under an interface grant runs only the delegable actions, never on a protected app\'s window (the route, the broker\'s constraint and the desktop\'s needView); it sees protected windows\' names and titles, marked protected (discovery is not authorization).') }) },
   },
