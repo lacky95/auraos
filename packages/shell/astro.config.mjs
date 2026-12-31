@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { attachAppHosts, attachSio, attachWsProxy } from './server/attach.mjs';
 import { attachExecBridge } from './server/exec-bridge.mjs';
+import { appRequestsPastVite } from './server/app-requests-past-vite.mjs';
 import { compositionMarker, compositionOf } from './src/integrations/composition.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -190,6 +191,6 @@ export default defineConfig({
     },
     // tailwindcss() must come before wsProxyPlugin so its content-scanning
     // hooks run on every transformed module.
-    plugins: [tailwindcss(), appHostsPlugin(), wsProxyPlugin(), execBridgePlugin(), sioPlugin(), bootPlugin(), bootEntryPlugin()],
+    plugins: [tailwindcss(), appHostsPlugin(), appRequestsPastVite(), wsProxyPlugin(), execBridgePlugin(), sioPlugin(), bootPlugin(), bootEntryPlugin()],
   },
 });
