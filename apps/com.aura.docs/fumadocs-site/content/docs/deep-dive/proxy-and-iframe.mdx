@@ -80,7 +80,7 @@ In order:
    `/api/proxy/com.aura.docs/mcp` reaches Docs as `/mcp`. The shell stamps `X-Aura-App-Id` and
    `X-Aura-Instance-Id` and streams the body.
 
-**Credentials (`server/shell-credentials.mjs`, one rule for the proxy, `/api/data`
+**Credentials (`server/shell-credentials.mjs`, one rule for the proxy, `/api/data/<authority>/…`
 and WebSocket upgrades).** The caller names its AuraOS credential in
 `X-Aura-Authorization` (canonical) or, legacy, in `Authorization` alone. The app
 never receives either: `X-Aura-Authorization` is always removed, a legacy
