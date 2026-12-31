@@ -1,12 +1,10 @@
 # AuraOS
 
-> **The WebOS for humans and their agents.**
-> **Created with agents, curated by humans.**
+> **Complex Systems. Clear Foundations.**
+> **An Open, Composable System Platform.**
 
-A self-hosted WebOS where people and AI agents work side by side. Every tool and
-agent runs sandboxed in its own container, installs like an app, snaps together
-like building blocks — and is visible in one transparent control plane. One
-container. Every tool. Fully yours.
+An extensible foundation for humans, applications, and AI agents across
+heterogeneous infrastructure. *Simple by default. Extensible by design.*
 
 ## What we're building
 

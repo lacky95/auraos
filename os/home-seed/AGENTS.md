@@ -4,7 +4,7 @@ You are running inside **AuraOS**, inside the Terminal app (`com.aura.terminal`)
 
 ## What AuraOS is
 
-AuraOS is a WebOS for humans and their agents. It is a desktop that runs in the browser.
+AuraOS is an open, composable system platform for humans, applications and AI agents. Its desktop runs in the browser.
 
 - **The shell** is the master container, `aura-shell`. It hosts the API and window manager at `$OS_API_BASE`.
 - **Apps** run in sandboxes. A sandbox is either a PRoot (lightweight) or a container (full Docker).

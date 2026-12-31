@@ -1,15 +1,15 @@
 # AuraOS
 
-> **The WebOS for humans and their agents.**
-> Created with agents, curated by humans.
+## Complex Systems. Clear Foundations.
 
-A self-hosted WebOS where people and AI agents work side by side. Every tool
-and agent runs sandboxed in its own container, installs like an app, and snaps
-together like building blocks — visible in one transparent control plane.
+**An Open, Composable System Platform.**
 
-**Start with one container — and let it grow from inside.**
+An extensible foundation for humans, applications, and AI agents across heterogeneous infrastructure.
 
-**Self-hosted · Sandboxed · Open source (Apache 2.0)** —
+*Simple by default. Extensible by design.*
+
+Self-hosted · Sandboxed · Open source (Apache 2.0)
+
 [aura.lakner.io](https://aura.lakner.io) ·
 [Docs](https://docs.aura.lakner.io) ·
 [Store](https://github.com/lacky95/auraos-store)

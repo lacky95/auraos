@@ -23,11 +23,15 @@ export default function HomePage() {
         </pre>
 
         <p className="max-w-3xl text-fd-foreground/90 text-base sm:text-lg">
-          <strong className="text-fd-foreground">AuraOS — the OS for everywhere.</strong>{' '}
-          Phone, desktop, TV, AR, VR — one coherent surface, any device, any input.
-          Apps live in their own Docker sandboxes with activities, and every
-          layer is open for builders to extend, remix, and shape into whatever
-          comes next.
+          <strong className="text-fd-foreground">Complex Systems. Clear Foundations.</strong>
+        </p>
+        <p className="max-w-3xl text-fd-foreground/90 text-base sm:text-lg">
+          <strong className="text-fd-foreground">An Open, Composable System Platform.</strong>{' '}
+          An extensible foundation for humans, applications, and AI agents across
+          heterogeneous infrastructure.
+        </p>
+        <p className="max-w-3xl text-fd-muted-foreground text-sm sm:text-base italic">
+          Simple by default. Extensible by design.
         </p>
 
         {/* CTAs sized to their text so they read as buttons, not narrow

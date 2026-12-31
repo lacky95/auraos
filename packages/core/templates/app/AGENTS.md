@@ -65,7 +65,7 @@ bug: run `aura dev status {{APP_ID}}` and follow the next step it prints.
 
 ## AuraOS in one screen
 
-AuraOS is a WebOS that runs in the browser. **The shell** (`packages/shell`,
+AuraOS is an open system platform with a desktop in the browser. **The shell** (`packages/shell`,
 `:3000`) draws the desktop and hosts the OS API: lifecycle, App Hosts, the
 content-provider router at `/api/data/<authority>/<path>`, the event bus, the
 Interface Registry. **Each app** is its own server with an
