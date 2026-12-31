@@ -59,7 +59,11 @@ export const POST: APIRoute = async ({ request, locals }) => {
   if (write?.op !== 'set') return errorResponse('invalid request', 400);
   // A reserved name never reaches an app through a Context key grant: say so instead of storing a key that never arrives.
   if (write.inject.includes('env') && isProtectedContextKey(write.key)) {
-    return errorResponse(`'${write.key}' is a reserved name (${CONTEXT_PROTECTED_KEYS.join(', ')}): AuraOS sets these itself, so apps would not get it as an env var. Choose another name.`, 422);
+    return errorResponse(422, {
+      error: 'reserved-key',
+      message: `'${write.key}' is a reserved name (${CONTEXT_PROTECTED_KEYS.join(', ')}): AuraOS sets these itself, so apps would not get it as an env var.`,
+      hint: 'Choose another name.',
+    });
   }
   const refused = await contextGate(request, write);
   if (refused) return refused;

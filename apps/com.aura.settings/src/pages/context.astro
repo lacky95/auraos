@@ -587,7 +587,7 @@ try {
         stopPoll();
         if (settled) return;
         // 202: the approval did not cover this write (it expired meanwhile).
-        if (!res.ok || res.status === 202) { revert(); setStatus(`ERROR — ${esc(res.body?.error ?? res.status)}`, true); return; }
+        if (!res.ok || res.status === 202) { revert(); setStatus(`ERROR — ${esc(res.body?.message ?? res.body?.error ?? res.status)}`, true); return; }
         confirmed(res.body && res.body.key ? res.body : local, '');
         try { await refresh(); } catch (err) { console.warn('[context] entry list reconcile failed', err); }
       } catch (err) {
