@@ -3164,7 +3164,7 @@
     {
       "path": "system",
       "args": "",
-      "description": "This Aura's identity (host commands).",
+      "description": "This Aura's identity: its readable name, and host commands.",
       "aliases": [],
       "hidden": false,
       "options": []
@@ -3260,6 +3260,43 @@
           "description": "why you need this, shown in the approval dialog as your note (keep it short: what and why)"
         }
       ]
+    },
+    {
+      "path": "system name",
+      "args": "",
+      "description": "The readable name of this Aura and its permanent systemId. The name is a label (two systems may share one); the systemId identifies the system.",
+      "aliases": [],
+      "hidden": false,
+      "options": [
+        {
+          "flags": "--json",
+          "description": "print JSON"
+        }
+      ]
+    },
+    {
+      "path": "system name new",
+      "args": "",
+      "description": "Pick a new random name.",
+      "aliases": [],
+      "hidden": false,
+      "options": []
+    },
+    {
+      "path": "system name set",
+      "args": "<name>",
+      "description": "Set a name: one adjective and one noun from the Aura word lists, like lunar-rover.",
+      "aliases": [],
+      "hidden": false,
+      "options": []
+    },
+    {
+      "path": "system name release",
+      "args": "",
+      "description": "Give the name up: this Aura has none until you pick or set one.",
+      "aliases": [],
+      "hidden": false,
+      "options": []
     },
     {
       "path": "system reidentify",

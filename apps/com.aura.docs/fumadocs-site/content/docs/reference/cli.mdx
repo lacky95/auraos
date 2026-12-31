@@ -1452,7 +1452,7 @@ Rename your own account, confirmed with your password: id, home folder and permi
 
 ### `aura system`
 
-This Aura's identity (host commands).
+This Aura's identity: its readable name, and host commands.
 
 #### `aura system patch`
 
@@ -1503,6 +1503,26 @@ Validate in a throwaway build, then approve the exact diff (password), then buil
 |---|---|
 | `--now` | activate now even when Terminal sessions end (default: on the next start) |
 | `--purpose <text>` | why you need this, shown in the approval dialog as your note (keep it short: what and why) |
+
+#### `aura system name`
+
+The readable name of this Aura and its permanent systemId. The name is a label (two systems may share one); the systemId identifies the system.
+
+| Flag | Meaning |
+|---|---|
+| `--json` | print JSON |
+
+#### `aura system name new`
+
+Pick a new random name.
+
+#### `aura system name set <name>`
+
+Set a name: one adjective and one noun from the Aura word lists, like lunar-rover.
+
+#### `aura system name release`
+
+Give the name up: this Aura has none until you pick or set one.
 
 #### `aura system reidentify`
 
